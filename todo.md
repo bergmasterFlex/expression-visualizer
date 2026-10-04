@@ -372,3 +372,52 @@ die Kanonizität des Layouts (§6) wackliger, als sie sein müsste.
       **Was offen bleibt:** unter `Widening::Allowed` wird nicht geprüft. Ein Edit, der um Platz
       bittet, bekommt ihn, also hat die Kaskade dort immer ein Ziel — bis auf den Deckel selbst.
       Falls der je zuschlägt, steht das Layout mit einer Überlappung da, so wie vorher auch.
+
+---
+
+## 9. `TermGraph` → `ExprGraph` umbenennen
+
+**Entschieden am 2026-10-04, auf CPs `\cp{rename?}` in Abschnitt 4.2 der Arbeit. Die Arbeit und
+ihre drei Abbildungen sind bereits umbenannt, der Prototyp zieht nach** — also ist dies die eine
+Stelle, an der Arbeit und Code heute bewusst auseinanderlaufen. Vermerkt ist das auch im Kopf von
+`../bsc-thesis/figures/implementation-datamodel.tex`, in der Liste der Namen, die vom Code
+abweichen; nach dieser Umbenennung fällt dort eine Zeile weg.
+
+**Warum nicht `TermGraph`:** *term graph* ist Vokabular des Term-Rewriting. Die Arbeit führt es
+ausdrücklich nicht — sie sagt durchgehend *DAG* oder *graph* — und CP müsste es gelehrt bekommen,
+um den Kasten in der Abbildung lesen zu können.
+
+**Warum `ExprGraph` und nicht `ExprDag`:**
+
+- `LayoutGraph` und `ExprGraph` sind das Paar, das der Lead von 4.2 als *die zwei Strukturen*
+  benennt: die eine trägt die Berechnung, die andere die Position jedes Knotens. Mit `Dag` auf
+  der einen und `Graph` auf der anderen Seite liest sich das Paar nicht als Paar.
+- `Graph` ist in diesem Crate schon das Kopfwort für diese Art Ding: `LayoutGraph`,
+  `GraphState`, `WalkedGraph`.
+- **`Dag` würde eine Invariante behaupten, die der Typ nicht hält.** `LayoutGraph::plus_edge`
+  (`src/layout.rs:2031`) prüft nur die Ein-Kante-pro-Eingang-Regel, ein Zyklus ist verdrahtbar
+  (§2). Solange §2 offen ist, ist `Graph` die ehrliche Benennung.
+- `ExprDAG` in Grossbuchstaben wäre ohnehin falsch geschrieben: `clippy::upper_case_acronyms`
+  (Gruppe `style`, warn by default) greift bei drei Grossbuchstaben in Folge. Zu prüfen ist
+  dabei, ob die style-Lints hier überhaupt laufen — `struct AABB` (`src/layout.rs:391`) steht
+  ohne `allow` da und müsste denselben Lint auslösen.
+
+### Zu tun
+
+- [ ] `struct TermGraph` → `ExprGraph`. Gezählt am 2026-10-04: **57 Vorkommen `TermGraph`** in
+      `src/model/term_graph.rs` (4), `src/infer.rs` (16), `src/layout.rs` (16), `src/lint.rs` (8),
+      `src/main.rs` (8), `src/eval.rs` (4), `src/render.rs` (1).
+- [ ] `term_graph` → `expr_graph`, **48 Vorkommen**: `src/infer.rs` (16), `src/layout.rs` (10),
+      `src/lint.rs` (8), `src/main.rs` (8), `src/eval.rs` (4), `src/render.rs` (1),
+      `src/model.rs` (1, die `mod`-Deklaration).
+- [ ] Datei `src/model/term_graph.rs` → `src/model/expr_graph.rs`, und `mod term_graph;` in
+      `src/model.rs` mit.
+- [ ] Der Doc-Kommentar in dieser Datei begründet, warum `incoming_edge` am **ankommenden** Ende
+      gekeyt ist. Diese Begründung steht jetzt auch in 4.2 der Arbeit — bleibt beides stehen,
+      aber wer eines ändert, ändert das andere mit.
+- [ ] Danach gegenprüfen, dass in `../bsc-thesis` kein `TermGraph` mehr steht: heute ist noch
+      **eine** Stelle übrig, der Pfad `model/term_graph.rs` in einem Kommentar von
+      `figures/implementation-datamodel.tex`. Der ist richtig, solange die Datei so heisst.
+- [ ] Zusammenhang mit §8: die Entscheidung über das `E`-Präfix betrifft `ExprGraph` **nicht** —
+      das Präfix sitzt auf Enums, die ein Ding der Sprache benennen, und dies ist ein `struct`
+      des Modells. Kein `EExprGraph`.
