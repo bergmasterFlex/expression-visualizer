@@ -21,13 +21,28 @@
         pkgs = import nixpkgs { inherit system overlays; };
         inherit (pkgs) lib;
 
-        # Rust toolchain with WASM target
-        rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+        # Rust toolchain with WASM target, split in two.
+        #
+        # rustDev: full profile + IDE extensions, devShell only.
+        # rustBuild: `minimal` (rustc + cargo + rust-std, nothing else) is
+        # what crane gets. Handing it rustDev instead would pull
+        # rust-analyzer, rust-src and the `default` profile's rust-docs into
+        # the build closure, where the trunk/wasm build never touches them —
+        # but every host building this from source fetches and unpacks them
+        # first, and there is no binary cache for this repo.
+        #
+        # Both profiles resolve to the same rustc/cargo/rust-std store paths,
+        # so the split costs a dev machine nothing.
+        rustDev = pkgs.rust-bin.stable.latest.default.override {
           targets = [ "wasm32-unknown-unknown" ];
           extensions = [ "rust-analyzer" "rust-src" ];
         };
 
-        craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
+        rustBuild = pkgs.rust-bin.stable.latest.minimal.override {
+          targets = [ "wasm32-unknown-unknown" ];
+        };
+
+        craneLib = (crane.mkLib pkgs).overrideToolchain rustBuild;
 
         # ── Bevy native runtime deps (Linux) ──────────────
         # Used by the devShell for `cargo run` (desktop). The WASM build
@@ -97,7 +112,7 @@
         };
       in {
         devShells.default = pkgs.mkShell {
-          buildInputs = [ rustToolchain ] ++ buildDeps ++ bevyNativeDeps;
+          buildInputs = [ rustDev ] ++ buildDeps ++ bevyNativeDeps;
 
           # ── Critical: tell the linker where to find .so files ──
           # Without this, Bevy (native) fails at link time or runtime
