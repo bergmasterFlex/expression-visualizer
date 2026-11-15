@@ -277,7 +277,34 @@ und `build_tapered_ribbon_mesh` baut die passende Geometrie. Es wird im Kantenla
 
 ---
 
-## 6. [!] Das Layout ist möglicherweise nicht kanonisch
+## 6. ~~[!] Das Layout ist möglicherweise nicht kanonisch~~ — erledigt
+
+  **Erledigt am 2026-11-15.** `multi_cell_owners` (`src/layout.rs:1671`) gibt die Besitzer nach
+  Id sortiert zurück, `match_ids` wird vor dem `fold` sortiert (`:1844`), und `footprint_intruder`
+  (`:1727`) wählt per `min_by` über `(pos.x, pos.y, pos.z, id)` statt per `find_map` über die Map.
+  Das ist die Ordnung von `hop_candidates`; die Liste zu sammeln und zu sortieren war nicht nötig,
+  gebraucht wird nur der erste. Jede der drei Stellen begründet es im Kommentar.
+
+  **Eine vierte Stelle stand nicht in der Liste: `occupancy_map` (`:837`).** Sie fügt erst alle
+  Matches, dann alle anderen ein, und wo zwei Nicht-Matches eine Zelle teilen, gewann der in der
+  Hash-Reihenfolge spätere. Das ist kein Picking-Detail: `move_node_delta` liest daraus den
+  Swap-Partner und `jump_delta` das Überspringen eines Match-Stapels, und jeder Push von
+  `settle_footprints` geht durch `move_node_delta`. Geteilte Zellen bleiben in einem gesettelten
+  Layout legal stehen: ein Knoten, der nur hineinreicht, und `BranchInput`/`Output`, die
+  `footprint_intruder` überspringt. Jetzt entscheidet eine Regel: ein Nicht-Match schlägt einen
+  Match (wie bisher, damit das Pattern seine Zeile hält), wer auf der Zelle *steht*, schlägt den,
+  der nur hineinreicht, und sonst die kleinere Id.
+
+  **Die Gegenprobe ist ein Test**, der erste im Crate: `layout::tests::settle_does_not_depend_on_hash_order`
+  (`:3515`) baut ein absichtlich überfülltes Programm (ein `+`-Call, ein Match, sechs Konstanten
+  übereinander), prüft, dass es mit Eindringlingen startet, und settelt es 33-mal aus frischen
+  Maps: jede bekommt ihr eigenes `RandomState`, also ihre eigene Iterationsreihenfolge. Verglichen
+  wird `(Scope-Pfad, node::Id, IVec3)` sortiert, über alle `sub_layouts`. **Gegen den alten Code
+  schlägt er fehl, und zwar schon im ersten Lauf**: die Konstanten `Id(9)`–`Id(11)` landen auf
+  `(2,0,2)`/`(4,0,2)`/`(3,0,1)` gegen `(3,0,2)`/`(2,0,2)`/`(4,0,1)`. Das „im Prinzip“ unten war
+  also eine Untertreibung: das Layout hing tatsächlich an der Hash-Reihenfolge.
+
+  Offen und abgetrennt: `node_at` hat dieselbe Form, betrifft aber nur das Picking (§22).
 
 Trifft eine Behauptung der Arbeit, nicht nur ein Bild: 3.2.2 sagt *„The same expression therefore
 always has the same semantic structure"*, und die Versionskontroll-Geschichte in Kap. 6 hängt daran,
@@ -295,13 +322,14 @@ und `create_candidates` sortieren ebenfalls — und jede dieser Stellen begründ
 
 ### Zu tun
 
-- [ ] `match_ids` und `owner_ids` sortieren (nach `node::Id`, das ist bereits `Ord`).
-- [ ] Die Eindringling-Auswahl deterministisch machen: statt `find_map` über die Map die
+- [x] `match_ids` und `owner_ids` sortieren (nach `node::Id`, das ist bereits `Ord`).
+- [x] Die Eindringling-Auswahl deterministisch machen: statt `find_map` über die Map die
       Kandidaten sammeln, nach Adresse und Id sortieren und den ersten nehmen — dieselbe Form,
-      die `hop_candidates` schon hat.
-- [ ] Danach eine Gegenprobe: dasselbe Programm zweimal aus demselben Ablauf bauen und die
+      die `hop_candidates` schon hat. Gemacht als `min_by`, siehe oben.
+- [x] `occupancy_map` eine Regel für geteilte Zellen geben. Kam beim Umsetzen dazu, siehe oben.
+- [x] Danach eine Gegenprobe: dasselbe Programm zweimal aus demselben Ablauf bauen und die
       Positionen vergleichen. Solange es keine Serialisierung gibt, reicht ein `Vec` der
-      `(node::Id, IVec3)` sortiert und verglichen.
+      `(node::Id, IVec3)` sortiert und verglichen. Ist der Test oben, gegen den alten Code rot.
 
   **Nachtrag 2026-10-12: die Arbeit behauptet die Ordnung nicht mehr.** §4.3 ¶*Step 2* schrieb
   *„Then, **from the origin cell outwards**, overlapping footprints are settled"* und hat damit
@@ -314,7 +342,7 @@ und `create_candidates` sortieren ebenfalls — und jede dieser Stellen begründ
 
 ---
 
-## 7. [!] `LayoutNode::pos` ist `Vec3`, sollte aber eine Zelladresse sein
+## 7. ~~[!] `LayoutNode::pos` ist `Vec3`, sollte aber eine Zelladresse sein~~ — erledigt
 
 Aufgefallen am 23.09.\ beim Zeichnen der Datenstruktur für Abbildung 4.2: der Autor ging davon aus,
 dass die Position ganzzahlig ist. Sie war es nicht.
@@ -363,13 +391,17 @@ die Kanonizität des Layouts (§6) wackliger, als sie sein müsste.
       ausschliesslich in `src/layout.rs` geschrieben, und `animate_nodes` (`src/main.rs`) ist
       auskommentiert. Die einzigen echten Halbzahlen sind Zell- und Volumen-Mittelpunkte, und die
       entstehen beide erst in der Darstellung (`cell_center_world`, `spawn_volume_surfaces`).
-- [ ] Zusammen mit §6 erledigen: ganzzahlige Positionen sind die halbe Miete für ein vergleichbares,
+- [x] Zusammen mit §6 erledigen: ganzzahlige Positionen sind die halbe Miete für ein vergleichbares,
       kanonisches Layout. Die Gegenprobe ist jetzt billig — ein `Vec<(node::Id, IVec3)>` sortiert
       und verglichen —, aber §6 selbst (die ungeordnete Iteration in `settle_footprints`) steht noch.
-- [ ] Danach `figures/implementation-datamodel.tex` nachziehen — dort steht `pos & Vec3` und
+      Erledigt am 2026-11-15 mit §6; die Gegenprobe vergleicht genau dieses `Vec`, um den
+      Scope-Pfad erweitert.
+- [x] Danach `figures/implementation-datamodel.tex` nachziehen — dort steht `pos & Vec3` und
       `reserved_max & IVec2`, beides jetzt falsch, und ein `[!]`-Block zeigt auf diesen Punkt.
       Nicht bloss zwei Wörter: die Kommentare in der Abbildung rechnen Geometrie an der Breite der
       Zelle `reserved_max`+`IVec2` vor, und `extent`+`IVec3` ist schmaler.
+      Am 2026-11-15 nachgesehen: **war schon nachgezogen.** Die Abbildung druckt `extent & IVec3`
+      und `pos & IVec3`, und ihre `[!]`-Blöcke vom 26.09. sagen es samt neu gerechneter Geometrie.
 
 ---
 
@@ -1037,3 +1069,24 @@ um den Kasten in der Abbildung lesen zu können.
   - [x] §17 zieht mit: er heisst *Der `Sink` wird bei `y = 0` nicht festgehalten* und meint jetzt
         den `Output`.
   - [x] §13 zieht mit: *ein `Match` produziert einen Schritt nach seinem Zweig-`Sink`* → `Output`.
+
+---
+
+## 22. `node_at` wählt bei geteilten Zellen nach Hash-Reihenfolge
+
+Gefunden am 2026-11-15 beim Umsetzen von §6. `node_at` (`src/layout.rs:715`) gibt per `find_map`
+über `layout_nodes` den ersten Knoten zurück, dessen Footprint die Zelle enthält. Wo sich zwei
+Footprints eine Zelle teilen — was ein gesetteltes Layout legal stehen lässt (siehe §6, ein Knoten,
+der nur hineinreicht, und `BranchInput`/`Output`) —, trifft ein Klick oder der Caret mal den einen,
+mal den anderen, je nach Hash-Reihenfolge.
+
+**Anders als `occupancy_map` nur Picking, nicht Layout:** alle Aufrufer sitzen in `main.rs`
+(Selektion, Caret, Klick, `kind_allowed`), und die `is_none()`-Prüfungen in `kind_allowed` hängen
+nicht an der Reihenfolge. Ins Layout geht kein Ergebnis von `node_at` ein.
+
+### Zu tun
+
+- [ ] Dieselbe Regel wie `occupancy_map` anwenden: wer auf der Zelle steht, schlägt den, der nur
+      hineinreicht, sonst die kleinere Id. Am einfachsten, indem `node_at` die Regel nicht
+      wiederholt, sondern mit `occupancy_map` teilt — der Ausschluss der Matches bleibt
+      `node_at`s eigener.
