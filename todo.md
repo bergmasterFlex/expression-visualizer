@@ -533,7 +533,16 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 11. Ein Typfehler blockiert den Lauf nicht, und dann bricht er ab
+## 11. ~~Ein Typfehler blockiert den Lauf nicht, und dann bricht er ab~~ — erledigt
+
+  **Erledigt am 2026-11-15.** Beide Mismatch-Checks (`Tunnel` und `FunctionCall`-Parameter) sind
+  jetzt `Severity::Error` und heissen **E8**, in Anlehnung an E7. Die drei Abbruchstellen in
+  `src/eval.rs` bleiben als Netz gegen einen Fehler im Checker und sagen das im Kommentar.
+  *„A constraint is a statement and not a gate"* ist in `lint.rs` zurückgenommen und in
+  `infer.rs` auf den Editor eingeschränkt (ein Edge wird weiterhin nicht abgelehnt, der Lauf schon);
+  `model/node.rs` sagt beim `Tunnel` dasselbe. Nebenbei: die Doc-Kommentare von `Severity::Error`/
+  `Warning` stimmten schon mit E7 nicht mehr (*„missing rather than merely wrong"*) und sind
+  umgeschrieben, und `check_match` hiess im Doc-Kommentar noch *„W1 and W2"*.
 
   **Gefunden am 2026-10-10** beim Durchgang durch §3.1 der Arbeit. Es ist die zweite Abweichung
   dieser Liste, die eine **Behauptung der Arbeit** verletzt — und die erste, die sie *zweimal*
@@ -585,9 +594,12 @@ um den Kasten in der Abbildung lesen zu können.
 
   ### Zu tun (Ergänzung 2026-10-12)
 
-  - [ ] Nach dem Severity-Wechsel prüfen, dass `src/eval.rs:401` für einen lint-reinen Graphen
+  - [x] Nach dem Severity-Wechsel prüfen, dass `src/eval.rs:401` für einen lint-reinen Graphen
         unerreichbar ist — und den Arm wie die anderen zwei behalten, als Netz gegen einen Fehler
-        im Checker.
+        im Checker. Erledigt am 2026-11-15: ein `Tunnel`-Ausgang trägt immer den deklarierten Typ
+        (`infer.rs`, `ENode::Tunnel`-Arm), mit E8 liegt der ankommende Wert in dieser Deklaration,
+        und E7 deckt sie. Unerreichbar unter der Annahme, dass `value_matches_type` und
+        `claimed_span` übereinstimmen — genau das fängt das Netz, wenn nicht.
 
   **Entschieden am 2026-10-10 (Autor): (a) — der Mismatch wird blockierend.** Die Alternative (b)
   war, dem Evaluator ein `none` für die falsch angewandte Funktion zu geben; dann stimmte §3.3.1
@@ -605,19 +617,22 @@ um den Kasten in der Abbildung lesen zu können.
 
   ### Zu tun
 
-  - [ ] `src/lint.rs:284` und `src/lint.rs:319` von `Severity::Warning` auf `Severity::Error`.
-  - [ ] Die Begründungskommentare an beiden Stellen umschreiben — die Regel ist jetzt dieselbe wie
+  - [x] `src/lint.rs:284` und `src/lint.rs:319` von `Severity::Warning` auf `Severity::Error`.
+        Erledigt am 2026-11-15, dabei W4 → E8.
+  - [x] Die Begründungskommentare an beiden Stellen umschreiben — die Regel ist jetzt dieselbe wie
         bei E7, und der Satz *„a constraint is a statement and not a gate"* ist zurückgenommen.
-  - [ ] Prüfen, ob die Meldung doppelt kommt, wenn **nichts** ankommt: ein unverbundener Eingang
-        ist schon E2, dort darf nicht zusätzlich der Mismatch melden.
-  - [ ] `src/model/function_declaration.rs`: `=` und `!=` deklarieren **keinen** Parametertyp
+  - [x] Prüfen, ob die Meldung doppelt kommt, wenn **nichts** ankommt: ein unverbundener Eingang
+        ist schon E2, dort darf nicht zusätzlich der Mismatch melden. Kommt sie nicht:
+        `incoming_anchor_type` ist für einen unverbundenen Eingang `None`, und E8 überspringt ihn.
+  - [x] `src/model/function_declaration.rs`: `=` und `!=` deklarieren **keinen** Parametertyp
         (`any()`), ein Mismatch ist dort also nicht definiert. Die neue Regel darf diese zwei nicht
-        versehentlich blockieren.
-  - [ ] Danach ist `_ => Err(Self::argument_error(...))` in `src/eval.rs` für den Typfehlerfall
+        versehentlich blockieren. Tut sie nicht: `parameter.r#type` ist `None`, E8 überspringt den
+        Parameter, und der Kommentar sagt das jetzt.
+  - [x] Danach ist `_ => Err(Self::argument_error(...))` in `src/eval.rs` für den Typfehlerfall
         unerreichbar. Den Arm **behalten** — als Netz gegen einen Fehler im Checker, nicht gegen
         die Sprache — und den Kommentar darüber entsprechend umschreiben, so wie §2 es für den
         `visiting`-Guard vorsieht.
-  - [ ] Danach stimmt §3.3 wieder, und §3.1.4 trägt wieder zwei gleichrangige Typfehler.
+  - [x] Danach stimmt §3.3 wieder, und §3.1.4 trägt wieder zwei gleichrangige Typfehler.
 
 ---
 

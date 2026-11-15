@@ -400,6 +400,13 @@ impl State {
                 }) => Self::value_matches_type(&input_value, r#type),
                 _ => false,
             })
+            // Unreachable for a graph the linter passes: E7 has the arms cover
+            // every row of the type that arrives, and E8 keeps a Tunnel from
+            // handing on a value its declaration — the type the arms are
+            // checked against — does not cover. Kept as a net against a
+            // mistake in the checker, not against the language: should
+            // `value_matches_type` and the spans `lint` reads ever disagree,
+            // this is where it shows.
             .ok_or_else(|| format!("no pattern matched value {}", input_value))
     }
 
@@ -532,6 +539,9 @@ impl State {
             }
             ("concat", [left, right]) => match (Self::text_of(left), Self::text_of(right)) {
                 (Some(left), Some(right)) => Ok(EValue::String(left + &right).into()),
+                // Unreachable for a graph the linter passes — E8 refuses a run
+                // in which anything but text arrives here. A net against a
+                // mistake in the checker, as the fallthrough below is.
                 _ => Err(Self::argument_error(function_declaration, &arguments)),
             },
             ("substr", [EValue::String(s), EValue::Int(begin), EValue::Int(length)]) => {
@@ -558,8 +568,13 @@ impl State {
             ("max", [EValue::Int(a), EValue::Int(b)]) => Ok(EValue::Int(*a.max(b)).into()),
             ("abs", [EValue::Int(a)]) => Ok(EValue::Int(a.wrapping_abs()).into()),
             // Either the arguments do not fit the signature, or the name is
-            // not one of the defined functions at all. Both mean the same
-            // thing to the caller: this call cannot be evaluated.
+            // not one of the defined functions at all. Neither reaches here
+            // from a graph the linter passes: E8 refuses a run in which an
+            // argument does not fit, and E5 one that names a function the
+            // catalogue does not hold. What is left is a mistake in the
+            // checker or a catalogue row with no arm here — a bug, not a
+            // failing operation, so this is an abort and not a `none`, and it
+            // stays as the net that catches it.
             _ => Err(Self::argument_error(function_declaration, &arguments)),
         }
     }

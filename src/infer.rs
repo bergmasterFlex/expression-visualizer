@@ -682,9 +682,12 @@ type FunctionDeclarations = std::collections::HashMap<
 /// supertype: `None` is the absence of a constraint, not a type that subsumes
 /// the others.
 ///
-/// A constraint is a statement and not a gate: nothing refuses an edge that
-/// disagrees with one. What it decides is what the anchor *says* — its rows,
-/// its colour, and what everything downstream reads.
+/// To the *editor* a constraint is a statement and not a gate: nothing refuses
+/// an edge that disagrees with one. What it decides is what the anchor *says* —
+/// its rows, its colour, and what everything downstream reads. The *run* is
+/// another matter: `lint` reports the disagreement as E8, an error, and a run
+/// does not start while one stands — the evaluator has no `none` for a value a
+/// constraint does not take.
 ///
 /// `graph` must be the flattened graph (`LayoutGraph::flattened_graph`): every edge —
 /// including those inside Pattern branches — lives in the program-level edge

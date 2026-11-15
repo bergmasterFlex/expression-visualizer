@@ -130,7 +130,8 @@ pub enum ENode {
     /// of what it declares — no name, no conversion, no opinion about the
     /// *value*: whatever arrives leaves unchanged, and a value the declaration
     /// does not cover is a mismatch in the picture rather than something the
-    /// Tunnel does anything about.
+    /// Tunnel does anything about. It is the linter that does: such a mismatch
+    /// is E8, an error, and the run does not start.
     ///
     /// Declaring it is what lets a branch be *built* before it is fed. The
     /// type used to be borrowed from whatever happened to be wired to the

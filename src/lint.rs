@@ -44,13 +44,17 @@ type FunctionDeclarations = std::collections::HashMap<
 /// the only one that decides anything: a run does not start while one stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
-    /// The run cannot start. Something is missing rather than merely wrong —
-    /// wherever it stands, because a hole is a hole before anything is wired
-    /// to it.
+    /// The run cannot start. Either something is missing — wherever it stands,
+    /// because a hole is a hole before anything is wired to it — or something
+    /// disagrees in a way the run could not get past: a value no arm takes
+    /// (E7), a value a Tunnel or a parameter does not take (E8). Both come
+    /// down to the same test: a run that cannot finish is a run that cannot
+    /// start.
     Error,
-    /// The run starts and something in it is provably dead or provably
-    /// disagrees. Nothing here is about a *value* — that is what a run finds
-    /// out, and it is `Note`'s business.
+    /// The run starts and something in it is provably dead: a node nothing
+    /// reads, an arm nothing reaches, a cast that can only produce `none`.
+    /// Nothing here is about a *value* — that is what a run finds out, and it
+    /// is `Note`'s business.
     Warning,
     /// True of the graph and worth saying, but nothing to fix.
     ///
@@ -274,14 +278,20 @@ fn check_node(
             // prompt offers it nothing else — which is the reading `infer`
             // takes of the same field.
             let declared = crate::infer::graph_type_to_eval_type(declared);
-            // W4 for a Tunnel. It states what it lets through and converts
-            // nothing, so a value the declaration does not cover is a
-            // disagreement in the picture — worth saying, and not worth
-            // refusing: "a constraint is a statement and not a gate".
+            // E8 for a Tunnel. It states what it lets through and converts
+            // nothing, so a value the declaration does not cover would pass
+            // unchecked — and everything behind it, the arms of a Match above
+            // all, is checked against the declaration and not against what
+            // arrives. Such a value reaches a Match no arm of which takes it,
+            // and the run stops there. It used to be a warning on the grounds
+            // that "a constraint is a statement and not a gate"; that would
+            // hold if the evaluator had a `none` for it, and it has none. So
+            // the constraint is a gate, for E7's reason: a run that cannot
+            // finish is a run that cannot start.
             if let Some(arriving) = crate::infer::incoming_anchor_type(graph, input_anchor, decls) {
                 if !arriving_agrees(&declared, &arriving) {
                     out.push(Diagnostic {
-                        severity: Severity::Warning,
+                        severity: Severity::Error,
                         node: Some(id.clone()),
                         message: format!(
                             "Tunnel lets through {} but {} arrives",
@@ -297,9 +307,12 @@ fn check_node(
             input_anchors,
             ..
         } => {
-            // W4 for a call. A parameter with no declared type is
-            // unconstrained rather than typed `None` — `=` and `!=` take two
-            // values of any kind — so those are skipped rather than compared.
+            // E8 for a call, and an error for the Tunnel's reason: a function
+            // applied to a value its parameter does not take has no answer —
+            // not even a `none` — so the run would stop at the call. A
+            // parameter with no declared type is unconstrained rather than
+            // typed `None` — `=` and `!=` take two values of any kind — so
+            // those are skipped rather than compared, and never block.
             let Some(declaration) = decls.get(function_declaration_id) else {
                 return;
             };
@@ -316,7 +329,7 @@ fn check_node(
                 };
                 if !arriving_agrees(expected, &arriving) {
                     out.push(Diagnostic {
-                        severity: Severity::Warning,
+                        severity: Severity::Error,
                         node: Some(id.clone()),
                         message: format!(
                             "{}: \"{}\" takes {} but {} arrives",
@@ -386,7 +399,7 @@ fn check_cast(
     }
 }
 
-/// W1 and W2, off the spans the picture is already drawn from.
+/// E7 and W2, off the spans the picture is already drawn from.
 ///
 /// `infer` states the rule and lends the arithmetic: the spans a Match's arms
 /// claim of a row "either cover it, leave a hole — an arm is missing — or
