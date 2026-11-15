@@ -817,37 +817,42 @@ impl LayoutGraph {
     }
 
     /// Build a `grid position -> node id` lookup over all selectable nodes.
-    /// Every node claims every cell of its `node_footprint`. When both a
-    /// Pattern and its owning Match cover the same cell (Pattern rows of the
-    /// match column) the Pattern id wins, so intra-stack Y-swap still
-    /// resolves the Pattern as target — matches are inserted first and
-    /// non-matches overwrite them.
+    /// Every node claims every cell of its `node_footprint`, and where several
+    /// claim one cell, a rule decides who holds it, never the order the claims
+    /// arrive in. `move_node_delta` reads its swap partner off this map, so the
+    /// holder of a shared cell decides who gives way, which makes the holder
+    /// part of the layout.
+    ///
+    /// In order of precedence:
+    ///
+    /// - **A non-Match beats a Match.** When a Pattern and its owning Match
+    ///   cover the same cell (Pattern rows of the match column), the Pattern
+    ///   holds it, so intra-stack Y-swap still resolves the Pattern as target.
+    /// - **Standing beats reaching in.** A node whose position is the cell
+    ///   holds it against one that only covers it with its footprint. It is
+    ///   the distinction `footprint_intruder` draws between being inside and
+    ///   reaching in. A settled layout keeps the second kind of overlap, so
+    ///   the case is real.
+    /// - **The smaller id.** Only a tie-break, so that the answer is one.
     fn occupancy_map(&self) -> std::collections::HashMap<IVec3, crate::model::node::Id> {
-        let mut map: std::collections::HashMap<IVec3, crate::model::node::Id> =
+        let mut claims: std::collections::HashMap<IVec3, ((bool, bool), crate::model::node::Id)> =
             std::collections::HashMap::new();
-        for id in self.layout_nodes.keys() {
-            if !self.is_match(id) {
-                continue;
-            }
+        for (id, ln) in &self.layout_nodes {
             let Some(bbox) = self.node_footprint(id) else {
                 continue;
             };
+            let not_match = !self.is_match(id);
             for cell in bbox.cells() {
-                map.insert(cell, id.clone());
+                let rank = (not_match, cell == ln.pos);
+                let wins = claims.get(&cell).is_none_or(|(held_rank, held_id)| {
+                    rank > *held_rank || (rank == *held_rank && id < held_id)
+                });
+                if wins {
+                    claims.insert(cell, (rank, id.clone()));
+                }
             }
         }
-        for id in self.layout_nodes.keys() {
-            if self.is_match(id) {
-                continue;
-            }
-            let Some(bbox) = self.node_footprint(id) else {
-                continue;
-            };
-            for cell in bbox.cells() {
-                map.insert(cell, id.clone());
-            }
-        }
-        map
+        claims.into_iter().map(|(cell, (_, id))| (cell, id)).collect()
     }
 
     fn is_pattern(&self, id: &crate::model::node::Id) -> bool {
@@ -1659,8 +1664,13 @@ impl LayoutGraph {
     /// Nearly all of them: a Match, a multi-input call, and equally the two
     /// cells a Tunnel or a Constant claims for what it declares and the anchor
     /// behind it.
+    ///
+    /// Sorted by id. `settle_footprints` settles the owners one after another,
+    /// and every push changes the layout the next owner measures — so the order
+    /// is part of the result, and it must not be the hash map's.
     fn multi_cell_owners(&self) -> Vec<crate::model::node::Id> {
-        self.layout_nodes
+        let mut owners: Vec<crate::model::node::Id> = self
+            .layout_nodes
             .keys()
             .filter(|id| {
                 self.node_footprint(id)
@@ -1668,7 +1678,9 @@ impl LayoutGraph {
                     .unwrap_or(false)
             })
             .cloned()
-            .collect()
+            .collect();
+        owners.sort();
+        owners
     }
 
     /// The node standing in `owner_id`'s footprint that has to give way, if one
@@ -1707,6 +1719,11 @@ impl LayoutGraph {
     /// since it cannot move out of the way, the other one does. True for the two
     /// kinds that are an entry row: an Input in the root scope, a Tunnel one
     /// scope in.
+    ///
+    /// When several are in the way, the one with the smallest address goes
+    /// first, the id breaking a tie — the order `hop_candidates` uses. Which one
+    /// is pushed first decides where the others end up, so the choice is part of
+    /// the layout, and it must not be the hash map's.
     fn footprint_intruder(&self, owner_id: &crate::model::node::Id) -> Option<Intruder> {
         let bbox = self.node_footprint(owner_id)?;
         let related: Vec<crate::model::node::Id> = if self.is_match(owner_id) {
@@ -1720,33 +1737,38 @@ impl LayoutGraph {
                 crate::model::node::ENode::Input { .. } | crate::model::node::ENode::Tunnel { .. }
             )
         );
-        self.layout_nodes.iter().find_map(|(id, ln)| {
-            if id == owner_id || related.contains(id) || self.is_pattern(id) {
-                return None;
-            }
-            if matches!(
-                self.graph.nodes.get(id),
-                Some(
-                    crate::model::node::ENode::BranchInput { .. }
-                        | crate::model::node::ENode::Output { .. }
-                )
-            ) {
-                return None;
-            }
-            let pos = ln.pos;
-            let footprint = self.node_footprint(id)?;
-            let inside = bbox.contains(pos);
-            if inside || (entry_row_owner && bbox.intersects(&footprint)) {
-                Some(Intruder {
-                    id: id.clone(),
-                    inside,
-                    pos,
-                    footprint,
-                })
-            } else {
-                None
-            }
-        })
+        self.layout_nodes
+            .iter()
+            .filter_map(|(id, ln)| {
+                if id == owner_id || related.contains(id) || self.is_pattern(id) {
+                    return None;
+                }
+                if matches!(
+                    self.graph.nodes.get(id),
+                    Some(
+                        crate::model::node::ENode::BranchInput { .. }
+                            | crate::model::node::ENode::Output { .. }
+                    )
+                ) {
+                    return None;
+                }
+                let pos = ln.pos;
+                let footprint = self.node_footprint(id)?;
+                let inside = bbox.contains(pos);
+                if inside || (entry_row_owner && bbox.intersects(&footprint)) {
+                    Some(Intruder {
+                        id: id.clone(),
+                        inside,
+                        pos,
+                        footprint,
+                    })
+                } else {
+                    None
+                }
+            })
+            .min_by(|a, b| {
+                (a.pos.x, a.pos.y, a.pos.z, &a.id).cmp(&(b.pos.x, b.pos.y, b.pos.z, &b.id))
+            })
     }
 
     /// Whether every multi-cell footprint in this scope and in every scope
@@ -1810,13 +1832,16 @@ impl LayoutGraph {
             sub_layouts: settled_subs,
         };
         // Branch heights are final now, so pack every arm stack before any
-        // footprint is measured below.
-        let match_ids: Vec<crate::model::node::Id> = layout
+        // footprint is measured below. Sorted by id, for the reason
+        // `multi_cell_owners` gives: each fold step hands its layout to the
+        // next, so the order is part of the result.
+        let mut match_ids: Vec<crate::model::node::Id> = layout
             .layout_nodes
             .keys()
             .filter(|id| layout.is_match(id))
             .cloned()
             .collect();
+        match_ids.sort();
         let mut layout = match_ids.iter().fold(layout, |acc, mid| {
             acc.respace_match_patterns(mid).recompute_match_pos(mid)
         });
@@ -3400,5 +3425,106 @@ pub fn value_of_etype(t: &crate::model::r#type::EType) -> Option<String> {
         | crate::model::r#type::EType::String { value }
         | crate::model::r#type::EType::Char { value } => value.clone(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::prelude::*;
+
+    /// Every node's position in every scope, keyed by the scope path and the
+    /// node id and sorted by that key: the layout reduced to what two runs
+    /// have to agree on.
+    fn positions(
+        layout: &super::LayoutGraph,
+        scope: &[crate::model::node::Id],
+        out: &mut Vec<(Vec<crate::model::node::Id>, crate::model::node::Id, IVec3)>,
+    ) {
+        for (id, ln) in &layout.layout_nodes {
+            out.push((scope.to_vec(), id.clone(), ln.pos));
+        }
+        for (id, sub) in &layout.sub_layouts {
+            let inner: Vec<crate::model::node::Id> =
+                scope.iter().cloned().chain([id.clone()]).collect();
+            positions(sub, &inner, out);
+        }
+    }
+
+    fn sorted_positions(
+        layout: &super::LayoutGraph,
+    ) -> Vec<(Vec<crate::model::node::Id>, crate::model::node::Id, IVec3)> {
+        let mut out = Vec::new();
+        positions(layout, &[], &mut out);
+        out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        out
+    }
+
+    /// A root scope crowded on purpose: a call, a Match and six constants
+    /// built on top of one another, so that the settle has several owners
+    /// with several intruders each, and the order it takes them in shows.
+    ///
+    /// Shaped but not yet settled, the way `GraphState::settle` hands it over.
+    fn crowded_program() -> super::LayoutGraph {
+        let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
+        let declarations = crate::model::function_declaration::catalogue();
+        let plus_id = crate::model::function_declaration::FunctionDeclarationId(0);
+        let plus = declarations.get(&plus_id).unwrap();
+        let root = outer.sub_layouts.get(&root_id).unwrap().clone();
+        let (root, node_ids, anchor_ids) = root.plus_function_call(
+            (plus_id, plus),
+            IVec3::new(0, 0, 1),
+            node_ids,
+            anchor_ids,
+        );
+        let (root, node_ids, anchor_ids) =
+            root.plus_match(IVec3::new(0, 1, 1), node_ids, anchor_ids);
+        let (root, _, _) = [
+            IVec3::new(1, 0, 1),
+            IVec3::new(0, 0, 2),
+            IVec3::new(1, 0, 2),
+            IVec3::new(2, 0, 1),
+            IVec3::new(0, 1, 2),
+            IVec3::new(1, 1, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        .fold((root, node_ids, anchor_ids), |(root, node_ids, anchor_ids), (i, pos)| {
+            root.plus_constant(
+                crate::model::r#type::EType::Int {
+                    value: Some(i.to_string()),
+                },
+                pos,
+                node_ids,
+                anchor_ids,
+            )
+        });
+        let mut outer = outer;
+        let flat = root.flattened_graph();
+        outer.sub_layouts.insert(root_id, root);
+        outer.with_shapes(&flat, &declarations)
+    }
+
+    /// §6 of `todo.md`: the same program, built the same way, settles into the
+    /// same layout.
+    ///
+    /// Each build makes its maps anew, and each new `HashMap` draws its own
+    /// `RandomState`, so every build iterates its nodes in an order of its
+    /// own. A settle that depended on that order would disagree with itself
+    /// somewhere across the runs.
+    #[test]
+    fn settle_does_not_depend_on_hash_order() {
+        let unsettled = crowded_program();
+        assert!(
+            !unsettled.footprints_settled(),
+            "the program is meant to start with intruders, or there is nothing to settle"
+        );
+        let settle = |layout: super::LayoutGraph| {
+            layout.settle_footprints(super::Widening::Allowed).claiming_extent()
+        };
+        let expected = sorted_positions(&settle(unsettled));
+        for run in 0..32 {
+            let actual = sorted_positions(&settle(crowded_program()));
+            assert_eq!(actual, expected, "run {run} settled differently");
+        }
     }
 }
