@@ -106,18 +106,37 @@ impl GraphState {
     /// an intruder the cascade had nowhere to push. Either way the edit is a
     /// plan that cannot be placed, so it is dropped whole and silently, exactly
     /// as a plan reaching back through the origin already was.
+    ///
+    /// The third reason to drop it is the Z order. Kap. 3.2.1 has a consumer
+    /// stand behind every producer it reads, and the shove is the one edit
+    /// that could bring it in front: the move itself, the cascade it sets off,
+    /// or the settle after both. So the result may not hold an edge running
+    /// backwards that the layout before it did not (`backward_edges`) —
+    /// *no worse*, rather than *clean*, for the reason given there.
     fn resettle_bounded(&mut self, before: layout::LayoutGraph) -> bool {
+        let backward_before = before
+            .sub_layouts
+            .get(&self.root_id)
+            .map(|root| root.backward_edges())
+            .unwrap_or_default();
         self.settle(layout::Widening::Refused);
         let within = self.layout_graph.within_extent();
         let settled = self.layout_graph.footprints_settled();
-        if within && settled {
+        let forward = self
+            .root_graph()
+            .backward_edges()
+            .is_subset(&backward_before);
+        if within && settled && forward {
             return true;
         }
         // Silent to the user, because it is a refusal and not an anomaly — but
         // not silent to the log. On screen a refusal and a bug read exactly
         // alike: nothing happened. Only one of the two is the volume doing its
         // job, and this is the one line that tells them apart.
-        debug!("shove refused: within_extent={within}, footprints_settled={settled}");
+        debug!(
+            "shove refused: within_extent={within}, footprints_settled={settled}, \
+             edges_forward={forward}"
+        );
         self.layout_graph = before;
         false
     }
@@ -10582,8 +10601,9 @@ fn handle_arrow_keys(
             }
             // A move may not widen the scope, so a settle that could only finish
             // by widening it puts the move back instead — `resettle_bounded` has
-            // the two ways that happens. Nothing else changes then: not the
-            // caret, not the scene, because nothing about the graph changed.
+            // the two ways that happens. Nor may it turn an edge backwards in Z,
+            // and that is put back the same way. Nothing else changes then: not
+            // the caret, not the scene, because nothing about the graph changed.
             if !state.resettle_bounded(before) {
                 return;
             }
@@ -11249,13 +11269,29 @@ fn anchor_hover_system(
 /// Whether an edge may be offered between these two anchors at all — every
 /// refusal the editor has, asked in one place.
 ///
-/// Four questions and they are not interchangeable. The first three are about
+/// Six questions and they are not interchangeable. The first three are about
 /// this pair: an anchor is not its own counterpart, a producer only meets a
-/// consumer, and the two ends must belong to two nodes. The fourth is about the
-/// program's shape and is `connection_allowed`'s, which speaks of producer →
-/// consumer — so the pair is turned into that direction before it is asked.
-/// Left the other way round, a draft begun at a Tunnel's input and aimed at an
-/// Input would read as a connection *out* of a branch and be refused.
+/// consumer, and the two ends must belong to two nodes. The last three are about
+/// the program's shape and speak of producer → consumer — so the pair is turned
+/// into that direction before they are asked. `connection_allowed` is the
+/// fourth. Left the other way round, a draft begun at a Tunnel's input and
+/// aimed at an Input would read as a connection *out* of a branch and be
+/// refused.
+///
+/// The fifth is the cycle: an edge whose producer already needs its consumer
+/// (`ExprGraph::closes_cycle`). `LayoutGraph::plus_edge` refuses it at the door
+/// whatever is asked here; it is asked here as well so that it is never
+/// *offered* — a refusal the user sees as an anchor that does not light up,
+/// rather than as a press that does nothing. `flat` is the root's flattened
+/// graph, handed in rather than built here because the pointer asks this of
+/// every anchor on screen, every frame, and the flattening is the same for all
+/// of them.
+///
+/// The sixth is the Z order, for the same reason and with the same door behind
+/// it: an edge whose consumer does not stand behind its producer
+/// (`LayoutGraph::edge_runs_forward`) would draw an evaluation order the
+/// program does not have. Not offering it is the whole of the feedback for
+/// now — the user moves the consumer back, and the anchor lights up.
 ///
 /// The third is the one that is easy to leave out, because the kinds it catches
 /// are the ones that have both an input and an output: a TypeCast, a Match, a
@@ -11280,6 +11316,7 @@ fn anchor_hover_system(
 /// again — a rebuild can sit between the aim and the press.
 fn connection_offered(
     root: &layout::LayoutGraph,
+    flat: &model::expr_graph::ExprGraph,
     source: &model::anchor::Id,
     source_is_output: bool,
     target: &model::anchor::Id,
@@ -11303,6 +11340,8 @@ fn connection_offered(
         (target, source)
     };
     connection_allowed(root, from, to)
+        && !flat.closes_cycle(from, to)
+        && root.edge_runs_forward(from, to)
 }
 
 /// Every anchor a draft from `source` may reach, with the cell each stands on.
@@ -11320,6 +11359,7 @@ fn draft_candidates(
     source_is_output: bool,
 ) -> Vec<(model::anchor::Id, IVec3)> {
     let root = state.root_graph();
+    let flat = root.flattened_graph();
     let mut out: Vec<(model::anchor::Id, IVec3)> = Vec::new();
     for walked in root.walk_all() {
         if grading.hidden(&walked.context) {
@@ -11335,7 +11375,14 @@ fn draft_candidates(
         };
         for (anchor_id, anchor) in node.anchors() {
             let is_output = matches!(anchor, model::anchor::EAnchor::Output);
-            if !connection_offered(root, source, source_is_output, &anchor_id, is_output) {
+            if !connection_offered(
+                root,
+                &flat,
+                source,
+                source_is_output,
+                &anchor_id,
+                is_output,
+            ) {
                 continue;
             }
             let Some(cell) = root.anchor_cell(&anchor_id) else {
@@ -11389,6 +11436,7 @@ fn commit_draft(state: &mut GraphState, draft: &EdgeDraft) -> bool {
     let target_is_output = matches!(target.anchor, model::anchor::EAnchor::Output);
     if !connection_offered(
         state.root_graph(),
+        &state.root_graph().flattened_graph(),
         &draft.source_anchor_id,
         draft.source_is_output,
         &target_id,
@@ -11412,7 +11460,11 @@ fn commit_draft(state: &mut GraphState, draft: &EdgeDraft) -> bool {
     if anchors_already_connected(state.root_graph(), &from, &to) {
         return false;
     }
-    let updated = state.root_graph().plus_edge(from, to);
+    // Asked again by the door itself, which is the one that holds: the check
+    // above only keeps the refusal from being offered.
+    let Some(updated) = state.root_graph().plus_edge(from, to) else {
+        return false;
+    };
     *state.root_graph_mut() = updated;
     // A new edge can grow the target's anchor, which changes its footprint.
     state.resettle();

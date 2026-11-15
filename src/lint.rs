@@ -131,7 +131,7 @@ pub fn check(root: &crate::layout::LayoutGraph, decls: &FunctionDeclarations) ->
         out.push(Diagnostic {
             severity: Severity::Error,
             message: format!(
-                "{} feeds itself, directly or through its inputs",
+                "{} feeds itself, through its inputs or its branches",
                 label(&graph, &id, decls)
             ),
             node: Some(id),
@@ -578,13 +578,16 @@ fn unreachable_tails(
         .collect()
 }
 
-/// Nodes that lie on a cycle of input edges.
+/// Nodes that lie on a cycle — of input edges, and of the two dependencies the
+/// hierarchy adds besides them (`ExprGraph::producers_of`), because the thesis
+/// rules out a cycle *even across hierarchy levels*.
 ///
-/// Inference already notices this and says nothing about it: `anchor_type_guarded`
-/// keeps a `visiting` set and returns `Pending` on a revisit, so a cycle reaches
-/// the user as an undecided type. The evaluator keeps no such set at all and
-/// recurses until the stack is gone — so this is the one diagnostic that
-/// prevents a crash rather than a confusion.
+/// The editor no longer builds one: `LayoutGraph::plus_edge` refuses the edge
+/// that would close it. This stays as a net under a bug in that door, not as
+/// the way the language is kept — and a net worth having, because what it
+/// catches is a crash rather than a confusion. Inference keeps a `visiting`
+/// set and turns a cycle into `Pending`; the evaluator keeps no such set at
+/// all and would recurse until the stack is gone.
 ///
 /// Every node, reachable or not. A cycle off to one side is never walked into
 /// by a run, but it is walked into by everything below — and what it does to
@@ -617,17 +620,12 @@ fn walk(
     if settled.contains(id) {
         return;
     }
-    let Some(node) = graph.nodes.get(id) else {
+    if !graph.nodes.contains_key(id) {
         return;
-    };
+    }
     path.push(id.clone());
-    for (anchor_id, _) in node.input_anchors() {
-        let Some(source) = crate::infer::source_anchor_for_input(graph, &anchor_id) else {
-            continue;
-        };
-        if let Some(producer) = graph.anchor_to_node.get(&source) {
-            walk(graph, producer, path, settled, on_cycle);
-        }
+    for producer in graph.producers_of(id) {
+        walk(graph, &producer, path, settled, on_cycle);
     }
     path.pop();
     settled.insert(id.clone());

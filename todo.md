@@ -157,11 +157,18 @@ das der Editor durchhält, nicht etwas, das ein Linter anschliessend feststellt.
 
 ### Zu tun
 
-- [ ] Erreichbarkeitsprüfung in `plus_edge`: führt `from` über bestehende Kanten (über
+- [x] Erreichbarkeitsprüfung in `plus_edge`: führt `from` über bestehende Kanten (über
       Volumengrenzen hinweg, auf dem geflatteten Graphen) auf `to` zurück, wird die Kante nicht
       gezogen. Dieselbe Tür, an der schon die Ein-Kante-Regel steht.
-- [ ] `E6` bleibt trotzdem stehen — als Netz gegen einen Fehler im Editor, nicht gegen die Sprache.
-      Der `visiting`-Guard in `infer.rs` ebenso.
+      → `LayoutGraph::plus_edge` gibt `Option` zurück, Prüfung ist `ExprGraph::closes_cycle`.
+      `connection_offered` fragt dasselbe, damit ein solches Ziel gar nicht erst angeboten wird.
+      Abhängigkeit heisst dabei `ExprGraph::producers_of`: Input-Kanten **plus** Match → Zweig-`Output`
+      und `BranchInput` → Erzeuger am Match-Input. Ohne die beiden war ein Zyklus über eine
+      Hierarchieebene (Match → aussen → Tunnel im eigenen Zweig → Zweig-`Output` → Match)
+      verdrahtbar und wurde auch von E6 nicht gesehen.
+- [x] `E6` bleibt trotzdem stehen — als Netz gegen einen Fehler im Editor, nicht gegen die Sprache.
+      Der `visiting`-Guard in `infer.rs` ebenso. E6 läuft jetzt über `producers_of` und sieht damit
+      auch den Zyklus über Ebenen hinweg.
 - [ ] Danach ist die Begründung in Kap. 4 die richtige herum: der Guard sichert gegen einen
       Implementierungsfehler, nicht gegen den Entwurf.
 
@@ -187,16 +194,31 @@ noch monoton, aber rückwärts, und das Bild behauptet eine Auswertungsreihenfol
 
 ### Zu tun
 
-- [ ] Entscheiden, **wo** die Regel greift, und dann nur dort:
+- [x] Entscheiden, **wo** die Regel greift, und dann nur dort:
       (a) beim Verdrahten — eine Kante, die gegen den Fluss liefe, wird nicht gezogen; oder
       (b) beim Verschieben — ein Zug, der einen Knoten hinter einen seiner Erzeuger brächte,
       wird verweigert; oder (c) beides.
       Vermutlich beides, mit derselben Prüfung an zwei Türen — es ist dieselbe Frage.
+      → (c). Die Prüfung ist `LayoutGraph::edge_runs_forward`: der Input-Anker des Konsumenten
+      steht in globalen Koordinaten auf strikt grösserem Z als der Output-Anker des Erzeugers —
+      auf Ankern und nicht auf `pos`, weil ein Knoten über mehrere Zellen reicht. Verdrahten:
+      `plus_edge` gibt `None`, `connection_offered` bietet das Ziel gar nicht erst an.
+      Verschieben: `GraphState::resettle_bounded` verwirft einen Shove, nach dem es eine
+      rückwärts laufende Kante gibt, die es vorher nicht gab (`backward_edges`) — *nicht
+      schlechter* statt *sauber*, damit eine schon vorhandene Rückwärtskante nicht jeden Shove
+      blockiert, auch den, der sie reparieren würde.
+- [ ] **Dritte Tür, offen:** ein Edit, der einen Knoten wachsen lässt (Name, Typ, Anker), lässt
+      `settle_footprints` Eindringlinge nach +Z schieben (`push_z`), und das kann einen Erzeuger
+      hinter seinen Konsumenten bringen. Der Edit wird nicht verweigert — ihn wegen eines
+      Nebeneffekts abzulehnen fühlt sich falsch an —, also bleibt die Rückwärtskante stehen.
+      Die Alternative wäre, dass das Settle die Konsumenten mitschiebt.
 - [ ] Zusammen mit (1) denken: beide sind Verweigerungen an der Tür, und beide brauchen dieselbe
       Antwort darauf, wie eine stille Verweigerung dem Benutzer mitgeteilt wird. Heute ist eine
-      verweigerte Verschiebung still (`src/layout.rs:1422`, *„Silently, because it is a refusal
-      and not an anomaly"*) — das trägt, solange es selten ist, und wird fragwürdig, wenn es drei
-      Regeln sind.
+      verweigerte Verschiebung still (`LayoutGraph::move_node_delta`, *„Silently, because it is a
+      refusal and not an anomaly"*) — das trägt, solange es selten ist, und wird fragwürdig, wenn
+      es drei Regeln sind. **Stand nach §2/§3:** es sind jetzt drei (Volumen, Footprint, Z-Ordnung
+      in `resettle_bounded`), weiterhin still mit `debug!`. Beim Verdrahten ist die Verweigerung
+      sichtbar, weil das Ziel nicht aufleuchtet; beim Shove nicht.
 
 ---
 

@@ -299,4 +299,103 @@ impl ExprGraph {
             })
             .collect()
     }
+
+    /// Every node whose value `node_id` needs before it has one of its own.
+    ///
+    /// The edges arriving at its inputs, and that is not all of it: the
+    /// thesis's *no cycles, not even across hierarchy levels* counts the two
+    /// dependencies the hierarchy adds, and neither of them is an edge.
+    ///
+    /// - A `Match` takes its value from the `Output` of the branch it chose, so
+    ///   it waits on every branch's `Output` — which one is chosen is a fact of
+    ///   a run, not of the program.
+    /// - A `BranchInput` carries what arrived at its Match's input, so it waits
+    ///   on that producer. Not on the Match itself: the Match is what *runs*
+    ///   the branch, and counting it would make every branch a cycle.
+    ///
+    /// A `Tunnel` needs nothing extra. Its input is an ordinary input anchor,
+    /// wired one scope out, and the first rule already reads it.
+    ///
+    /// Answers for a broken graph as well as for a sound one — `lint` walks this
+    /// on exactly the graphs that are not — so a dangling edge or a Pattern that
+    /// is not one is left out rather than `unwrap`ed.
+    pub fn producers_of(&self, node_id: &super::node::Id) -> Vec<super::node::Id> {
+        let Some(node) = self.nodes.get(node_id) else {
+            return Vec::new();
+        };
+        let producer_at = |input: &super::anchor::Id| {
+            self.incoming_edge
+                .get(input)
+                .and_then(|from| self.anchor_to_node.get(from))
+                .cloned()
+        };
+        let wired = node
+            .input_anchors()
+            .into_iter()
+            .filter_map(|(anchor_id, _)| producer_at(&anchor_id));
+        let nested: Vec<super::node::Id> = match node {
+            super::node::ENode::Match { patterns, .. } => patterns
+                .iter()
+                .filter_map(|pattern| match self.nodes.get(pattern) {
+                    Some(super::node::ENode::Pattern { output_node_id, .. }) => {
+                        Some(output_node_id.clone())
+                    }
+                    _ => None,
+                })
+                .collect(),
+            super::node::ENode::BranchInput { pattern, .. } => match self.nodes.get(pattern) {
+                Some(super::node::ENode::Pattern { parent_match, .. }) => {
+                    match self.nodes.get(parent_match) {
+                        Some(super::node::ENode::Match { input_anchor, .. }) => {
+                            producer_at(input_anchor).into_iter().collect()
+                        }
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        wired.chain(nested).collect()
+    }
+
+    /// Whether `consumer` needs `producer`'s value, directly or through any
+    /// number of `producers_of` in between. Not reflexive: a node depends on
+    /// itself only if it lies on a cycle.
+    ///
+    /// Carries its own `visited` set, so it terminates on a graph that already
+    /// holds a cycle — which is a graph the editor no longer builds, but one
+    /// this must not hang on all the same.
+    pub fn depends_on(&self, consumer: &super::node::Id, producer: &super::node::Id) -> bool {
+        let mut visited: std::collections::HashSet<super::node::Id> =
+            std::collections::HashSet::new();
+        let mut stack = self.producers_of(consumer);
+        while let Some(id) = stack.pop() {
+            if id == *producer {
+                return true;
+            }
+            if visited.insert(id.clone()) {
+                stack.extend(self.producers_of(&id));
+            }
+        }
+        false
+    }
+
+    /// Whether wiring `from` into `to` would close a cycle: the node `from`
+    /// belongs to already needs the value of the one `to` belongs to, or the
+    /// two are one node.
+    ///
+    /// Asked of the *flattened* graph. A cycle through a branch runs through
+    /// nodes of two scopes, and only the flat graph holds both.
+    ///
+    /// An anchor that belongs to nothing closes nothing. That is a different
+    /// refusal, and the door that is asked it answers it on its own.
+    pub fn closes_cycle(&self, from: &super::anchor::Id, to: &super::anchor::Id) -> bool {
+        match (self.anchor_to_node.get(from), self.anchor_to_node.get(to)) {
+            (Some(producer), Some(consumer)) => {
+                producer == consumer || self.depends_on(producer, consumer)
+            }
+            _ => false,
+        }
+    }
 }

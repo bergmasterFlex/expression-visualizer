@@ -2165,7 +2165,29 @@ impl LayoutGraph {
     /// input — left `eval_next_step` comparing a count of edges against a
     /// count of anchors and never finding them equal, so `Next` went dead
     /// with nothing said.
-    pub fn plus_edge(&self, from: crate::model::anchor::Id, to: crate::model::anchor::Id) -> Self {
+    ///
+    /// The second invariant kept here is *no cycles, not even across hierarchy
+    /// levels*, and that one is **refused**, not repaired: `None` is an edge
+    /// that would close a cycle — or, the third, one that would run against
+    /// the flow (`edge_runs_forward`). There is no edge to replace it with that the
+    /// user could have meant, and the graph stays valid by staying as it was.
+    /// Asked on the flattened program, because a cycle may run out of a Match,
+    /// into one of its own branches through a Tunnel, and back out through the
+    /// branch's `Output` (see `ExprGraph::producers_of`).
+    ///
+    /// Before this door kept it, the cycle was caught three times *afterwards*
+    /// — as `Pending` in inference, as E6 in the lint, and not at all in the
+    /// evaluator. Those stay, but as a net under a bug in the editor, not as
+    /// the way the language is kept.
+    ///
+    /// `self` is the root scope: it is the one that records every edge, and
+    /// the only one whose flattened graph holds both ends of a wire into a
+    /// branch.
+    pub fn plus_edge(
+        &self,
+        from: crate::model::anchor::Id,
+        to: crate::model::anchor::Id,
+    ) -> Option<Self> {
         // The half of the stored direction the table cannot state: both ends of
         // an edge are an `anchor::Id`, so only this can tell that `to` is the
         // consuming one. Asked here and not in `ExprGraph::plus_edge` because a
@@ -2179,12 +2201,70 @@ impl LayoutGraph {
             ),
             "plus_edge: edges are stored output -> input"
         );
-        Self {
+        if self.flattened_graph().closes_cycle(&from, &to)
+            || !self.edge_runs_forward(&from, &to)
+        {
+            return None;
+        }
+        Some(Self {
             graph: self.graph.plus_edge(from, to),
             layout_nodes: self.layout_nodes.clone(),
             extent: self.extent,
             sub_layouts: self.sub_layouts.clone(),
+        })
+    }
+
+    /// Whether an edge from `from` to `to` runs with the flow: the consuming
+    /// anchor stands at a strictly higher Z than the producing one, in the
+    /// coordinates all scopes share.
+    ///
+    /// The rule is Kap. 3.2.1's — *a node lies at a higher Z than every node
+    /// whose result it consumes* — asked of anchors rather than of positions.
+    /// A node reaches over more than one cell: its input anchors stand at its
+    /// front and its output anchor at its back. So "the consumer's input behind
+    /// the producer's output" is "all of the consumer behind all of the
+    /// producer", which is what the picture needs. Measured on positions, a
+    /// consumer could stand behind a producer's front and still in front of its
+    /// output, and its edge would run backwards.
+    ///
+    /// Directly is enough. *Directly or indirectly* follows by transitivity, and
+    /// the one dependency that is not an edge — a Match on its branches'
+    /// `Output`s — the layout already keeps: a Match's output anchor stands
+    /// behind its deepest branch (`match_output_z`).
+    ///
+    /// An anchor the layout cannot place has no Z to be wrong about, so it
+    /// passes. Refusing that is another door's business.
+    ///
+    /// Asked of the root scope, which records every edge and whose
+    /// `anchor_cell` reaches into every branch.
+    pub fn edge_runs_forward(
+        &self,
+        from: &crate::model::anchor::Id,
+        to: &crate::model::anchor::Id,
+    ) -> bool {
+        match (self.anchor_cell(from), self.anchor_cell(to)) {
+            (Some(from_cell), Some(to_cell)) => from_cell.z < to_cell.z,
+            _ => true,
         }
+    }
+
+    /// Every edge that runs against the flow, as `(from, to)`.
+    ///
+    /// A set rather than a yes or no, because what a move is held to is *no
+    /// worse*, not *clean*. A move may not turn an edge backwards; but the
+    /// graph may already hold one — a settle after a node grew can push a
+    /// producer behind its consumer (see `todo.md` §3), and a graph is never
+    /// held to a rule it was built before — and if any backward edge anywhere
+    /// refused every shove, the shove that would mend it would be refused too.
+    pub fn backward_edges(
+        &self,
+    ) -> std::collections::HashSet<(crate::model::anchor::Id, crate::model::anchor::Id)> {
+        self.graph
+            .incoming_edge
+            .iter()
+            .filter(|(to, from)| !self.edge_runs_forward(from, to))
+            .map(|(to, from)| (from.clone(), to.clone()))
+            .collect()
     }
 
     /// Merge this scene's graph with every nested sub-layout's graph (recursively)

@@ -702,11 +702,16 @@ pub fn anchor_type(
     )
 }
 
-/// `visiting` holds the anchors on the current inference path. A user can wire
-/// a cycle (A's output feeds B's input feeds A's input), and both the TypeCast
-/// and the Match rule recurse through incoming edges — without the guard that
-/// recursion never terminates. A cycle is by definition undecidable, so it
-/// resolves to `Pending`.
+/// `visiting` holds the anchors on the current inference path. Both the
+/// TypeCast and the Match rule recurse through incoming edges, and on a cycle
+/// (A's output feeds B's input feeds A's input) that recursion would never
+/// terminate. A cycle is by definition undecidable, so it resolves to
+/// `Pending`.
+///
+/// The editor does not build one any more — `LayoutGraph::plus_edge` refuses
+/// the edge that would close it — so this guards against a bug in that door,
+/// not against the user. It stays because the price of being wrong about the
+/// door is a hang.
 fn anchor_type_guarded(
     graph: &crate::model::expr_graph::ExprGraph,
     anchor_id: &crate::model::anchor::Id,
