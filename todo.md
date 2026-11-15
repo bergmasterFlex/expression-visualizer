@@ -392,7 +392,11 @@ die Kanonizität des Layouts (§6) wackliger, als sie sein müsste.
 
 ---
 
-## 9. `TermGraph` → `ExprGraph` umbenennen
+## 9. ~~`TermGraph` → `ExprGraph` umbenennen~~ — erledigt im Prototyp
+
+**Erledigt am 2026-11-15.** `struct ExprGraph` in `src/model/expr_graph.rs`, kein `TermGraph` und
+kein `term_graph` mehr in `src/`. Offen ist nur noch der Nachzug in `../bsc-thesis` (letzter
+Punkt unten).
 
 **Entschieden am 2026-10-04, auf CPs `\cp{rename?}` in Abschnitt 4.2 der Arbeit. Die Arbeit und
 ihre drei Abbildungen sind bereits umbenannt, der Prototyp zieht nach** — also ist dies die eine
@@ -421,21 +425,25 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-- [ ] `struct TermGraph` → `ExprGraph`. Gezählt am 2026-10-04: **57 Vorkommen `TermGraph`** in
+- [x] `struct TermGraph` → `ExprGraph`. Gezählt am 2026-10-04: **57 Vorkommen `TermGraph`** in
       `src/model/term_graph.rs` (4), `src/infer.rs` (16), `src/layout.rs` (16), `src/lint.rs` (8),
       `src/main.rs` (8), `src/eval.rs` (4), `src/render.rs` (1).
-- [ ] `term_graph` → `expr_graph`, **48 Vorkommen**: `src/infer.rs` (16), `src/layout.rs` (10),
+- [x] `term_graph` → `expr_graph`, **48 Vorkommen**: `src/infer.rs` (16), `src/layout.rs` (10),
       `src/lint.rs` (8), `src/main.rs` (8), `src/eval.rs` (4), `src/render.rs` (1),
       `src/model.rs` (1, die `mod`-Deklaration).
-- [ ] Datei `src/model/term_graph.rs` → `src/model/expr_graph.rs`, und `mod term_graph;` in
+- [x] Datei `src/model/term_graph.rs` → `src/model/expr_graph.rs`, und `mod term_graph;` in
       `src/model.rs` mit.
-- [ ] Der Doc-Kommentar in dieser Datei begründet, warum `incoming_edge` am **ankommenden** Ende
+- [x] Der Doc-Kommentar in dieser Datei begründet, warum `incoming_edge` am **ankommenden** Ende
       gekeyt ist. Diese Begründung steht jetzt auch in 4.2 der Arbeit — bleibt beides stehen,
       aber wer eines ändert, ändert das andere mit.
 - [ ] Danach gegenprüfen, dass in `../bsc-thesis` kein `TermGraph` mehr steht: heute ist noch
       **eine** Stelle übrig, der Pfad `model/term_graph.rs` in einem Kommentar von
       `figures/implementation-datamodel.tex`. Der ist richtig, solange die Datei so heisst.
-- [ ] Zusammenhang mit §8: die Entscheidung über das `E`-Präfix betrifft `ExprGraph` **nicht** —
+      **Stand 2026-11-15, noch offen:** die Datei heisst jetzt `expr_graph.rs`, also sind in
+      `figures/implementation-datamodel.tex` zwei Kommentarstellen zu ändern — Z. 135 der Pfad
+      → `model/expr_graph.rs`, und in der Abweichungsliste Z. 87–97 der Eintrag
+      `ExprGraph -> TermGraph` raus, Z. 85 `SECHS NAMEN` → `FUENF NAMEN`.
+- [x] Zusammenhang mit §8: die Entscheidung über das `E`-Präfix betrifft `ExprGraph` **nicht** —
       das Präfix sitzt auf Enums, die ein Ding der Sprache benennen, und dies ist ein `struct`
       des Modells. Kein `EExprGraph`.
 
@@ -638,19 +646,19 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 13. Notiz, kein Mangel: ein `Match` produziert einen Schritt nach seinem Zweig-`Sink`
+## 13. Notiz, kein Mangel: ein `Match` produziert einen Schritt nach seinem Zweig-`Output`
 
-  **Gefunden am 2026-10-12.** `eval.rs:300--312` liest den Wert des Zweig-`Sink` aus
-  `self.node_ids_to_values`, also aus dem Zustand **vor** dem Schritt. Produziert der Zweig-`Sink`
+  **Gefunden am 2026-10-12.** `eval.rs:300--314` liest den Wert des Zweig-`Output` aus
+  `self.node_ids_to_values`, also aus dem Zustand **vor** dem Schritt. Produziert der Zweig-`Output`
   in Schritt *n*, sieht der `Match` ihn dort noch nicht und setzt sich erst in *n+1*.
 
   **Das ist richtig so, und zwar regelkonform:** die zweite Schrittbedingung („jeder gefragte
   Knoten hat produziert") wird überall am Vorzustand gemessen, und der `Match` ist keine Ausnahme
   davon. §3.3.1 hat bis zum 2026-10-12 das Gegenteil behauptet (*„in the same step the whole
   `Match`'s evaluation is finished"*) und ist nachgezogen worden — der Text sagt jetzt *„produces in
-  the step after that branch's `Sink`"*.
+  the step after that branch's `Output`"*.
 
-  **[!] Deshalb steht es hier: die naheliegende „Optimierung" — den Sink-Wert aus dem Teilergebnis
+  **[!] Deshalb steht es hier: die naheliegende „Optimierung" — den Output-Wert aus dem Teilergebnis
   lesen und den `Match` im selben Schritt setzen — würde den Text wieder falsch machen.** Wer sie
   vornimmt, ändert eine Regel der Sprache und nicht eine Implementierung, und muss §3.3.1
   mitändern.
@@ -792,14 +800,14 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 17. Der `Sink` wird bei `y = 0` nicht festgehalten
+## 17. Der `Output` wird bei `y = 0` nicht festgehalten
 
-  **Gefunden am 2026-10-19.** §3.2.4 und Anhang A.2 sagen beide, der `Sink` sitze bei `x = 0`,
+  **Gefunden am 2026-10-19.** §3.2.4 und Anhang A.2 sagen beide, der `Output` sitze bei `x = 0`,
   `y = 0` und exklusiv auf dem grössten `z` seines Volumens.
 
-  `layout.rs::settle_sink` schreibt `pos.x` und `pos.z` und **nie `pos.y`**. `move_node_delta`
-  klemmt `Source` und `Tunnel` namentlich auf `(x,0,0)` und den `BranchSource` auf `IVec3::ZERO`;
-  der `Sink` fällt in den `_ =>`-Zweig, der nur Z beschränkt. Ein Y-Schritt auf dem `Sink` schiebt
+  `layout.rs::settle_output` schreibt `pos.x` und `pos.z` und **nie `pos.y`**. `move_node_delta`
+  klemmt `Input` und `Tunnel` namentlich auf `(x,0,0)` und den `BranchInput` auf `IVec3::ZERO`;
+  der `Output` fällt in den `_ =>`-Zweig, der nur Z beschränkt. Ein Y-Schritt auf dem `Output` schiebt
   ihn also eine Ebene tiefer, und nichts holt ihn zurück — anders als in X, das der nächste
   Settle-Lauf zurücksetzt.
 
@@ -808,8 +816,8 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-  - [ ] In `settle_sink` auch `pos.y = 0` schreiben. Eine Zeile.
-  - [ ] Prüfen, ob `move_node_delta` den `Sink` zusätzlich klemmen soll, damit der Zustand
+  - [ ] In `settle_output` auch `pos.y = 0` schreiben. Eine Zeile.
+  - [ ] Prüfen, ob `move_node_delta` den `Output` zusätzlich klemmen soll, damit der Zustand
         zwischen Edit und Settle gar nicht erst entsteht.
 
 ---
@@ -904,7 +912,17 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 21. [!] Drei Knotenarten sind in der Arbeit umbenannt: `Source` → `Input`, `Sink` → `Output`, `BranchSource` → `BranchInput`
+## 21. ~~[!] Drei Knotenarten sind in der Arbeit umbenannt: `Source` → `Input`, `Sink` → `Output`, `BranchSource` → `BranchInput`~~ — erledigt
+
+  **Erledigt am 2026-11-15**, und weiter als die Tabelle unten: umbenannt ist **jeder**
+  Bezeichner, der die Knotenart meint (`settle_output`, `harmonize_match_outputs`,
+  `EvalPhase::InputPrompt`, `EditTarget::InputName`/`InputType`, `INPUT_NAME_Z`,
+  `collect_inputs`, `user_input_values`, …), dazu die Lint- und Eval-Meldungen. **Nicht**
+  umbenannt ist `source` im Sinn des Kanten-Endes (`source_anchor_id`, `source_is_output`,
+  `source_node_for_input`, `EdgeStrand::source_row`, …) — das ist der Produzent einer Kante und
+  keine Knotenart. Die *source row* (Z = 0) heisst in den Kommentaren jetzt durchgehend
+  *entry row*, wie es der Code an anderen Stellen schon sagte. Der Absatz zu „ein Volumen ist,
+  wie ein Knoten von innen aussieht" samt den zwei Grenzen und dem FRP-Grund steht am `ENode`.
 
   **Entschieden und im Dokument ausgeführt am 2026-11-02.** Die Arbeit sagt die neuen Namen an
   allen Stellen; der Prototyp ist der abweichende Stand. `Tunnel` bleibt unverändert.
@@ -959,26 +977,26 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-  - [ ] `ENode::Source` → `ENode::Input`, `ENode::Sink` → `ENode::Output`,
+  - [x] `ENode::Source` → `ENode::Input`, `ENode::Sink` → `ENode::Output`,
         `ENode::BranchSource` → `ENode::BranchInput`. Reihenfolge zwingend: `BranchSource` vor
         `Source`, sonst entsteht `BranchInput` zweimal verschieden.
-  - [ ] `sink_node_id` → `output_node_id` (50 Stellen, zwei davon in
+  - [x] `sink_node_id` → `output_node_id` (50 Stellen, zwei davon in
         `fig:implementation-datamodel` gedruckt und dort schon umbenannt).
-  - [ ] `source_order` → `input_order`, `source_index` → `input_index`, `plus_source` →
+  - [x] `source_order` → `input_order`, `source_index` → `input_index`, `plus_source` →
         `plus_input`, `plus_sink` → `plus_output`.
-  - [ ] **`CellRole::Input` → `CellRole::InputAnchor`, `CellRole::Output` →
+  - [x] **`CellRole::Input` → `CellRole::InputAnchor`, `CellRole::Output` →
         `CellRole::OutputAnchor`.** Nicht aufschieben — ohne das heissen Knotenart und Zellrolle
         gleich, und `layout.rs` ist die Datei, in der beide vorkommen.
-  - [ ] Die UI-Strings mitnehmen (`main.rs:522`, `:1217`, `:1223`; `lint.rs:184`, `:672`, `:684`),
+  - [x] Die UI-Strings mitnehmen (`main.rs:522`, `:1217`, `:1223`; `lint.rs:184`, `:672`, `:684`),
         **vor** der Screenshot-Sitzung (§20).
-  - [ ] Doc-Kommentare gegenlesen, die die alten Namen tragen und dabei eine Aussage machen —
+  - [x] Doc-Kommentare gegenlesen, die die alten Namen tragen und dabei eine Aussage machen —
         `render.rs` (*„Mirror of the drawn-only input a Source hangs against the front face"*,
         *„Mirror of the Sink: one anchor and nothing else"*), `layout.rs` (*„the last layer belongs
         to the Sink alone"*, und der `CellRole::Body`-Kommentar, der den `Source` erklärt).
         Sie sind richtig, nur die Namen altern.
-  - [ ] Beim Umbenennen den Satz aus §3.2.4 als Kommentar an `ENode` setzen: ein Volumen ist, wie
+  - [x] Beim Umbenennen den Satz aus §3.2.4 als Kommentar an `ENode` setzen: ein Volumen ist, wie
         ein Knoten von innen aussieht. Das ist der Grund für die Namensgleichheit mit den Ankern,
         und ohne ihn liest sie sich wie ein Fehler.
-  - [ ] §17 zieht mit: er heisst *Der `Sink` wird bei `y = 0` nicht festgehalten* und meint jetzt
+  - [x] §17 zieht mit: er heisst *Der `Sink` wird bei `y = 0` nicht festgehalten* und meint jetzt
         den `Output`.
-  - [ ] §13 zieht mit: *ein `Match` produziert einen Schritt nach seinem Zweig-`Sink`* → `Output`.
+  - [x] §13 zieht mit: *ein `Match` produziert einen Schritt nach seinem Zweig-`Sink`* → `Output`.

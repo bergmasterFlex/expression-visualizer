@@ -600,12 +600,12 @@ pub fn cast_row_split(source: &EType, target: &EType) -> (Option<RowSpan>, Optio
 /// How many cells an anchor occupies along Y: one per sum-type member, never
 /// fewer than one.
 ///
-/// An input the node does not constrain (Sink, Match, TypeCast) takes the
+/// An input the node does not constrain (`Output`, Match, TypeCast) takes the
 /// height of whatever is wired into it, so its band lines up with the source's
 /// — which means connecting or disconnecting an edge changes the node's
 /// footprint and has to be followed by a re-settle.
 pub fn anchor_rows(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     anchor_id: &crate::model::anchor::Id,
     function_declarations: &FunctionDeclarations,
 ) -> usize {
@@ -626,7 +626,7 @@ pub fn anchor_rows(
 
 /// Type flowing into `input` from its connected source anchor, if any.
 pub fn incoming_anchor_type(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     input: &crate::model::anchor::Id,
     function_declarations: &FunctionDeclarations,
 ) -> Option<EType> {
@@ -637,15 +637,15 @@ pub fn incoming_anchor_type(
         &mut std::collections::HashSet::new(),
     )
 }
-/// Collect every Source in the graph as (node_id, name).
-pub fn collect_sources(
-    graph: &crate::model::term_graph::TermGraph,
+/// Collect every Input in the graph as (node_id, name).
+pub fn collect_inputs(
+    graph: &crate::model::expr_graph::ExprGraph,
 ) -> Vec<(crate::model::node::Id, String)> {
     let mut out: Vec<_> = graph
         .nodes
         .iter()
         .filter_map(|(id, node)| match node {
-            crate::model::node::ENode::Source { name, .. } => Some((id.clone(), name.clone())),
+            crate::model::node::ENode::Input { name, .. } => Some((id.clone(), name.clone())),
             _ => None,
         })
         .collect();
@@ -653,14 +653,14 @@ pub fn collect_sources(
     out
 }
 
-/// True if any Sink has an edge on its input anchor.
+/// True if any `Output` has an edge on its input anchor.
 ///
-/// Asked of the input alone, because a Sink has nothing else: its one anchor is
+/// Asked of the input alone, because an `Output` has nothing else: its one anchor is
 /// an `EAnchor::Input`, so it can never stand on the producing end of an edge
 /// and there is no second direction to look in.
-pub fn sink_has_input(graph: &crate::model::term_graph::TermGraph) -> bool {
+pub fn output_has_input(graph: &crate::model::expr_graph::ExprGraph) -> bool {
     graph.nodes.values().any(|node| match node {
-        crate::model::node::ENode::Sink { input_anchor } => {
+        crate::model::node::ENode::Output { input_anchor } => {
             graph.source_node_for_input(input_anchor).is_some()
         }
         _ => false,
@@ -678,7 +678,7 @@ type FunctionDeclarations = std::collections::HashMap<
 /// output a concrete type, an unfinished one gives `Pending`. Input anchors
 /// answer `Some(..)` only where the node constrains what may flow in
 /// (FunctionCall parameters, and a Tunnel's input); `None` means *no
-/// constraint* — Sink, Match and TypeCast inputs accept any value. There is no
+/// constraint* — `Output`, Match and TypeCast inputs accept any value. There is no
 /// supertype: `None` is the absence of a constraint, not a type that subsumes
 /// the others.
 ///
@@ -690,7 +690,7 @@ type FunctionDeclarations = std::collections::HashMap<
 /// including those inside Pattern branches — lives in the program-level edge
 /// table, so inference on a bare sub-graph would see no edges at all.
 pub fn anchor_type(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     anchor_id: &crate::model::anchor::Id,
     function_declarations: &FunctionDeclarations,
 ) -> Option<EType> {
@@ -708,7 +708,7 @@ pub fn anchor_type(
 /// recursion never terminates. A cycle is by definition undecidable, so it
 /// resolves to `Pending`.
 fn anchor_type_guarded(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     anchor_id: &crate::model::anchor::Id,
     function_declarations: &FunctionDeclarations,
     visiting: &mut std::collections::HashSet<crate::model::anchor::Id>,
@@ -722,7 +722,7 @@ fn anchor_type_guarded(
 }
 
 fn anchor_type_uncycled(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     anchor_id: &crate::model::anchor::Id,
     function_declarations: &FunctionDeclarations,
     visiting: &mut std::collections::HashSet<crate::model::anchor::Id>,
@@ -736,16 +736,16 @@ fn anchor_type_uncycled(
             r#type,
             output_anchor,
         } => (anchor_id == output_anchor).then(|| graph_type_to_eval_type(r#type)),
-        // A Source is the opposite case, and the literal on it must *not*
-        // narrow anything. What a Source produces comes from the evaluation
+        // An Input is the opposite case, and the literal on it must *not*
+        // narrow anything. What an Input produces comes from the evaluation
         // prompt; a literal written on it is the shape of that answer, not the
         // answer. Letting it through would type the graph on a value that may
         // never arrive.
         //
-        // A Source that declares nothing yet types nothing: it carries
+        // An Input that declares nothing yet types nothing: it carries
         // `Pending`, the way an arm that declares nothing does, and everything
         // downstream of it reads that.
-        crate::model::node::ENode::Source {
+        crate::model::node::ENode::Input {
             r#type,
             output_anchor,
             ..
@@ -755,10 +755,10 @@ fn anchor_type_uncycled(
                 .map(|t| base_type_of(&graph_type_to_eval_type(t)))
                 .unwrap_or(EType::Pending)
         }),
-        // A branch source hands the matched value into its branch, so it
+        // A BranchInput hands the matched value into its branch, so it
         // carries its Pattern's declared type — the narrowing the Match
         // performs. It has no type of its own to declare.
-        crate::model::node::ENode::BranchSource {
+        crate::model::node::ENode::BranchInput {
             pattern,
             output_anchor,
         } => {
@@ -766,7 +766,7 @@ fn anchor_type_uncycled(
                 return None;
             }
             match graph.nodes.get(pattern)? {
-                // An arm that declares nothing yet types nothing: its source
+                // An arm that declares nothing yet types nothing: its BranchInput
                 // carries `Pending`, which is what the branch downstream of it
                 // reads and what the renderer draws grey.
                 crate::model::node::ENode::Pattern { r#type, .. } => Some(
@@ -847,8 +847,8 @@ fn anchor_type_uncycled(
                 visiting,
             )
         }),
-        // Sink input takes anything; Pattern and Root have no anchors.
-        crate::model::node::ENode::Sink { .. }
+        // An `Output`'s input takes anything; Pattern and Root have no anchors.
+        crate::model::node::ENode::Output { .. }
         | crate::model::node::ENode::Pattern { .. }
         | crate::model::node::ENode::Root {} => None,
     }
@@ -888,7 +888,7 @@ fn anchor_type_uncycled(
 /// says the sharper thing by leaving the target cell with nothing arriving at
 /// it.
 fn type_cast_output_type(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     target: Option<&crate::model::r#type::EType>,
     input_anchor: &crate::model::anchor::Id,
     function_declarations: &FunctionDeclarations,
@@ -924,7 +924,7 @@ fn type_cast_output_type(
 /// leaves the union undecided. The Match input matters too — without it the
 /// pattern set cannot be checked against what actually flows in.
 fn match_output_type(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     patterns: &[crate::model::node::Id],
     input_anchor: &crate::model::anchor::Id,
     function_declarations: &FunctionDeclarations,
@@ -957,18 +957,18 @@ fn match_output_type(
     }
 }
 
-/// Type a Pattern's branch produces: whatever reaches the branch's own Sink.
+/// Type a Pattern's branch produces: whatever reaches the branch's own Output.
 fn branch_type(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     pattern_id: &crate::model::node::Id,
     function_declarations: &FunctionDeclarations,
     visiting: &mut std::collections::HashSet<crate::model::anchor::Id>,
 ) -> Option<EType> {
-    let crate::model::node::ENode::Pattern { sink_node_id, .. } = graph.nodes.get(pattern_id)?
+    let crate::model::node::ENode::Pattern { output_node_id, .. } = graph.nodes.get(pattern_id)?
     else {
         return None;
     };
-    let crate::model::node::ENode::Sink { input_anchor } = graph.nodes.get(sink_node_id)? else {
+    let crate::model::node::ENode::Output { input_anchor } = graph.nodes.get(output_node_id)? else {
         return None;
     };
     incoming_type(graph, input_anchor, function_declarations, visiting)
@@ -977,7 +977,7 @@ fn branch_type(
 /// Type flowing into `input` from the connected source anchor. `None` when the
 /// input is unconnected or the source carries no type.
 fn incoming_type(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     input: &crate::model::anchor::Id,
     function_declarations: &FunctionDeclarations,
     visiting: &mut std::collections::HashSet<crate::model::anchor::Id>,
@@ -986,7 +986,7 @@ fn incoming_type(
     anchor_type_guarded(graph, &source, function_declarations, visiting)
 }
 
-/// Source anchor feeding into `input`, if connected.
+/// The output anchor feeding into `input`, if connected.
 ///
 /// One direction, because there is only one: every edge is recorded
 /// output → input, which `commit_draft` is the sole door of and normalises at.
@@ -994,7 +994,7 @@ fn incoming_type(
 /// lookup for one that cannot exist would be a full walk of the table in
 /// exchange for nothing.
 pub fn source_anchor_for_input(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     input: &crate::model::anchor::Id,
 ) -> Option<crate::model::anchor::Id> {
     graph.incoming_edge.get(input).cloned()
@@ -1024,10 +1024,10 @@ pub fn source_anchor_for_input(
 ///
 /// Two channels, and the second one exists because they are two different
 /// claims. `proved` is what the program computed and may be read anywhere
-/// downstream. `offered` is what is waiting at a Source — an answer typed at
+/// downstream. `offered` is what is waiting at an Input — an answer typed at
 /// the prompt, which is true of the world outside the program from the moment
-/// it is given and says nothing whatever about the program until the Source is
-/// evaluated. Only the Source's own drawn-only input cell reads it, and that
+/// it is given and says nothing whatever about the program until the Input is
+/// evaluated. Only the `Input`'s own drawn-only input cell reads it, and that
 /// cell is the one thing in the picture that stands outside the volume. Step 0
 /// is exactly the state in which the second channel is full and the first is
 /// empty.
@@ -1056,7 +1056,7 @@ impl Known {
     }
 
     /// Add what is waiting at the program's edges: the prompt's answers, by the
-    /// Source each was typed for.
+    /// Input each was typed for.
     ///
     /// Taken separately from `of` rather than alongside it, because the two
     /// come from different places and at different times — the proved types
@@ -1070,11 +1070,11 @@ impl Known {
         self
     }
 
-    /// What is waiting outside `node_id`, if it is a Source and the prompt has
+    /// What is waiting outside `node_id`, if it is an Input and the prompt has
     /// been answered.
     ///
     /// By node and not by anchor, deliberately: the cell that reads this is
-    /// drawn only and owns no anchor at all (see the Source arm of
+    /// drawn only and owns no anchor at all (see the Input arm of
     /// `render::layoutnode_to_rendernode`). There is nothing here an edge could
     /// reach, which is the whole reason a value may stand here without the
     /// program having read it.
@@ -1090,7 +1090,7 @@ impl Known {
     /// asking here as well would state it twice and let the two disagree.
     pub fn at_output(
         &self,
-        graph: &crate::model::term_graph::TermGraph,
+        graph: &crate::model::expr_graph::ExprGraph,
         anchor_id: &crate::model::anchor::Id,
     ) -> Option<&EType> {
         let node_id = graph.anchor_to_node.get(anchor_id)?;
@@ -1115,7 +1115,7 @@ impl Known {
     /// the anchor that sent it.
     pub fn at_input(
         &self,
-        graph: &crate::model::term_graph::TermGraph,
+        graph: &crate::model::expr_graph::ExprGraph,
         input: &crate::model::anchor::Id,
     ) -> Option<&EType> {
         let source = source_anchor_for_input(graph, input)?;
@@ -1130,15 +1130,15 @@ impl Known {
 /// — that is the whole of the narrowing, and every drawing of a literal goes
 /// through here, so stating it once is enough.
 ///
-/// A BranchSource borrows its Pattern's whole declaration, literal included:
+/// A BranchInput borrows its Pattern's whole declaration, literal included:
 /// inside the branch the matched value is known to be exactly that literal, so
 /// the source shows it rather than the bare type.
 ///
-/// Lives here rather than on `LayoutGraph` because resolving a BranchSource
+/// Lives here rather than on `LayoutGraph` because resolving a BranchInput
 /// means reaching its Pattern, which sits in the *parent* scope — only the
 /// flattened graph has both.
 pub fn anchor_literal(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     anchor_id: &crate::model::anchor::Id,
     known: &Known,
 ) -> Option<String> {
@@ -1158,7 +1158,7 @@ pub fn anchor_literal(
             .flatten(),
         // The two that may carry no type at all. Nothing declared is nothing
         // pinned, so there is no literal to hand back.
-        crate::model::node::ENode::Source {
+        crate::model::node::ENode::Input {
             r#type,
             output_anchor,
             ..
@@ -1172,7 +1172,7 @@ pub fn anchor_literal(
         } => (anchor_id == input_anchor || anchor_id == output_anchor)
             .then(|| r#type.as_ref().and_then(crate::layout::value_of_etype))
             .flatten(),
-        crate::model::node::ENode::BranchSource {
+        crate::model::node::ENode::BranchInput {
             pattern,
             output_anchor,
         } => {
@@ -1187,7 +1187,7 @@ pub fn anchor_literal(
             }
         }
         // FunctionCall anchors bind to declaration types, which carry no
-        // graph-level literal; Match, Pattern, Sink and Root carry no
+        // graph-level literal; Match, Pattern, Output and Root carry no
         // anchored type at all.
         _ => None,
     }
@@ -1195,13 +1195,13 @@ pub fn anchor_literal(
 /// graph-level literal of whatever feeds `input`, if any.
 ///
 /// `anchor_literal` answers about the anchor it is handed, and an input that
-/// constrains nothing — a Sink's, a Match's — owns no type to pin a literal to,
+/// constrains nothing — an Output's, a Match's — owns no type to pin a literal to,
 /// so it answers `None` there however concrete the arriving value is. What
 /// arrives is a literal or it is not, though, and an anchor that draws what
 /// arrives has to know which. So the question is forwarded one hop upstream, to
 /// the anchor that does own it.
 pub fn incoming_anchor_literal(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     input: &crate::model::anchor::Id,
     known: &Known,
 ) -> Option<String> {

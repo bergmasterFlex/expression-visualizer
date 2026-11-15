@@ -452,11 +452,11 @@ fn orbit_apply(orbit: Res<OrbitCamera>, mut query: Query<&mut Transform, With<Or
 /// from above. Pointing this axis upward instead would put the bottom face on
 /// show and the whole arrangement would read as seen from below.
 ///
-/// **Leftward is what puts the viewer on the source side.** A body drawn
+/// **Leftward is what puts the viewer on the Input side.** A body drawn
 /// receding up and to the left shows its front, top and *left* faces, which is
 /// the picture one gets standing above and to the left of it — at the low end
 /// of the evaluation axis, looking along it. Receding to the right would put
-/// the viewer at the sink end instead, reading the program from its result
+/// the viewer at the Output end instead, reading the program from its result
 /// backwards.
 ///
 /// The elevation cannot come from the camera here. Tilting it would cost the

@@ -17,6 +17,21 @@ impl std::fmt::Display for Id {
     }
 }
 
+/// The node kinds.
+///
+/// **A volume is what a node looks like from the inside.** The `Output` of a
+/// volume is the counterpart of the one output anchor the node has from the
+/// outside, and the kinds standing at `z = 0` are the counterparts of its input
+/// anchors. That is why `Input`, `Output` and `BranchInput` share their names
+/// with the anchors: on purpose, not by collision. Two limits, so nobody
+/// stretches the correspondence further than it goes: a Match joins *n* branch
+/// `Output`s onto *one* output anchor, and a `Tunnel` has no counterpart on the
+/// enclosing node at all — it reaches past it.
+///
+/// The three used to be `Source`, `Sink` and `BranchSource`, a leftover of an
+/// FRP framing the thesis no longer has. The names were not even right by FRP's
+/// own usage: Blackheath & Jones, *Functional Reactive Programming* (2016), use
+/// *sink* for the end that is written to — what `Source` named here.
 #[derive(Debug, Clone)]
 pub enum ENode {
     /// The root owner of the layout tree. Not a node kind of the language —
@@ -24,7 +39,7 @@ pub enum ENode {
     /// that owns the outermost scope, and what has to be addressable needs an
     /// entry in the layout. Same category as `Pattern` below.
     Root {},
-    Sink {
+    Output {
         input_anchor: super::anchor::Id,
     },
     FunctionCall {
@@ -46,16 +61,16 @@ pub enum ENode {
         input_anchor: super::anchor::Id,
         output_anchor: super::anchor::Id,
     },
-    Source {
+    Input {
         name: String,
-        /// The type every value handed in at this Source will be one of.
+        /// The type every value handed in at this Input will be one of.
         ///
-        /// `None` only while the node is still being built. A Source is built
+        /// `None` only while the node is still being built. An Input is built
         /// before its type is typed, and a default written here would put a
         /// declaration on the node that nobody made — so it carries none, is
         /// drawn grey, and the editor keeps it marked as unfinished until a
-        /// type is given or an Escape takes the whole node away again. A
-        /// Source that declares nothing is never left standing: every value
+        /// type is given or an Escape takes the whole node away again. An
+        /// Input that declares nothing is never left standing: every value
         /// handed in at one has to be a value of *something*, and the
         /// evaluation prompt would have nothing to parse an answer as.
         ///
@@ -83,28 +98,28 @@ pub enum ENode {
     /// One arm of a Match. Lives beside the Match, not in its branch:
     /// it declares the type the arm matches and fixes the branch's Y row, but
     /// carries no anchor. The branch reads the matched value from its own
-    /// `BranchSource` instead, so no edge crosses the volume boundary.
+    /// `BranchInput` instead, so no edge crosses the volume boundary.
     Pattern {
         parent_match: super::node::Id,
         /// The type this arm matches — `None` until one is chosen, for the same
         /// reason a `TypeCast`'s is. An arm that declares nothing matches
-        /// nothing, and its `BranchSource` carries `Pending` rather than a type
+        /// nothing, and its `BranchInput` carries `Pending` rather than a type
         /// the branch would then be typed against.
         r#type: Option<super::r#type::EType>,
-        sink_node_id: super::node::Id,
+        output_node_id: super::node::Id,
     },
     /// The single entry point of a Match branch, at branch-local (0,0,0) —
     /// directly behind its Pattern. Exactly one exists per branch and it is
     /// created with the branch, never by the user. Its output carries the
     /// matched value, typed by `pattern`'s declared type; it is what a
-    /// top-level `Source` is to the root scope.
-    BranchSource {
+    /// top-level `Input` is to the root scope.
+    BranchInput {
         pattern: super::node::Id,
         output_anchor: super::anchor::Id,
     },
     /// The declared way a value other than the matched one reaches a branch.
     ///
-    /// A `BranchSource` carries what the Match narrowed and nothing else, so
+    /// A `BranchInput` carries what the Match narrowed and nothing else, so
     /// everything else a branch needs would otherwise have to be wired in from
     /// the outside straight onto whatever node wanted it. A Tunnel is the one
     /// place that is allowed to happen: its input hangs outside the branch's
@@ -124,7 +139,7 @@ pub enum ENode {
     /// A wall with a hole of a stated size can be worked on from either side.
     Tunnel {
         /// The type this Tunnel lets through — `None` until one is chosen, for
-        /// the reason a `Source`'s is: a node is built before its type is
+        /// the reason an `Input`'s is: a node is built before its type is
         /// typed, and a default would be a declaration nobody made. It is
         /// never left that way — the editor keeps a fresh Tunnel marked
         /// unfinished until a type is given or an Escape takes it away again.
@@ -156,7 +171,7 @@ impl ENode {
                     super::anchor::EAnchor::Output,
                 )])
                 .collect(),
-            ENode::Sink { input_anchor } => vec![(
+            ENode::Output { input_anchor } => vec![(
                 input_anchor.clone(),
                 super::anchor::EAnchor::Input(super::anchor::InputAnchor { order_num: 0 }),
             )],
@@ -174,7 +189,7 @@ impl ENode {
                 ),
                 (output_anchor.clone(), super::anchor::EAnchor::Output),
             ],
-            ENode::Source { output_anchor, .. } => {
+            ENode::Input { output_anchor, .. } => {
                 vec![(output_anchor.clone(), super::anchor::EAnchor::Output)]
             }
             ENode::Match {
@@ -188,10 +203,10 @@ impl ENode {
                 ),
                 (output_anchor.clone(), super::anchor::EAnchor::Output),
             ],
-            ENode::BranchSource { output_anchor, .. } => {
+            ENode::BranchInput { output_anchor, .. } => {
                 vec![(output_anchor.clone(), super::anchor::EAnchor::Output)]
             }
-            // Both are real anchors, unlike the input a Source only *draws*:
+            // Both are real anchors, unlike the input an `Input` only *draws*:
             // the whole purpose of a Tunnel is that an edge can end on its
             // input, so it has to be in the tables an edge is resolved
             // through.
@@ -207,7 +222,7 @@ impl ENode {
                 (output_anchor.clone(), super::anchor::EAnchor::Output),
             ],
             // A Pattern carries no anchor: the branch reads its value from
-            // the branch's own BranchSource.
+            // the branch's own BranchInput.
             ENode::Pattern { .. } | ENode::Root { .. } => vec![],
         }
     }

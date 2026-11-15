@@ -17,7 +17,7 @@ pub const CELL: f32 = 1.0;
 ///
 /// - layout `+X` -> world `+X`, toward the viewer in the default perspective
 /// - layout `+Y` -> world `-Y`, downward on screen
-/// - layout `+Z` -> world `-Z`, the causal direction `source -> sink`
+/// - layout `+Z` -> world `-Z`, the causal direction `Input -> Output`
 ///
 /// Everything downstream of the conversion (meshes, edge tangents, anchor
 /// offsets, camera, lights, base grid) stays in world space and is unaffected
@@ -390,7 +390,7 @@ pub struct RenderObject {
     pub transform: Transform,
 }
 
-/// A face of a body with text printed on it — the name a Source carries on its
+/// A face of a body with text printed on it — the name an Input carries on its
 /// top face, rather than a label floating beside the node.
 ///
 /// The texture is the spawner's job, not the renderer's: rasterising one needs
@@ -547,7 +547,7 @@ pub struct RenderAnchor {
     /// endpoint. Sits at the centre of the anchor sheet (or sheet stack).
     pub pick_center: Vec3,
     pub strands: Vec<RenderStrand>,
-    /// Neutral sheet for anchors that carry no strands (Sink,
+    /// Neutral sheet for anchors that carry no strands (Output,
     /// Match), so they stay visible and pickable.
     pub plain_body: Option<RenderObject>,
 }
@@ -980,7 +980,7 @@ enum Span {
     /// −Z half for an input and the +Z half for an output, and both meet the
     /// cell centre.
     AnchorHalf { is_input: bool },
-    /// The whole cell, centred on it. What a Source's declared type takes —
+    /// The whole cell, centred on it. What an Input's declared type takes —
     /// the value runs through that cell on its way into the body rather than
     /// stopping inside it.
     WholeCell,
@@ -1058,7 +1058,7 @@ impl Span {
 ///
 /// `lettering` says whether the stack writes any of that down. Where several
 /// bands for the same type stand within a cell or two of each other — a Match's
-/// input, its arm, the branch source behind it — only one of them needs the
+/// input, its arm, the BranchInput behind it — only one of them needs the
 /// word, and the rest read better without it.
 ///
 /// `taken` is the row a run settled on, `None` where none has. It drops the
@@ -1314,7 +1314,7 @@ fn plain_anchor_body(cell_center: Vec3, span: Span) -> RenderObject {
 pub fn layoutnode_to_rendernode(
     layout_node: &crate::layout::LayoutNode,
     layout_graph: &crate::layout::LayoutGraph,
-    flat_graph: &crate::model::term_graph::TermGraph,
+    flat_graph: &crate::model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
         crate::model::function_declaration::FunctionDeclarationId,
         crate::model::function_declaration::FunctionDeclaration,
@@ -1338,15 +1338,15 @@ pub fn layoutnode_to_rendernode(
         // cell of its own the way every declared type is; behind that an opaque
         // body in the colour of that type, as long as its name needs and with
         // the name printed on the top face; behind that the output anchor.
-        crate::model::node::ENode::Source {
+        crate::model::node::ENode::Input {
             name,
             r#type,
             output_anchor,
         } => {
             let name_depth = crate::layout::name_body_cells(name);
-            let type_world = cell(0, 0, crate::layout::SOURCE_TYPE_Z);
-            let output_world = cell(0, 0, crate::layout::SOURCE_NAME_Z + name_depth);
-            // Base type, literal stripped: what a Source produces comes from
+            let type_world = cell(0, 0, crate::layout::INPUT_TYPE_Z);
+            let output_world = cell(0, 0, crate::layout::INPUT_NAME_Z + name_depth);
+            // Base type, literal stripped: what an Input produces comes from
             // the evaluation prompt, so a literal written on it types nothing
             // (see `infer::anchor_type`). The literal is still *shown* — it
             // travels beside the type as `output_value` and the output anchor
@@ -1355,7 +1355,7 @@ pub fn layoutnode_to_rendernode(
             // Asked of the anchor rather than read off the declaration,
             // because this is the one node whose written literal was never the
             // value: what a run hands on is the prompt's answer, and that is
-            // what a Source shows once it has actually handed it on. Not
+            // what an Input shows once it has actually handed it on. Not
             // before — the cell in front of the node carries what is waiting,
             // and this one carries what left.
             //
@@ -1367,10 +1367,10 @@ pub fn layoutnode_to_rendernode(
                 .map(|t| crate::infer::base_type_of(&crate::infer::graph_type_to_eval_type(t)))
                 .unwrap_or(crate::infer::EType::Pending);
             let output_value = crate::infer::anchor_literal(flat_graph, output_anchor, known);
-            // A Source has no input in the graph — it *is* where a value comes
+            // An `Input` has no input in the graph — it *is* where a value comes
             // in from outside — but the value has to be seen arriving
             // somewhere, so one is drawn all the same, one cell in front of the
-            // node. It says the type the Source declares and carries the index
+            // node. It says the type the Input declares and carries the index
             // the evaluation prompt asks by, which is otherwise written down
             // nowhere: the index is the lateral order, so it is read off the
             // node's place rather than off the node.
@@ -1387,7 +1387,7 @@ pub fn layoutnode_to_rendernode(
             // its front face.
             let input_world = cell(0, 0, -1);
             // The declared type and nothing else while the program is only
-            // written: a literal on a Source is not the value it is evaluated
+            // written: a literal on an Input is not the value it is evaluated
             // with — that one comes from the prompt — so what arrives here is
             // a value *of this type* and nothing narrower can be said.
             //
@@ -1396,7 +1396,7 @@ pub fn layoutnode_to_rendernode(
             // volume, in front of the node: what stands on it is the world's
             // and not the program's, so it may carry the answer from the moment
             // it is typed — which is the whole of what step 0 shows. The output
-            // anchor at the far end of the node stays a band until the Source
+            // anchor at the far end of the node stays a band until the Input
             // is actually evaluated, and the distance between the two is the
             // step that carries the value across.
             //
@@ -1421,7 +1421,7 @@ pub fn layoutnode_to_rendernode(
                 Span::input().z_center(input_world.z),
             );
             let index_label = layout_graph
-                .source_index(&layout_node.node_id)
+                .input_index(&layout_node.node_id)
                 .map(|index| RenderLabel {
                     text: format!("[{}]", index),
                     // White at the small size, the way a FunctionCall's
@@ -1442,7 +1442,7 @@ pub fn layoutnode_to_rendernode(
             // back to 1.0 here, because strands were translucent and a body is
             // not; strands are opaque now, so the two agree by construction.
             let body_color = strand_color(&output_eval_type);
-            // The type the Source declares, on the cell that declares it — the
+            // The type the Input declares, on the cell that declares it — the
             // same band a Pattern's arm and a TypeCast's target wear, drawn by
             // the same helper, because it is the same act: a type hung on a
             // cell the node owns rather than on an anchor.
@@ -1469,10 +1469,10 @@ pub fn layoutnode_to_rendernode(
             // it stays right whichever way `LAYOUT_SCALE` points. The body
             // begins behind the type cell, so what this spans is the name's
             // cells and not the node's whole length.
-            let body_center = (cell(0, 0, crate::layout::SOURCE_NAME_Z)
-                + cell(0, 0, crate::layout::SOURCE_NAME_Z + name_depth - 1))
+            let body_center = (cell(0, 0, crate::layout::INPUT_NAME_Z)
+                + cell(0, 0, crate::layout::INPUT_NAME_Z + name_depth - 1))
                 * 0.5;
-            // One cell tall: a Source declares a leaf type, never a sum, so
+            // One cell tall: an Input declares a leaf type, never a sum, so
             // its output is always a single row. Were that ever to change, the
             // body would follow `anchor_rows` the way a FunctionCall's far
             // face does.
@@ -1513,7 +1513,7 @@ pub fn layoutnode_to_rendernode(
                 material: face_material(),
                 text: name.clone(),
                 cells: name_depth as u32,
-                // A Source declares one leaf type and its body is that one
+                // An Input declares one leaf type and its body is that one
                 // colour from end to end, so there is no field to sample.
                 background: FaceBackground::flat(body_color),
             };
@@ -1532,7 +1532,7 @@ pub fn layoutnode_to_rendernode(
                         strands: build_anchor_strands(
                             &output_eval_type,
                             output_value.as_deref(),
-                            // A Source declares one leaf, so there is no second
+                            // An Input declares one leaf, so there is no second
                             // row a run could drop — and the literal beside it
                             // already turns the one it has into a line.
                             None,
@@ -1546,7 +1546,7 @@ pub fn layoutnode_to_rendernode(
                 // Neither band hangs off an anchor, so both belong to the node
                 // itself — the same place a Pattern's band lives. The one in
                 // front says what arrives from outside, the one behind it what
-                // the Source declares it will be.
+                // the Input declares it will be.
                 strands: input_strands.into_iter().chain(type_strands).collect(),
                 objects: type_objects,
                 // The name is on the body, and the type is on the cell in
@@ -1675,7 +1675,7 @@ pub fn layoutnode_to_rendernode(
             // shared, the statement is not. A pattern names what it takes out
             // of the band; a cast names what it turns the whole band into.
             //
-            // A Pattern can stay silent because its BranchSource stands right
+            // A Pattern can stay silent because its BranchInput stands right
             // behind it wearing the same type and saying so. A cast has no such
             // neighbour: with nothing wired in, its input is grey and its output
             // is `Pending`, which claims no row and so draws grey too — and the
@@ -1835,7 +1835,7 @@ pub fn layoutnode_to_rendernode(
             //
             // Declared types, never what a run has narrowed. The geometry
             // counts its rows through `infer::anchor_rows`, which is
-            // deliberately blind to `infer::Known`, and a Source's body reads
+            // deliberately blind to `infer::Known`, and an Input's body reads
             // its own declared type for the same reason: a value passing
             // through does not change the shape it passed through.
             let input_leaf_rows: Vec<Vec<crate::infer::EType>> = shown_input_types
@@ -1938,7 +1938,7 @@ pub fn layoutnode_to_rendernode(
                     })
                     .collect(),
             };
-            // The function's name, printed along the body the way a Source's is
+            // The function's name, printed along the body the way an Input's is
             // — same rectangle, same rotation, same lift.
             //
             // Over column x=0 alone, and that is not only what "along the x=0
@@ -1981,7 +1981,7 @@ pub fn layoutnode_to_rendernode(
                         // takes hold of, and vertex alpha is left alone so the
                         // grading still has exactly one place to act.
                         //
-                        // `emissive` would be dead weight, as on a Source's
+                        // `emissive` would be dead weight, as on an Input's
                         // body — an unlit material skips the lighting pass that
                         // would add it. Were this ever made lit, note that
                         // `highlight_hovered` derives the glow from
@@ -2091,24 +2091,24 @@ pub fn layoutnode_to_rendernode(
         // Nothing but an input anchor, sitting alone on the scope's last Z row.
         // It constrains nothing, so it takes the shape of whatever type arrives
         // — a neutral body when idle — but it takes it silently, and the
-        // program's Sink alone speaks again on the far side of the back wall.
-        crate::model::node::ENode::Sink { input_anchor } => {
+        // program's Output alone speaks again on the far side of the back wall.
+        crate::model::node::ENode::Output { input_anchor } => {
             let input_world = cell(0, 0, 0);
             let incoming =
                 crate::infer::incoming_anchor_type(flat_graph, input_anchor, function_declarations);
-            // A Sink constrains nothing, so it owns no type to pin a literal
+            // An Output constrains nothing, so it owns no type to pin a literal
             // to — but it is where a branch's value comes to rest, and a value
             // is drawn as the value. So the literal is read off the anchor
-            // upstream, the one that does own it, and the Sink shows what
+            // upstream, the one that does own it, and the Output shows what
             // actually arrived rather than the shape of what might have.
             let incoming_value =
                 crate::infer::incoming_anchor_literal(flat_graph, input_anchor, known);
-            // The Sink's own anchor says nothing in words. Whatever reaches it
-            // was already named by the anchor it left — a Sink adds no step, it
+            // The Output's own anchor says nothing in words. Whatever reaches it
+            // was already named by the anchor it left — an Output adds no step, it
             // only ends one — and inside a branch it stands two cells from the
             // Match's output, which names the same thing again.
             //
-            // The program's Sink is the exception, and it says its piece on the
+            // The program's Output is the exception, and it says its piece on the
             // far side instead. See `outgoing_strands`.
             let anchor = match incoming.as_ref() {
                 Some(t) => typed_anchor(
@@ -2125,23 +2125,23 @@ pub fn layoutnode_to_rendernode(
                     plain_body: Some(plain_anchor_body(input_world, Span::input())),
                 },
             };
-            // Mirror of the drawn-only input a Source hangs against the front
+            // Mirror of the drawn-only input an `Input` hangs against the front
             // face: the program's result, named once, where the program ends.
             //
             // Visual only, like that one. It is not in `anchors`, so no edge can
             // end here and the pointer cannot pick it, and it claims no cell —
-            // `grid_bounds` stops at the Sink's own row, so this hangs outside
+            // `grid_bounds` stops at the Output's own row, so this hangs outside
             // the volume against its back face. Drawn as an *output* so the band
             // fills the half of its cell that faces the volume and sits flush
-            // against that face, the way the Source's sits flush against the
+            // against that face, the way the Input's sits flush against the
             // front one.
             //
-            // Only the program's Sink. A branch's Sink is followed by its
+            // Only the program's Output. A branch's Output is followed by its
             // Match's output two cells on, which already names the same value,
             // and the cell right behind it belongs to that Match's envelope.
             let outgoing_world = cell(0, 0, 1);
-            let is_program_sink = layout_node.node_id == flat_graph.sink_node_id;
-            let outgoing_strands = if is_program_sink {
+            let is_program_output = layout_node.node_id == flat_graph.output_node_id;
+            let outgoing_strands = if is_program_output {
                 incoming
                     .as_ref()
                     .map(|t| {
@@ -2164,12 +2164,12 @@ pub fn layoutnode_to_rendernode(
             // nothing on it reads as a program with nothing wired rather than as
             // a program without an end.
             //
-            // Grey covers both ways of having nothing: no edge into the Sink,
+            // Grey covers both ways of having nothing: no edge into the Output,
             // and an edge whose type is still `Pending` — which claims no row,
             // so it builds no strands either. Asking the strands rather than the
             // type is what folds the two together, the same way
             // `declared_type_cell` folds them.
-            let outgoing_objects: Vec<RenderObject> = (is_program_sink
+            let outgoing_objects: Vec<RenderObject> = (is_program_output
                 && outgoing_strands.is_empty())
             .then(|| plain_anchor_body(outgoing_world, Span::output()))
             .into_iter()
@@ -2185,11 +2185,11 @@ pub fn layoutnode_to_rendernode(
         }
         // A Pattern declares the type its arm matches and fixes its branch's
         // row, but owns no anchor — the branch draws its value from its own
-        // BranchSource, behind it in the branch volume. It is drawn as that
+        // BranchInput, behind it in the branch volume. It is drawn as that
         // type's band, like an input anchor: the value it accepts is what the
         // band names. Its first cell is the gap it holds open and stays empty.
         //
-        // Silent unconditionally, unlike a cast's target: the BranchSource is
+        // Silent unconditionally, unlike a cast's target: the BranchInput is
         // one cell behind it wearing the same type and naming it, whatever the
         // Match's input happens to be.
         crate::model::node::ENode::Pattern { r#type, .. } => {
@@ -2208,12 +2208,12 @@ pub fn layoutnode_to_rendernode(
                 text_faces: vec![],
             }
         }
-        // Mirror of the Sink: a single output anchor at the branch origin. Its
+        // Mirror of the `Output`: a single output anchor at the branch origin. Its
         // type is the owning Pattern's, resolved through `infer::anchor_type`.
-        crate::model::node::ENode::BranchSource { output_anchor, .. } => {
+        crate::model::node::ENode::BranchInput { output_anchor, .. } => {
             let output_world = cell(0, 0, 0);
             // Both type and literal come from the owning Pattern, so the
-            // source shows exactly what its arm matched.
+            // BranchInput shows exactly what its arm matched.
             let output_eval_type =
                 crate::infer::anchor_type(flat_graph, output_anchor, function_declarations)
                     .unwrap_or(crate::infer::EType::Pending);
@@ -2242,11 +2242,11 @@ pub fn layoutnode_to_rendernode(
         // the three that is a cell of this scope at all.
         //
         // The first sits *outside*: one cell in front of the entry row,
-        // against the scope's front face, exactly where a Source draws the
+        // against the scope's front face, exactly where an Input draws the
         // arrival it only mimes. Here it is the real thing — in `anchors`, so
         // the pointer picks it and an edge from the enclosing graph ends on
-        // it. That is the whole difference between a Tunnel and the branch
-        // source beside it, and it is the whole point of the node.
+        // it. That is the whole difference between a Tunnel and the
+        // BranchInput beside it, and it is the whole point of the node.
         crate::model::node::ENode::Tunnel {
             r#type,
             input_anchor,
@@ -2297,7 +2297,7 @@ pub fn layoutnode_to_rendernode(
                             // What *arrives*, which is one step ahead of what
                             // the Tunnel has handed on — and the step between
                             // the two is the one this node performs. The same
-                            // split a Source's two bands make.
+                            // split an Input's two bands make.
                             known.at_input(flat_graph, input_anchor),
                             input_world,
                             true,
@@ -2335,7 +2335,7 @@ pub fn layoutnode_to_rendernode(
             let input_world = cell(0, 0, 0);
             let incoming =
                 crate::infer::incoming_anchor_type(flat_graph, input_anchor, function_declarations);
-            // A Match constrains its input no more than a Sink does, so the
+            // A Match constrains its input no more than an `Output` does, so the
             // literal comes from upstream for the same reason — and here it
             // decides the shape the arms are joined to: a value arriving at a
             // Match is a line, and an arm that accepts a whole type is a band,

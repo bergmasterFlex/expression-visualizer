@@ -134,7 +134,7 @@ impl Default for GraphState {
             anchor_id_domain,
             function_declarations: model::function_declaration::catalogue(),
         };
-        // The initial scene already has a Sink; give it a real shape rather
+        // The initial scene already has an Output; give it a real shape rather
         // than the placeholder, so the first grid and caret resolve correctly.
         state.resettle();
         state
@@ -474,7 +474,7 @@ impl InsertPrompt {
 }
 
 /// The node kinds a user action can create. `ENode` has more variants, but
-/// `Root`, `Sink` and `BranchSource` only ever come into being as part of
+/// `Root`, `Output` and `BranchInput` only ever come into being as part of
 /// something else, so they are not offered.
 ///
 /// Two of them carry what makes them themselves, because the prompt offers one
@@ -495,7 +495,7 @@ impl InsertPrompt {
 #[derive(Clone, PartialEq, Eq)]
 enum AddKind {
     Constant(TypeChoice, Option<String>),
-    Source,
+    Input,
     FunctionCall(model::function_declaration::FunctionDeclarationId),
     Match,
     Pattern,
@@ -519,7 +519,7 @@ enum AddKind {
 /// committable row, so `m` still settles on `Match`. (The *empty* prompt
 /// highlights nothing at all; the letter is what starts the list answering.)
 const NODE_KINDS: [(AddKind, &str); 5] = [
-    (AddKind::Source, "Source"),
+    (AddKind::Input, "Input"),
     (AddKind::Match, "Match"),
     (AddKind::Pattern, "Pattern"),
     (AddKind::TypeCast, "TypeCast"),
@@ -554,7 +554,7 @@ enum PromptAction {
     Create(AddKind),
     SetName(String),
     /// A type and, where it is a literal, that literal's text. One action for
-    /// four properties — a Source's declared type (never a literal), a
+    /// four properties — an Input's declared type (never a literal), a
     /// Constant's value (always one, bar `none`), a TypeCast's target and a
     /// Pattern's arm — because all four are the same question asked of
     /// different cells.
@@ -567,12 +567,12 @@ enum PromptAction {
 /// It stands in the graph while it is being answered, so what is being built
 /// can be seen — but it is not finished, and Escape unmakes it rather than
 /// leaving behind a placeholder nobody chose. Five kinds need this: a
-/// `TypeCast`, a `Pattern`, a `Match`, a `Source` and a `Tunnel`, whose
+/// `TypeCast`, a `Pattern`, a `Match`, an `Input` and a `Tunnel`, whose
 /// property is not part of the name that was typed to create it. A `Constant`
 /// carries its literal and a `FunctionCall` its function already, so both
 /// arrive finished.
 ///
-/// A Source's *name* is not that property — it may be empty, and a Source is
+/// An Input's *name* is not that property — it may be empty, and an Input is
 /// told apart by its index. Its declared type is, and a Tunnel's is for the
 /// same reason: every value that arrives at one from outside has to be a value
 /// of something, so neither may stand there declaring nothing.
@@ -963,12 +963,12 @@ fn addressed_cell(
 #[derive(Clone, PartialEq, Eq)]
 enum EditTarget {
     /// Printed along the body, so the body is where it is typed.
-    SourceName,
-    /// Declared on the Source's first cell, in front of the name — the cell of
+    InputName,
+    /// Declared on the Input's first cell, in front of the name — the cell of
     /// its own that every declared type gets, a TypeCast's and a Pattern's
     /// included. It used to hang off the output anchor; an anchor is where an
     /// edge begins and has no room for a second job.
-    SourceType,
+    InputType,
     /// A Constant's body cell. The value *is* the node, so the type is not
     /// carried separately — it is whatever the literal spells.
     ///
@@ -1030,8 +1030,8 @@ enum InsertTarget {
 /// every cell a node has, not only of the one the caret stands on.
 fn edit_target_of(node: &model::node::ENode, role: &layout::CellRole) -> Option<EditTarget> {
     match (node, role) {
-        (model::node::ENode::Source { .. }, layout::CellRole::Body) => Some(EditTarget::SourceType),
-        (model::node::ENode::Source { .. }, layout::CellRole::Name) => Some(EditTarget::SourceName),
+        (model::node::ENode::Input { .. }, layout::CellRole::Body) => Some(EditTarget::InputType),
+        (model::node::ENode::Input { .. }, layout::CellRole::Name) => Some(EditTarget::InputName),
         (model::node::ENode::Constant { .. }, layout::CellRole::Body) => {
             Some(EditTarget::ConstantValue)
         }
@@ -1053,17 +1053,17 @@ fn edit_target_of(node: &model::node::ENode, role: &layout::CellRole) -> Option<
 /// cell is part of, and a cell that neither claims is room the node holds open.
 ///
 /// No per-kind table here, unlike its twin. The shape numbered the anchors when
-/// it laid them out — `CellRole::Input`'s `index` is the anchor's place in
+/// it laid them out — `CellRole::InputAnchor`'s `index` is the anchor's place in
 /// `input_anchors` — so the role already names the anchor and only has to be
 /// resolved.
 fn anchor_of_role(node: &model::node::ENode, role: &layout::CellRole) -> Option<model::anchor::Id> {
     match role {
-        layout::CellRole::Output { .. } => node
+        layout::CellRole::OutputAnchor { .. } => node
             .anchors()
             .into_iter()
             .find(|(_, anchor)| matches!(anchor, model::anchor::EAnchor::Output))
             .map(|(id, _)| id),
-        layout::CellRole::Input { index, .. } => node
+        layout::CellRole::InputAnchor { index, .. } => node
             .input_anchors()
             .into_iter()
             .find(|(_, input)| input.order_num == *index)
@@ -1143,11 +1143,11 @@ fn property_text(state: &GraphState, node_id: &model::node::Id, target: &EditTar
         return String::new();
     };
     match (target, node) {
-        (EditTarget::SourceName, model::node::ENode::Source { name, .. }) => name.clone(),
-        // The type's name and never a literal's spelling: what a Source and a
+        (EditTarget::InputName, model::node::ENode::Input { name, .. }) => name.clone(),
+        // The type's name and never a literal's spelling: what an Input and a
         // Tunnel declare is a base type, so that is what the prompt opens on.
         // Nothing declared yet is nothing to open on, the same as below.
-        (EditTarget::SourceType, model::node::ENode::Source { r#type, .. })
+        (EditTarget::InputType, model::node::ENode::Input { r#type, .. })
         | (EditTarget::TunnelType, model::node::ENode::Tunnel { r#type, .. }) => r#type
             .as_ref()
             .map(|t| type_choice_label(type_choice_of(t)).to_string())
@@ -1207,21 +1207,21 @@ struct PanelSubject {
 
 /// What the panel calls the node it is about.
 ///
-/// The kind and not the node: what a Source is called is its `Name` row's
+/// The kind and not the node: what an Input is called is its `Name` row's
 /// business, and saying it twice would make the heading jump while the row is
 /// being typed into. A call is the exception that proves it — which function it
 /// calls is the one thing about a call that cannot be changed, so its name is a
 /// fact about the kind rather than a property.
 fn panel_heading(state: &GraphState, node: &model::node::ENode) -> String {
     match node {
-        model::node::ENode::Source { .. } => "Source".to_string(),
+        model::node::ENode::Input { .. } => "Input".to_string(),
         model::node::ENode::Constant { .. } => "Constant".to_string(),
         model::node::ENode::TypeCast { .. } => "TypeCast".to_string(),
         model::node::ENode::Tunnel { .. } => "Tunnel".to_string(),
         model::node::ENode::Match { .. } => "Match".to_string(),
         model::node::ENode::Pattern { .. } => "Pattern".to_string(),
-        model::node::ENode::Sink { .. } => "Sink".to_string(),
-        model::node::ENode::BranchSource { .. } => "Branch source".to_string(),
+        model::node::ENode::Output { .. } => "Output".to_string(),
+        model::node::ENode::BranchInput { .. } => "Branch input".to_string(),
         model::node::ENode::Root {} => "Root".to_string(),
         model::node::ENode::FunctionCall {
             function_declaration_id,
@@ -1238,8 +1238,8 @@ fn panel_heading(state: &GraphState, node: &model::node::ENode) -> String {
 /// already the heading above it.
 fn property_label(target: &EditTarget) -> &'static str {
     match target {
-        EditTarget::SourceName => "Name",
-        EditTarget::SourceType
+        EditTarget::InputName => "Name",
+        EditTarget::InputType
         | EditTarget::CastType
         | EditTarget::PatternType
         | EditTarget::TunnelType => "Type",
@@ -1316,7 +1316,7 @@ fn node_subject(
         let Some(target) = edit_target_of(node, role) else {
             continue;
         };
-        // A Source's name runs across as many cells as it needs, every one of
+        // An Input's name runs across as many cells as it needs, every one of
         // them a `Name`. They answer one question between them, so the first is
         // the row and the rest are that same row.
         if seen.contains(&target) {
@@ -1475,7 +1475,7 @@ enum EvalPhase {
     /// graph state when it runs, and the only thing this phase remembers is
     /// that the question is on screen.
     ConfirmNew,
-    SourcePrompt {
+    InputPrompt {
         /// Stable node_id order; values mirror what the user has typed so far.
         inputs: Vec<(model::node::Id, String)>,
     },
@@ -1484,8 +1484,8 @@ enum EvalPhase {
         /// `Next` computes one more `eval_next_step`, `Prev` rewinds.
         states: Vec<eval::State>,
         current: usize,
-        /// Source values from the prompt modal, needed to keep stepping.
-        user_source_values: std::collections::HashMap<model::node::Id, eval::EValue>,
+        /// Input values from the prompt modal, needed to keep stepping.
+        user_input_values: std::collections::HashMap<model::node::Id, eval::EValue>,
     },
 }
 
@@ -1495,7 +1495,7 @@ struct EvalState {
     /// A standing wish to reach the end of the run, rather than a phase of it.
     ///
     /// Its own field because the wish has to survive the way a run *starts*: a
-    /// graph with Sources goes through the values modal first, and the run only
+    /// graph with Inputs goes through the values modal first, and the run only
     /// begins when that is answered. Asking for the end is therefore said at one
     /// moment and carried out at another, and between the two there is nothing
     /// in `phase` that could remember it.
@@ -1522,7 +1522,7 @@ fn is_evaluating(eval: &EvalState) -> bool {
 fn modal_is_open(eval: &EvalState) -> bool {
     matches!(
         eval.phase,
-        EvalPhase::ErrorModal(_) | EvalPhase::ConfirmNew | EvalPhase::SourcePrompt { .. }
+        EvalPhase::ErrorModal(_) | EvalPhase::ConfirmNew | EvalPhase::InputPrompt { .. }
     )
 }
 
@@ -1572,10 +1572,10 @@ struct ModalEvaluateButton;
 #[derive(Component)]
 struct ConfirmNewButton;
 
-/// Marker on a TextInputBox inside the Source modal so we can collect
-/// typed values per Source when the user confirms.
+/// Marker on a TextInputBox inside the Input modal so we can collect
+/// typed values per Input when the user confirms.
 #[derive(Component)]
-struct ModalSourceInput {
+struct ModalInputValue {
     node_id: model::node::Id,
 }
 
@@ -1975,10 +1975,10 @@ fn spawn_graph_nodes(
         EvalPhase::Running {
             states,
             current,
-            user_source_values,
+            user_input_values,
         } => states[*current]
             .known()
-            .offering(eval::literal_types(user_source_values)),
+            .offering(eval::literal_types(user_input_values)),
         _ => infer::Known::nothing(),
     };
     // Rasterising the names printed on body faces needs a font synchronously —
@@ -1987,7 +1987,7 @@ fn spawn_graph_nodes(
         ab_glyph::FontRef::try_from_slice(edge::FONT_BYTES).expect("bundled font is valid");
     // Cache body-face textures per (text, cells, colours) within this spawn
     // pass. Local rather than a resource on purpose: a resource would hold
-    // strong handles past the rebuild, so renaming a source would leave one
+    // strong handles past the rebuild, so renaming an Input would leave one
     // dead texture behind per keystroke. Here the only handle lives in the
     // material, which `clear_scene` drops, and the image goes with it.
     //
@@ -2082,7 +2082,7 @@ fn spawn_graph_nodes(
             ));
         }
 
-        // Text printed onto a body face: the name a Source carries on its top
+        // Text printed onto a body face: the name an Input carries on its top
         // face rather than beside itself.
         for face in render_node.text_faces {
             let (bg_along, bg_across, bg_samples) = face.background.key();
@@ -2288,7 +2288,7 @@ fn spawn_graph_nodes(
         // has closed over, and a ribbon into a closed box would say something
         // that cannot be looked at. The same `continue` the wired edges take,
         // for the same reason — and the case a draft aimed at nothing falls
-        // into as well, which is the Sink asked to reach a program that holds
+        // into as well, which is the Output asked to reach a program that holds
         // nothing else.
         if let (Some(&from_world), Some(&to_world)) = (
             anchor_world_positions.get(&from),
@@ -3705,7 +3705,7 @@ fn spawn_control_button<C: Bundle>(
 /// go. Says whether the graph changed, like the `remove_node` it ends in;
 /// flagging the rebuild is the caller's.
 ///
-/// Sink and BranchSource are constitutive parts of their scope, not
+/// Output and BranchInput are constitutive parts of their scope, not
 /// user-placed nodes — neither can be deleted.
 fn delete_node_at_caret(state: &mut GraphState, pick: &PickState) -> bool {
     let Some((caret_graph, local)) = state.caret_graph(pick) else {
@@ -3716,7 +3716,7 @@ fn delete_node_at_caret(state: &mut GraphState, pick: &PickState) -> bool {
     };
     let is_fixture = matches!(
         caret_graph.graph.nodes.get(&node_id),
-        Some(model::node::ENode::Sink { .. } | model::node::ENode::BranchSource { .. })
+        Some(model::node::ENode::Output { .. } | model::node::ENode::BranchInput { .. })
     );
     if is_fixture {
         return false;
@@ -3762,7 +3762,7 @@ fn remove_node(state: &mut GraphState, node_id: &model::node::Id) -> bool {
 /// The single source for both the greying of the suggestions and what `Enter`
 /// accepts. It was written twice before — the handler and the button visuals —
 /// and the two copies disagreed about a branch scope's `z == 0` plane and
-/// about the sink row.
+/// about the Output row.
 ///
 /// `graph` is the scope the caret addresses, `local` the caret in that scope's
 /// coordinates.
@@ -3772,8 +3772,8 @@ fn kind_allowed(
     local: IVec3,
     kind: &AddKind,
 ) -> bool {
-    // The scope's last Z row belongs to its Sink alone.
-    if graph.sink_z().is_some_and(|z| local.z >= z) {
+    // The scope's last Z row belongs to its Output alone.
+    if graph.output_z().is_some_and(|z| local.z >= z) {
         return false;
     }
     match kind {
@@ -3788,17 +3788,17 @@ fn kind_allowed(
                 .and_then(|id| graph.graph.nodes.get(&id)),
             Some(model::node::ENode::Pattern { .. })
         ),
-        // Every scope reserves its Z=0 plane as the source row, and only the
-        // root scope's holds Sources — a branch's already holds its
-        // BranchSource.
-        AddKind::Source => {
+        // Every scope reserves its Z=0 plane as the entry row, and only the
+        // root scope's holds Inputs — a branch's already holds its
+        // BranchInput.
+        AddKind::Input => {
             graph.node_at(local).is_none() && is_root_scope && local.z == 0 && local.y == 0
         }
-        // The mirror image, on the same row one scope in. A Tunnel is what a
-        // Source is to the root: where a value enters. The root has no
+        // The mirror image, on the same row one scope in. A Tunnel is what an
+        // Input is to the root: where a value enters. The root has no
         // enclosing graph to be tunnelled from, which is why this is the one
         // kind refused *because* the scope is the root — and `node_at`
-        // refuses the branch's own (0,0,0), since the BranchSource already
+        // refuses the branch's own (0,0,0), since the BranchInput already
         // stands on it.
         AddKind::Tunnel => {
             graph.node_at(local).is_none() && !is_root_scope && local.z == 0 && local.y == 0
@@ -3814,7 +3814,7 @@ fn kind_allowed(
 /// unfinished are the exception — there the caret ends up on the cell that
 /// names the missing property, because that is where it has to be answered, and
 /// the `PendingEdit` that comes back is what an Escape undoes. For three of
-/// them that means moving; a Source and a Tunnel are built on that cell
+/// them that means moving; an Input and a Tunnel are built on that cell
 /// already.
 fn insert_node_kind(
     state: &mut GraphState,
@@ -3839,7 +3839,7 @@ fn insert_node_kind(
             node_id_domain,
             anchor_id_domain,
         ),
-        AddKind::Source => scope_graph.plus_source(new_pos, node_id_domain, anchor_id_domain),
+        AddKind::Input => scope_graph.plus_input(new_pos, node_id_domain, anchor_id_domain),
         AddKind::Tunnel => scope_graph.plus_tunnel(new_pos, node_id_domain, anchor_id_domain),
         AddKind::FunctionCall(function_declaration_id) => {
             // The declaration decides the call's arity — `plus_function_call`
@@ -3885,13 +3885,13 @@ fn insert_node_kind(
     // Match hold a gap open after their input anchor, so what names the type is
     // the second cell behind it, not the first. A new Pattern goes one row
     // below the gap the caret was standing on, and one cell further back again
-    // to reach its own type. A Source and a Tunnel need no step at all: each is
+    // to reach its own type. An Input and a Tunnel need no step at all: each is
     // built on the very cell that declares its type, so the caret is already
     // standing on the question.
     let step = match kind {
         AddKind::TypeCast | AddKind::Match => IVec3::Z * 2,
         AddKind::Pattern => IVec3::Y + IVec3::Z,
-        AddKind::Source | AddKind::Tunnel => IVec3::ZERO,
+        AddKind::Input | AddKind::Tunnel => IVec3::ZERO,
         _ => return Some(Inserted::Done),
     };
     pick.selected_pos = state.root_graph().clamp_to_volume(caret_before + step);
@@ -3932,7 +3932,7 @@ fn set_node_type(
         .find_node_graph_mut(node_id)
         .and_then(|a| a.graph.nodes.get_mut(node_id));
     // Two shapes of the same field: a Constant always carries a type, because
-    // the literal that built it *is* one, while a Source, a TypeCast and a
+    // the literal that built it *is* one, while an Input, a TypeCast and a
     // Pattern carry one only once it has been chosen. Committing a row is
     // exactly the act that makes the second into the first.
     match node {
@@ -3943,7 +3943,7 @@ fn set_node_type(
             state.resettle();
             true
         }
-        Some(model::node::ENode::Source { r#type, .. })
+        Some(model::node::ENode::Input { r#type, .. })
         | Some(model::node::ENode::TypeCast { r#type, .. })
         | Some(model::node::ENode::Pattern { r#type, .. })
         | Some(model::node::ENode::Tunnel { r#type, .. }) => {
@@ -3955,16 +3955,16 @@ fn set_node_type(
     }
 }
 
-/// Rename a Source. The name is written along the body, so it decides how many
+/// Rename an Input. The name is written along the body, so it decides how many
 /// cells that body claims — renaming reshapes the node exactly the way retyping
 /// a value does.
-fn set_source_name(state: &mut GraphState, node_id: &model::node::Id, name: &str) -> bool {
+fn set_input_name(state: &mut GraphState, node_id: &model::node::Id, name: &str) -> bool {
     let node = state
         .layout_graph
         .find_node_graph_mut(node_id)
         .and_then(|a| a.graph.nodes.get_mut(node_id));
     match node {
-        Some(model::node::ENode::Source { name: current, .. }) => {
+        Some(model::node::ENode::Input { name: current, .. }) => {
             *current = name.to_string();
             state.resettle();
             true
@@ -3990,14 +3990,14 @@ fn apply_prompt_action(
     let target = insert_target(state, pick);
     let changed = match (action, target) {
         (PromptAction::Create(kind), _) => return insert_node_kind(state, pick, kind),
-        (PromptAction::SetName(name), InsertTarget::Edit(id, EditTarget::SourceName)) => {
-            set_source_name(state, &id, name)
+        (PromptAction::SetName(name), InsertTarget::Edit(id, EditTarget::InputName)) => {
+            set_input_name(state, &id, name)
         }
         (
             PromptAction::SetType(choice, value),
             InsertTarget::Edit(
                 id,
-                EditTarget::SourceType
+                EditTarget::InputType
                 | EditTarget::ConstantValue
                 | EditTarget::CastType
                 | EditTarget::PatternType
@@ -4170,7 +4170,7 @@ fn next_property_cell(state: &GraphState, pick: &PickState) -> Option<IVec3> {
 ///
 /// INSERT stays on while there is anything left to say about the node the
 /// caret stands on — first whatever the new node still owes, then every
-/// property of it that has not been reached yet. A Source is the whole rule in
+/// property of it that has not been reached yet. An Input is the whole rule in
 /// one: built, it owes a type; typed, the name is next; named, there is nothing
 /// further and INSERT ends. It is `TAB` without the wrap, which is what makes
 /// it an end rather than a round.
@@ -4229,20 +4229,20 @@ fn prompt_candidates(state: &GraphState, pick: &PickState, text: &str) -> Vec<Su
         // A name answers to no list. The one row is the text itself, which
         // keeps what `Return` commits visible in the place it is visible for
         // every other property.
-        InsertTarget::Edit(_, EditTarget::SourceName) => vec![Suggestion {
+        InsertTarget::Edit(_, EditTarget::InputName) => vec![Suggestion {
             action: PromptAction::SetName(text.to_string()),
             label: text.to_string(),
             detail: "Name".to_string(),
-            // An empty name is a name: a Source is identified by its index,
+            // An empty name is a name: an Input is identified by its index,
             // and clearing the name has to stay possible.
             allowed: true,
         }],
         // A declared type is a closed set of five, all of them always legal —
         // the node already stands there, so nothing about the caret can forbid
-        // one. No literal, and for the same reason on both: what a Source and
+        // one. No literal, and for the same reason on both: what an Input and
         // a Tunnel declare is the *shape* of a value that arrives from
         // somewhere else, never the value.
-        InsertTarget::Edit(_, EditTarget::SourceType | EditTarget::TunnelType) => type_rows(text),
+        InsertTarget::Edit(_, EditTarget::InputType | EditTarget::TunnelType) => type_rows(text),
         // A Constant *is* its literal, so only literals are offered. Naming a
         // bare type here would build a constant with nothing in it, which
         // `eval_value_for_type` refuses anyway.
@@ -4551,9 +4551,9 @@ fn step_selection(candidates: &[Suggestion], from: Option<usize>, delta: isize) 
 /// keystroke ago and is waiting for its type, it would answer the question with
 /// whatever row happened to sort first.
 ///
-/// The one exception is a row that *is* the text. A Source's name answers to no
+/// The one exception is a row that *is* the text. An Input's name answers to no
 /// list: its single row carries whatever has been typed, and an empty name is a
-/// name — a Source is told apart by its index, so clearing the name has to stay
+/// name — an Input is told apart by its index, so clearing the name has to stay
 /// committable. So an empty prompt highlights a row whose label is empty too,
 /// and nothing else.
 ///
@@ -4888,7 +4888,7 @@ fn sync_editor_panel(
         };
         match draft.wiring() {
             Some((from, to)) => format!("{} → {}", address(&from), address(&to)),
-            // Only the Sink of an otherwise empty program can say this: there
+            // Only the Output of an otherwise empty program can say this: there
             // is no producer anywhere for its input to come from.
             None => "nothing to reach".to_string(),
         }
@@ -5171,7 +5171,7 @@ fn spawn_prompt_body(
 }
 
 /// Begin a run: the checks a press has to pass, and whichever phase comes of
-/// them — the values modal where there are Sources to answer for, otherwise the
+/// them — the values modal where there are Inputs to answer for, otherwise the
 /// run itself, at step 0.
 ///
 /// A free function because two buttons start a run now. `▶` takes a step at a
@@ -5187,7 +5187,7 @@ fn begin_evaluation(
         // Already showing a modal or running — ignore.
         return;
     }
-    // What used to be one question asked here — is anything wired to the sink —
+    // What used to be one question asked here — is anything wired to the Output —
     // is now the whole of what `lint` finds, and it is asked of the graph
     // standing still rather than discovered a step into the run.
     //
@@ -5203,24 +5203,24 @@ fn begin_evaluation(
     // Flatten pattern sub-scenes in so eval and var-decl collection see every
     // node, not just the program-level ones.
     let graph = state.root_graph().flattened_graph();
-    let sources = infer::collect_sources(&graph);
-    if !sources.is_empty() {
-        eval.phase = EvalPhase::SourcePrompt {
-            inputs: sources
+    let inputs = infer::collect_inputs(&graph);
+    if !inputs.is_empty() {
+        eval.phase = EvalPhase::InputPrompt {
+            inputs: inputs
                 .into_iter()
                 .map(|(id, _name)| (id, String::new()))
                 .collect(),
         };
         return;
     }
-    // A program with no Sources still opens on step 0. There is nothing waiting
+    // A program with no Inputs still opens on step 0. There is nothing waiting
     // at its edges to look at, which is what a program given nothing looks like
     // — and the alternative is starting such a run one step in while every other
     // run starts at zero, so that the number on screen would mean two things.
     eval.phase = EvalPhase::Running {
         states: vec![eval::State::nothing_yet()],
         current: 0,
-        user_source_values: std::collections::HashMap::new(),
+        user_input_values: std::collections::HashMap::new(),
     };
 }
 
@@ -5248,14 +5248,14 @@ enum ModalKind {
     None,
     Error,
     ConfirmNew,
-    SourcePrompt,
+    InputPrompt,
 }
 
 fn modal_kind(phase: &EvalPhase) -> ModalKind {
     match phase {
         EvalPhase::ErrorModal(_) => ModalKind::Error,
         EvalPhase::ConfirmNew => ModalKind::ConfirmNew,
-        EvalPhase::SourcePrompt { .. } => ModalKind::SourcePrompt,
+        EvalPhase::InputPrompt { .. } => ModalKind::InputPrompt,
         _ => ModalKind::None,
     }
 }
@@ -5285,24 +5285,24 @@ fn sync_modal_ui(
         EvalPhase::ConfirmNew => {
             spawn_confirm_new_modal(&mut commands, &ui_font.0);
         }
-        EvalPhase::SourcePrompt { inputs } => {
+        EvalPhase::InputPrompt { inputs } => {
             let root = state.root_graph();
             let graph = root.flattened_graph();
             // Asked for by index as well as by name, and listed in the index's
-            // order: the index is the one label every Source is certain to
-            // have — a name may be empty and two Sources may carry the same
+            // order: the index is the one label every Input is certain to
+            // have — a name may be empty and two Inputs may carry the same
             // one — so it leads, and the same number stands on the node itself.
             let mut rows: Vec<(Option<usize>, model::node::Id, String)> = inputs
                 .iter()
                 .map(|(id, _)| {
                     let name = match graph.nodes.get(id) {
-                        Some(model::node::ENode::Source { name, .. }) => name.clone(),
+                        Some(model::node::ENode::Input { name, .. }) => name.clone(),
                         _ => "?".to_string(),
                     };
-                    (root.source_index(id), id.clone(), name)
+                    (root.input_index(id), id.clone(), name)
                 })
                 .collect();
-            // A Source with no index cannot happen — every one of them is laid
+            // An Input with no index cannot happen — every one of them is laid
             // out in the root scope — but were it to, it sorts last rather than
             // first, where it would renumber what the eye already read.
             rows.sort_by(|(a_index, a_id, _), (b_index, b_id, _)| {
@@ -5311,7 +5311,7 @@ fn sync_modal_ui(
                     .cmp(&b_index.unwrap_or(usize::MAX))
                     .then_with(|| a_id.cmp(b_id))
             });
-            spawn_source_modal(
+            spawn_input_modal(
                 &mut commands,
                 &ui_font.0,
                 rows.into_iter()
@@ -5444,7 +5444,7 @@ fn spawn_confirm_new_modal(commands: &mut Commands, font: &Handle<Font>) {
         });
 }
 
-fn spawn_source_modal(
+fn spawn_input_modal(
     commands: &mut Commands,
     font: &Handle<Font>,
     rows: Vec<(model::node::Id, String)>,
@@ -5465,7 +5465,7 @@ fn spawn_source_modal(
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("Enter values for the sources:"),
+                    Text::new("Enter values for the inputs:"),
                     text_font(font, 16.0),
                     TextColor(Color::srgb(0.95, 0.95, 1.0)),
                     Node {
@@ -5519,7 +5519,7 @@ fn spawn_source_modal(
                                     focused: false,
                                     cursor: 0,
                                 },
-                                ModalSourceInput { node_id },
+                                ModalInputValue { node_id },
                                 ModalEntity,
                             ))
                             .with_children(|input| {
@@ -5761,21 +5761,21 @@ fn handle_modal_evaluate_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<ModalEvaluateButton>)>,
     mut eval: ResMut<EvalState>,
     state: Res<GraphState>,
-    input_q: Query<(&ModalSourceInput, &TextInput)>,
+    input_q: Query<(&ModalInputValue, &TextInput)>,
 ) {
     for interaction in interaction_q.iter() {
         if *interaction != Interaction::Pressed {
             continue;
         }
         let graph = state.root_graph().flattened_graph();
-        let mut user_source_values: std::collections::HashMap<model::node::Id, eval::EValue> =
+        let mut user_input_values: std::collections::HashMap<model::node::Id, eval::EValue> =
             std::collections::HashMap::new();
         let mut parse_errors: Vec<String> = Vec::new();
         for (m, input) in input_q.iter() {
-            if let Some(model::node::ENode::Source { r#type, name, .. }) =
+            if let Some(model::node::ENode::Input { r#type, name, .. }) =
                 graph.nodes.get(&m.node_id)
             {
-                // A Source that declares nothing has nothing to parse the
+                // An Input that declares nothing has nothing to parse the
                 // answer as. Like a cast with no target, that is a half-built
                 // node and so an error of the graph, not a `none` travelling
                 // along an edge.
@@ -5785,7 +5785,7 @@ fn handle_modal_evaluate_button(
                 };
                 match eval::EValue::parse(r#type, &input.value) {
                     Ok(value) => {
-                        user_source_values.insert(m.node_id.clone(), value);
+                        user_input_values.insert(m.node_id.clone(), value);
                     }
                     Err(error) => parse_errors.push(format!("{}: {}", name, error)),
                 }
@@ -5797,7 +5797,7 @@ fn handle_modal_evaluate_button(
             eval.phase = EvalPhase::Running {
                 states: vec![eval::State::nothing_yet()],
                 current: 0,
-                user_source_values,
+                user_input_values,
             };
         }
     }
@@ -5937,18 +5937,18 @@ fn handle_eval_step_buttons(
         let step_result = if let EvalPhase::Running {
             states,
             current,
-            user_source_values,
+            user_input_values,
         } = &eval.phase
         {
             graph
                 .nodes
-                .get(&graph.sink_node_id)
+                .get(&graph.output_node_id)
                 .cloned()
-                .map(|sink_node| {
+                .map(|output_node| {
                     states[*current].eval_next_step(
                         &graph,
-                        user_source_values,
-                        (graph.sink_node_id.clone(), sink_node),
+                        user_input_values,
+                        (graph.output_node_id.clone(), output_node),
                         &state.function_declarations,
                     )
                 })
@@ -5984,7 +5984,7 @@ fn handle_eval_step_buttons(
 ///
 /// Only ever says it — `apply_run_to_end` is what does it. That split is what
 /// carries the wish across the values modal: pressed on an idle graph with
-/// Sources, this opens the modal and the run begins a few presses later, with
+/// Inputs, this opens the modal and the run begins a few presses later, with
 /// nothing in between that could have remembered what was asked for.
 ///
 /// No hover tint, like `Prev` and `Next` beside it: these three say whether they
@@ -6020,7 +6020,7 @@ fn handle_full_run_button(
 ///
 /// Three ways to stop, and all three are needed:
 ///
-/// - the sink has a value, which is what being evaluated *is*;
+/// - the Output has a value, which is what being evaluated *is*;
 /// - the step failed, which ends the run the way a failed `Next` does;
 /// - the step resolved nothing new. This is the one that matters: a node whose
 ///   inputs never all arrive leaves `eval_next_step` returning the state
@@ -6040,7 +6040,7 @@ fn apply_run_to_end(mut eval: ResMut<EvalState>, state: Res<GraphState>) {
     }
     // Still on its way to a run — the values modal is open, and the wish waits
     // for it rather than being spent on a phase that is not one.
-    if matches!(eval.phase, EvalPhase::SourcePrompt { .. }) {
+    if matches!(eval.phase, EvalPhase::InputPrompt { .. }) {
         return;
     }
     eval.run_to_end = false;
@@ -6049,7 +6049,7 @@ fn apply_run_to_end(mut eval: ResMut<EvalState>, state: Res<GraphState>) {
         return;
     }
     let graph = state.root_graph().flattened_graph();
-    let Some(sink_node) = graph.nodes.get(&graph.sink_node_id).cloned() else {
+    let Some(output_node) = graph.nodes.get(&graph.output_node_id).cloned() else {
         return;
     };
     let cap = graph.nodes.len() + 1;
@@ -6067,7 +6067,7 @@ fn apply_run_to_end(mut eval: ResMut<EvalState>, state: Res<GraphState>) {
             let EvalPhase::Running {
                 states,
                 current,
-                user_source_values,
+                user_input_values,
             } = &eval.phase
             else {
                 break;
@@ -6077,8 +6077,8 @@ fn apply_run_to_end(mut eval: ResMut<EvalState>, state: Res<GraphState>) {
             }
             states[*current].eval_next_step(
                 &graph,
-                user_source_values,
-                (graph.sink_node_id.clone(), sink_node.clone()),
+                user_input_values,
+                (graph.output_node_id.clone(), output_node.clone()),
                 &state.function_declarations,
             )
         };
@@ -6158,7 +6158,7 @@ fn update_step_button_visuals(
     };
     // The index itself: snapshot 0 is a run at rest
     // (`eval::State::nothing_yet`), with the prompt's answers waiting at the
-    // Sources and nothing read yet, so step 0 is where a run honestly starts.
+    // Inputs and nothing read yet, so step 0 is where a run honestly starts.
     //
     // A number and no total. The history grows one press at a time and its
     // length is how far the run has been stepped, not how long it is — a
@@ -6258,7 +6258,7 @@ fn sync_value_labels(
     // does: it is exactly the frontier that press resolved. Snapshot 0 has
     // nothing behind it, and there the difference is the whole of it — which
     // is nothing at all, step 0 having produced nothing. What it shows instead
-    // stands on the Sources' own front cells (`infer::Known::offered_at`), and
+    // stands on the Inputs' own front cells (`infer::Known::offered_at`), and
     // that is the right place for it: those values were not produced here, they
     // were handed in.
     //
@@ -6306,13 +6306,13 @@ fn sync_value_labels(
     //
     // The step driver runs on `flattened_graph()` (see the `Next` handler),
     // which holds the nodes of every branch alongside the root's: a
-    // `BranchSource`, a `Tunnel`, a branch's own Sink, anything built inside
+    // `BranchInput`, a `Tunnel`, a branch's own Output, anything built inside
     // an arm. Those live one `LayoutGraph` further in, under
     // `sub_layouts[pattern_id]`, and asking `root_graph().layout_nodes` for
     // them found nothing and said nothing about it. So a step that resolved a
     // node inside a branch grew the snapshot, advanced the history and drew
     // exactly nothing — several presses of `Next` that read as a dead button,
-    // and then the answer appearing at the Sink as if from nowhere.
+    // and then the answer appearing at the Output as if from nowhere.
     //
     // `walk_all` is the walk `spawn_graph_nodes` already takes, and
     // `extra_offset` is what carries a branch-local position out into the
@@ -6763,7 +6763,7 @@ fn rebuild_scene(
 /// Redraw when the run moves, because a step changes what the anchors say.
 ///
 /// Watching rather than flagging. `Running` is entered from the Evaluate button
-/// and from the source modal, left by `Exit Evaluation` and by any error a step
+/// and from the input modal, left by `Exit Evaluation` and by any error a step
 /// raises, and `current` moves under both `Prev` and `Next` — six places that
 /// would each have to remember, against one that cannot forget. The pair it
 /// compares is the whole of what the drawing reads out of `EvalState`.
@@ -6959,7 +6959,7 @@ fn spawn_volume_surfaces(
         SceneEntity,
     ));
 
-    // ── The two Z faces. The front one is where the volume opens — the source
+    // ── The two Z faces. The front one is where the volume opens — the entry
     // row's face, looking toward the origin — and the back one the far side of
     // its last cell. Both span its X and Y, so the four surfaces together frame
     // the volume without closing it off.
@@ -7057,7 +7057,7 @@ fn spawn_edge_strands(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials_edge: &mut Assets<edge::EdgeMaterial>,
-    flat_graph: &model::term_graph::TermGraph,
+    flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
         model::function_declaration::FunctionDeclarationId,
         model::function_declaration::FunctionDeclaration,
@@ -7373,7 +7373,7 @@ fn spawn_declared_cell_links(
 /// reaching its output.
 ///
 /// These are not edges. No `Edge` ever crosses a branch's volume boundary — a
-/// branch reads the matched value from its own `BranchSource` instead — so the
+/// branch reads the matched value from its own `BranchInput` instead — so the
 /// edge table says nothing about them and they have to be drawn from the
 /// structure itself.
 ///
@@ -7395,7 +7395,7 @@ fn spawn_match_links(
     meshes: &mut Assets<Mesh>,
     materials_edge: &mut Assets<edge::EdgeMaterial>,
     state: &GraphState,
-    flat_graph: &model::term_graph::TermGraph,
+    flat_graph: &model::expr_graph::ExprGraph,
     known: &infer::Known,
     anchor_world_positions: &std::collections::HashMap<model::anchor::Id, Vec3>,
     declared_band_positions: &std::collections::HashMap<model::node::Id, Vec3>,
@@ -7469,8 +7469,8 @@ fn spawn_match_links(
 
         // ── What each branch produces, reaching the output ──
         //
-        // The mirror image: here the branch's Sink is the declared, narrow side
-        // and the Match's output is the band. Several sinks landing on one
+        // The mirror image: here the branch's Output is the declared, narrow side
+        // and the Match's output is the band. Several Outputs landing on one
         // output row is what sum-type normalisation looks like.
         //
         // Empty while the Match output is `Pending`, which one undecided branch
@@ -7487,44 +7487,44 @@ fn spawn_match_links(
         };
         for pattern_id in patterns {
             // The whole branch resolves through the flattened graph: a Pattern
-            // names its Sink, a Sink names its anchor, and every branch node is
+            // names its Output, an Output names its anchor, and every branch node is
             // in `flat_graph`. No layout traversal is needed for any of it.
-            let Some(model::node::ENode::Pattern { sink_node_id, .. }) =
+            let Some(model::node::ENode::Pattern { output_node_id, .. }) =
                 flat_graph.nodes.get(pattern_id)
             else {
                 continue;
             };
-            let Some(model::node::ENode::Sink {
-                input_anchor: sink_input,
-            }) = flat_graph.nodes.get(sink_node_id)
+            let Some(model::node::ENode::Output {
+                input_anchor: output_input,
+            }) = flat_graph.nodes.get(output_node_id)
             else {
                 continue;
             };
-            let Some(&sink_pos) = anchor_world_positions.get(sink_input) else {
+            let Some(&output_pos) = anchor_world_positions.get(output_input) else {
                 continue;
             };
-            let sink_value = infer::incoming_anchor_literal(flat_graph, sink_input, known);
-            let sink_rows = infer::incoming_anchor_type(flat_graph, sink_input, decls)
-                .map(|t| render::drawn_rows(&t, known.at_input(flat_graph, sink_input)))
+            let output_value = infer::incoming_anchor_literal(flat_graph, output_input, known);
+            let output_rows = infer::incoming_anchor_type(flat_graph, output_input, decls)
+                .map(|t| render::drawn_rows(&t, known.at_input(flat_graph, output_input)))
                 .unwrap_or_default();
-            let from = render::anchor_body_face_world(sink_pos, true);
+            let from = render::anchor_body_face_world(output_pos, true);
             // Arrive at the output band's near face, in front of it — aiming at
             // the cell centre would run the strand through the whole band
             // before stopping at its back.
             let to = render::anchor_body_face_world(out_pos, false);
 
             // What travels here is what the branch produces, so the branch's
-            // own Sink is what is asked. Nothing wired into it, or wired and
+            // own Output is what is asked. Nothing wired into it, or wired and
             // itself still `Pending`, and there is a connection to draw with no
             // type to draw it in.
-            if sink_rows.is_empty() {
+            if output_rows.is_empty() {
                 spawn_pending_ribbon(
                     commands,
                     meshes,
                     materials_edge,
                     from,
                     to,
-                    whole_row_end(sink_pos.y, false),
+                    whole_row_end(output_pos.y, false),
                     whole_row_end(out_pos.y, false),
                     None,
                     opacity,
@@ -7532,7 +7532,7 @@ fn spawn_match_links(
                 continue;
             }
 
-            for (k, leaf) in sink_rows.iter() {
+            for (k, leaf) in output_rows.iter() {
                 // The output has not decided what it is yet, so there is no row
                 // to pick and the strand aims at the anchor's own — the same
                 // fallback the edge pass uses for a leaf its target has no row
@@ -7540,7 +7540,7 @@ fn spawn_match_links(
                 // *this* branch produces is settled even while the union of all
                 // of them is not.
                 if out_rows.is_empty() {
-                    let as_line = render::leaf_is_drawn_as_line(leaf, sink_value.as_deref());
+                    let as_line = render::leaf_is_drawn_as_line(leaf, output_value.as_deref());
                     spawn_link_ribbon(
                         commands,
                         meshes,
@@ -7549,7 +7549,7 @@ fn spawn_match_links(
                         leaf,
                         from,
                         to,
-                        whole_row_end(sink_pos.y + render::leaf_row_offset(*k), as_line),
+                        whole_row_end(output_pos.y + render::leaf_row_offset(*k), as_line),
                         // The same shape at both ends: there is nothing at the
                         // output end that could ask for a different one.
                         whole_row_end(out_pos.y, as_line),
@@ -7568,9 +7568,9 @@ fn spawn_match_links(
                         continue;
                     };
                     let start = edge::ribbon_end(
-                        sink_pos.y + render::leaf_row_offset(*k),
+                        output_pos.y + render::leaf_row_offset(*k),
                         &span,
-                        render::leaf_is_drawn_as_line(leaf, sink_value.as_deref()),
+                        render::leaf_is_drawn_as_line(leaf, output_value.as_deref()),
                     );
                     // The Match output is drawn from its type alone — deriving
                     // an extra literal for it would be constant folding — so it
@@ -7648,7 +7648,7 @@ fn spawn_cast_links(
     meshes: &mut Assets<Mesh>,
     materials_edge: &mut Assets<edge::EdgeMaterial>,
     state: &GraphState,
-    flat_graph: &model::term_graph::TermGraph,
+    flat_graph: &model::expr_graph::ExprGraph,
     known: &infer::Known,
     anchor_world_positions: &std::collections::HashMap<model::anchor::Id, Vec3>,
     declared_band_positions: &std::collections::HashMap<model::node::Id, Vec3>,
@@ -9596,7 +9596,7 @@ fn text_input_focus(
 /// keypress would miss — and the only way to walk away from an unfinished node,
 /// since INSERT takes the arrow keys away.
 ///
-/// It stands where the Source name field's focus projection used to. That field
+/// It stands where the Input name field's focus projection used to. That field
 /// is gone — every property is typed into the one prompt now — so what has to
 /// be projected from the mode is no longer a focus but the text itself.
 fn sync_prompt_seed(
@@ -9827,7 +9827,7 @@ fn trigger_camera_focus_on_selection_change(
 /// change the mode.
 ///
 /// The editor itself never appears here any more: its one text field was the
-/// Source's name, and that is typed into the prompt now, which is deliberately
+/// Input's name, and that is typed into the prompt now, which is deliberately
 /// not a `TextInput` precisely so it does not capture.
 fn keyboard_captured(text_inputs: &Query<&TextInput>, eval: &EvalState) -> bool {
     modal_is_open(eval) || is_evaluating(eval) || text_inputs.iter().any(|input| input.focused)
@@ -10411,7 +10411,7 @@ fn step_draft_target(
 
 /// Direction of each key in layout coordinates, named by its vim letter — the
 /// arrows carry the same four names. Layout `+Y` renders downward and `+Z` runs
-/// source-to-sink, so both are inverted relative to the pre-flip bindings — the
+/// Input-to-Output, so both are inverted relative to the pre-flip bindings — the
 /// keys still move the caret the same way on screen.
 ///
 /// Out here rather than inside `handle_arrow_keys` because a draft edge is
@@ -10636,14 +10636,14 @@ fn anchor_row_at_caret(state: &GraphState, pick: &PickState) -> Option<(model::a
 /// The renderer's own answer — `spawn_edge_strands` asks it of both ends of
 /// every edge — so that a hop lands where the strand it followed does. The
 /// fallback matters as much as the question: an input that constrains nothing,
-/// a Sink's or a Match's or a TypeCast's, declares no type at all, and its
+/// an Output's or a Match's or a TypeCast's, declares no type at all, and its
 /// rows are the rows of whatever is wired into it.
 ///
 /// Nothing is narrowed by a run, because `Alt` is not offered during one. What
 /// a run leaves on an anchor is a row it took; the rows here are the rows the
 /// graph as written has.
 fn anchor_rows(
-    flat_graph: &model::term_graph::TermGraph,
+    flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
         model::function_declaration::FunctionDeclarationId,
         model::function_declaration::FunctionDeclaration,
@@ -10659,7 +10659,7 @@ fn anchor_rows(
 /// The leaf type one row of an anchor carries — the type a hop from that row
 /// follows.
 fn row_leaf(
-    flat_graph: &model::term_graph::TermGraph,
+    flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
         model::function_declaration::FunctionDeclarationId,
         model::function_declaration::FunctionDeclaration,
@@ -10685,7 +10685,7 @@ fn row_leaf(
 /// happens — refusing to move would leave the key doing nothing at exactly the
 /// moment the wiring is worth looking at.
 fn admitting_row(
-    flat_graph: &model::term_graph::TermGraph,
+    flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
         model::function_declaration::FunctionDeclarationId,
         model::function_declaration::FunctionDeclaration,
@@ -10707,7 +10707,7 @@ fn admitting_row(
 /// of every row rather than by stating a second rule. There is one rule about
 /// which row meets which, and it is written down once.
 fn row_landing_on(
-    flat_graph: &model::term_graph::TermGraph,
+    flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
         model::function_declaration::FunctionDeclarationId,
         model::function_declaration::FunctionDeclaration,
@@ -10849,7 +10849,7 @@ fn land_caret_on(
 /// hands the list over in, so the edge `Alt` points at the moment it is
 /// pressed is the same edge every time.
 fn default_hop_target(
-    flat_graph: &model::term_graph::TermGraph,
+    flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
         model::function_declaration::FunctionDeclarationId,
         model::function_declaration::FunctionDeclaration,
@@ -10911,7 +10911,7 @@ fn wrap_hop_target(
 /// * `h`/`l` hop. Against the flow, `h` leaves an input for whatever feeds it
 ///   and leaves an output for its own node's input; along the flow, `l` is the
 ///   mirror of that. So the two keys read the same way they always did — back
-///   toward the sources, on toward the sink — while the step they take is a
+///   toward the Inputs, on toward the Output — while the step they take is a
 ///   whole edge or a whole node instead of a cell.
 /// * `k`/`j` at an input step between the inputs of one call, which stand in a
 ///   row along +X: exactly the axis those two keys already move on.
@@ -11254,8 +11254,8 @@ fn anchor_hover_system(
 /// consumer, and the two ends must belong to two nodes. The fourth is about the
 /// program's shape and is `connection_allowed`'s, which speaks of producer →
 /// consumer — so the pair is turned into that direction before it is asked.
-/// Left the other way round, a draft begun at a Tunnel's input and aimed at a
-/// Source would read as a connection *out* of a branch and be refused.
+/// Left the other way round, a draft begun at a Tunnel's input and aimed at an
+/// Input would read as a connection *out* of a branch and be refused.
 ///
 /// The third is the one that is easy to leave out, because the kinds it catches
 /// are the ones that have both an input and an output: a TypeCast, a Match, a
@@ -11793,7 +11793,7 @@ fn anchors_already_connected(
 ///   could be wired straight onto whatever wanted it, and nothing in the
 ///   branch recorded that it came from outside.
 /// - out of a branch into the enclosing graph. A branch's result leaves
-///   through its Sink and the owning Match's output; an edge doing it too
+///   through its `Output` and the owning Match's output; an edge doing it too
 ///   would be a second way out that no arm accounts for.
 /// - from inside a branch into that branch's own Tunnel — a value entering
 ///   from where it already is.

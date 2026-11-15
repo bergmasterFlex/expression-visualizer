@@ -223,7 +223,7 @@ pub struct Binding {
     /// One line, saying what the key *does* — not what it is.
     ///
     /// `&'static str` and not a format string, which rules out naming the
-    /// property an `Edit` row acts on ("the source's name", "the cast"). That
+    /// property an `Edit` row acts on ("the input's name", "the cast"). That
     /// is deliberate: `place` names it in the heading, two words to the left,
     /// and a second place to say it is a second place to keep it true.
     pub says: &'static str,
@@ -894,8 +894,8 @@ pub fn place(context: &Context) -> &'static str {
         (crate::EditorMode::Insert, _, Where::Create) => "build",
         (crate::EditorMode::Insert, _, Where::Connect { .. }) => "wire",
         (crate::EditorMode::Insert, _, Where::Edit(property)) => match property {
-            crate::EditTarget::SourceName => "name the source",
-            crate::EditTarget::SourceType => "declare the type",
+            crate::EditTarget::InputName => "name the input",
+            crate::EditTarget::InputType => "declare the type",
             crate::EditTarget::ConstantValue => "spell the value",
             crate::EditTarget::CastType => "choose what to cast to",
             crate::EditTarget::PatternType => "choose what the arm matches",

@@ -1,5 +1,5 @@
 #[derive(Clone, Debug)]
-pub struct TermGraph {
+pub struct ExprGraph {
     pub nodes: std::collections::HashMap<super::node::Id, super::node::ENode>,
     pub anchors: std::collections::HashMap<super::anchor::Id, super::anchor::EAnchor>,
     pub anchor_to_node: std::collections::HashMap<super::anchor::Id, super::node::Id>,
@@ -19,14 +19,14 @@ pub struct TermGraph {
     /// `debug_assert!` in `LayoutGraph::plus_edge` instead, which is the one
     /// place that can resolve an anchor across scopes.
     pub incoming_edge: std::collections::HashMap<super::anchor::Id, super::anchor::Id>,
-    /// The Sink node that terminates this graph. Always present: an `TermGraph` is born
-    /// with its sink in `new`, and every builder carries it forward unchanged.
-    pub sink_node_id: super::node::Id,
+    /// The Output node that terminates this graph. Always present: an `ExprGraph` is born
+    /// with its Output in `new`, and every builder carries it forward unchanged.
+    pub output_node_id: super::node::Id,
 }
 
-impl TermGraph {
-    /// Create an graph that already contains its terminating `Sink` node (with a
-    /// fresh input anchor), pointed to by `sink_node_id`. The id domains are
+impl ExprGraph {
+    /// Create an graph that already contains its terminating `Output` node (with a
+    /// fresh input anchor), pointed to by `output_node_id`. The id domains are
     /// threaded through so every id stays globally unique.
     pub fn new(
         node_id_domain: crate::common::IdDomain<super::node::Id>,
@@ -36,26 +36,26 @@ impl TermGraph {
         crate::common::IdDomain<super::node::Id>,
         crate::common::IdDomain<super::anchor::Id>,
     ) {
-        let (node_id_domain, sink_node_id) = node_id_domain.next_id();
-        let (anchor_id_domain, sink_input_anchor_id) = anchor_id_domain.next_id();
+        let (node_id_domain, output_node_id) = node_id_domain.next_id();
+        let (anchor_id_domain, output_input_anchor_id) = anchor_id_domain.next_id();
         let graph = Self {
             nodes: std::collections::HashMap::new(),
             anchors: std::collections::HashMap::new(),
             anchor_to_node: std::collections::HashMap::new(),
             incoming_edge: std::collections::HashMap::new(),
-            sink_node_id: sink_node_id.clone(),
+            output_node_id: output_node_id.clone(),
         }
         .plus_node(
-            sink_node_id,
-            super::node::ENode::Sink {
-                input_anchor: sink_input_anchor_id,
+            output_node_id,
+            super::node::ENode::Output {
+                input_anchor: output_input_anchor_id,
             },
         );
         (graph, node_id_domain, anchor_id_domain)
     }
 
-    /// Sub-graph for a Match branch: the terminating Sink plus the branch's
-    /// single `BranchSource`, which belongs to `pattern`. Both are
+    /// Sub-graph for a Match branch: the terminating Output plus the branch's
+    /// single `BranchInput`, which belongs to `pattern`. Both are
     /// constitutive — a branch is never without them — so they are created
     /// here rather than by any user action.
     pub fn new_pattern_sub_graph(
@@ -71,27 +71,27 @@ impl TermGraph {
     ) {
         let (sub_graph, node_id_domain, anchor_id_domain) =
             Self::new(node_id_domain, anchor_id_domain);
-        let sink_node_id = sub_graph.sink_node_id.clone();
-        let (node_id_domain, branch_source_id) = node_id_domain.next_id();
-        let (anchor_id_domain, branch_source_anchor_id) = anchor_id_domain.next_id();
+        let output_node_id = sub_graph.output_node_id.clone();
+        let (node_id_domain, branch_input_id) = node_id_domain.next_id();
+        let (anchor_id_domain, branch_input_anchor_id) = anchor_id_domain.next_id();
         let sub_graph = sub_graph.plus_node(
-            branch_source_id.clone(),
-            super::node::ENode::BranchSource {
+            branch_input_id.clone(),
+            super::node::ENode::BranchInput {
                 pattern,
-                output_anchor: branch_source_anchor_id,
+                output_anchor: branch_input_anchor_id,
             },
         );
         (
             node_id_domain,
             anchor_id_domain,
             sub_graph,
-            sink_node_id,
-            branch_source_id,
+            output_node_id,
+            branch_input_id,
         )
     }
 
     /// Union another graph's nodes/anchors/edges into this one, keeping this graph's
-    /// `sink_node_id` as the root. Node/anchor ids are globally unique across a
+    /// `output_node_id` as the root. Node/anchor ids are globally unique across a
     /// (sub-)graph tree, so those maps never collide.
     ///
     /// Neither do the edge tables, and that is worth saying rather than
@@ -120,7 +120,7 @@ impl TermGraph {
                 .into_iter()
                 .chain(other.incoming_edge)
                 .collect(),
-            sink_node_id: self.sink_node_id,
+            output_node_id: self.output_node_id,
         }
     }
 
@@ -136,7 +136,7 @@ impl TermGraph {
             anchors: self.anchors.clone(),
             nodes: self.nodes.clone(),
             anchor_to_node: self.anchor_to_node.clone(),
-            sink_node_id: self.sink_node_id.clone(),
+            output_node_id: self.output_node_id.clone(),
             incoming_edge: self
                 .incoming_edge
                 .clone()
@@ -150,7 +150,7 @@ impl TermGraph {
     ///
     /// The counterpart to `minus_node` for a scene made of more than one graph.
     /// `minus_node` takes a node's edges with it, but only the ones recorded in
-    /// the *same* `TermGraph` — and a branch's nodes live in their own one while
+    /// the *same* `ExprGraph` — and a branch's nodes live in their own one while
     /// every edge is recorded on the root (`LayoutGraph::plus_edge` is called on
     /// `root_graph()` alone, whatever scope the two anchors are in). So a node
     /// taken out of a branch leaves the root holding edges to anchors that are
@@ -167,7 +167,7 @@ impl TermGraph {
             nodes: self.nodes.clone(),
             anchors: self.anchors.clone(),
             anchor_to_node: self.anchor_to_node.clone(),
-            sink_node_id: self.sink_node_id.clone(),
+            output_node_id: self.output_node_id.clone(),
             incoming_edge: self
                 .incoming_edge
                 .clone()
@@ -199,7 +199,7 @@ impl TermGraph {
                 .chain(anchors.into_iter().map(|(id, _)| (id, node_id.clone())))
                 .collect(),
             incoming_edge: self.incoming_edge.clone(),
-            sink_node_id: self.sink_node_id.clone(),
+            output_node_id: self.output_node_id.clone(),
         }
     }
 
@@ -223,7 +223,7 @@ impl TermGraph {
             anchors: self.anchors.clone(),
             anchor_to_node: self.anchor_to_node.clone(),
             incoming_edge: self.incoming_edge.clone(),
-            sink_node_id: self.sink_node_id.clone(),
+            output_node_id: self.output_node_id.clone(),
         }
     }
 
@@ -261,7 +261,7 @@ impl TermGraph {
                 .into_iter()
                 .filter(|(to, from)| !anchor_ids.contains(to) && !anchor_ids.contains(from))
                 .collect(),
-            sink_node_id: self.sink_node_id.clone(),
+            output_node_id: self.output_node_id.clone(),
         }
     }
 

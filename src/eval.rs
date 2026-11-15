@@ -71,13 +71,13 @@ impl State {
     /// moment.
     ///
     /// And it is empty, which is the point. The values are *outside* the
-    /// program here: a Source hands its value on by being evaluated, and it has
-    /// not been. They live in `EvalPhase::Running::user_source_values`, which
+    /// program here: an Input hands its value on by being evaluated, and it has
+    /// not been. They live in `EvalPhase::Running::user_input_values`, which
     /// is where the drawing reads them to stand them against the front of each
-    /// Source (`infer::Known::offered_at`) — waiting at the door rather than
-    /// through it. Step 1 is what carries them across, and only for the Sources
-    /// the Sink actually asks for: `eval_next_step` walks back from the Sink,
-    /// so a Source nothing demands is answered at the prompt and never read.
+    /// Input (`infer::Known::offered_at`) — waiting at the door rather than
+    /// through it. Step 1 is what carries them across, and only for the Inputs
+    /// the Output actually asks for: `eval_next_step` walks back from the Output,
+    /// so an Input nothing demands is answered at the prompt and never read.
     ///
     /// A named state and not simply `empty()` because the distinction is worth
     /// a name: this is not the absence of a run, it is a run at rest.
@@ -87,8 +87,8 @@ impl State {
 
     pub fn eval_next_step(
         &self,
-        graph: &crate::model::term_graph::TermGraph,
-        user_source_values: &std::collections::HashMap<crate::model::node::Id, EValue>,
+        graph: &crate::model::expr_graph::ExprGraph,
+        user_input_values: &std::collections::HashMap<crate::model::node::Id, EValue>,
         (visitor_node_id, visitor_node): (crate::model::node::Id, crate::model::node::ENode),
         function_declarations: &std::collections::HashMap<
             crate::model::function_declaration::FunctionDeclarationId,
@@ -126,7 +126,7 @@ impl State {
                     &visitor_node_id,
                     visitor_node,
                     input_anchor_ids_to_values,
-                    user_source_values,
+                    user_input_values,
                     graph,
                     function_declarations,
                 )
@@ -136,7 +136,7 @@ impl State {
                     .map(|(_, node_id)| match graph.nodes.get(&node_id).cloned() {
                         Some(node) => self.eval_next_step(
                             graph,
-                            user_source_values,
+                            user_input_values,
                             (node_id, node),
                             function_declarations,
                         ),
@@ -203,8 +203,8 @@ impl State {
         node_id: &crate::model::node::Id,
         node: crate::model::node::ENode,
         input_anchor_ids_to_values: std::collections::HashMap<crate::model::anchor::Id, EValue>,
-        user_source_values: &std::collections::HashMap<crate::model::node::Id, EValue>,
-        graph: &crate::model::term_graph::TermGraph,
+        user_input_values: &std::collections::HashMap<crate::model::node::Id, EValue>,
+        graph: &crate::model::expr_graph::ExprGraph,
         function_declarations: &std::collections::HashMap<
             crate::model::function_declaration::FunctionDeclarationId,
             crate::model::function_declaration::FunctionDeclaration,
@@ -214,11 +214,11 @@ impl State {
             crate::model::node::ENode::Root {} => {
                 Err(vec!["cannot get value of a root node".to_string()])
             }
-            crate::model::node::ENode::Sink { input_anchor } => input_anchor_ids_to_values
+            crate::model::node::ENode::Output { input_anchor } => input_anchor_ids_to_values
                 .get(&input_anchor)
                 .cloned()
                 .map(|value| self.with_value(node_id, value))
-                .ok_or_else(|| vec!["no value found for input anchor for sink".to_string()]),
+                .ok_or_else(|| vec!["no value found for input anchor for output".to_string()]),
             crate::model::node::ENode::FunctionCall {
                 function_declaration_id,
                 input_anchors,
@@ -279,11 +279,11 @@ impl State {
                             )
                         })
                 }),
-            crate::model::node::ENode::Source { name, .. } => user_source_values
+            crate::model::node::ENode::Input { name, .. } => user_input_values
                 .get(node_id)
                 .cloned()
                 .map(|value| self.with_value(node_id, value))
-                .ok_or_else(|| vec![format!("no value for source provided: {}", name)]),
+                .ok_or_else(|| vec![format!("no value for input provided: {}", name)]),
             crate::model::node::ENode::Match {
                 patterns,
                 input_anchor,
@@ -298,19 +298,21 @@ impl State {
                 })
                 .and_then(
                     |matching_pattern_id| match graph.nodes.get(&matching_pattern_id) {
-                        Some(crate::model::node::ENode::Pattern { sink_node_id, .. }) => match self
+                        Some(crate::model::node::ENode::Pattern { output_node_id, .. }) => match self
                             .node_ids_to_values
-                            .get(sink_node_id)
+                            .get(output_node_id)
                         {
-                            Some(sink_value) => Ok(self.with_value(node_id, sink_value.clone())),
-                            None => match graph.nodes.get(sink_node_id).cloned() {
-                                Some(sink_node) => self.eval_next_step(
+                            Some(output_value) => {
+                                Ok(self.with_value(node_id, output_value.clone()))
+                            }
+                            None => match graph.nodes.get(output_node_id).cloned() {
+                                Some(output_node) => self.eval_next_step(
                                     graph,
-                                    user_source_values,
-                                    (sink_node_id.clone(), sink_node),
+                                    user_input_values,
+                                    (output_node_id.clone(), output_node),
                                     function_declarations,
                                 ),
-                                None => Err(vec![format!("node {} not found", sink_node_id)]),
+                                None => Err(vec![format!("node {} not found", output_node_id)]),
                             },
                         },
                         Some(_) => Err(vec![format!(
@@ -321,15 +323,15 @@ impl State {
                     },
                 ),
             // A Pattern is a type declaration in the Match's volume, not a
-            // value producer — the branch reads from its BranchSource instead,
-            // and the Match evaluates the branch's Sink directly.
+            // value producer — the branch reads from its BranchInput instead,
+            // and the Match evaluates the branch's Output directly.
             crate::model::node::ENode::Pattern { .. } => {
                 Err(vec!["a pattern produces no value".to_string()])
             }
             // The branch's entry point: hand through whatever arrived at the
             // owning Match's input anchor. Reached only once that Match has
             // selected this branch, so the value is the matched one.
-            crate::model::node::ENode::BranchSource { pattern, .. } => {
+            crate::model::node::ENode::BranchInput { pattern, .. } => {
                 let parent_match = match graph.nodes.get(&pattern) {
                     Some(crate::model::node::ENode::Pattern { parent_match, .. }) => {
                         parent_match.clone()
@@ -348,7 +350,7 @@ impl State {
                         .map(|value| self.with_value(node_id, value))
                         .ok_or_else(|| {
                             vec![format!(
-                                "no value at parent match input anchor for branch source {}",
+                                "no value at parent match input anchor for branch input {}",
                                 node_id
                             )]
                         }),
@@ -360,7 +362,7 @@ impl State {
                 }
             }
             // Hand through whatever the enclosing graph put on the input. The
-            // simpler cousin of the branch source above: that one has to find
+            // simpler cousin of the BranchInput above: that one has to find
             // its way through its Pattern to the owning Match to learn what
             // arrived, while a Tunnel is wired to its producer directly and
             // need only ask its own anchor.
@@ -382,7 +384,7 @@ impl State {
     /// differ by.
     fn eval_pattern_match(
         patterns: Vec<crate::model::node::Id>,
-        graph: &crate::model::term_graph::TermGraph,
+        graph: &crate::model::expr_graph::ExprGraph,
         input_value: EValue,
     ) -> Result<crate::model::node::Id, String> {
         patterns
@@ -770,17 +772,17 @@ impl State {
         text.parse::<i32>().ok()
     }
 
-    /// True once the sink node carries a value, i.e. evaluation has reached the
+    /// True once the Output node carries a value, i.e. evaluation has reached the
     /// root and stepping further would not add anything. Used to grey out the
     /// `Next` button.
-    pub fn is_evaluated(&self, graph: &crate::model::term_graph::TermGraph) -> bool {
-        self.node_ids_to_values.contains_key(&graph.sink_node_id)
+    pub fn is_evaluated(&self, graph: &crate::model::expr_graph::ExprGraph) -> bool {
+        self.node_ids_to_values.contains_key(&graph.output_node_id)
     }
 
     /// This snapshot in the terms the drawing reads: every node that has
     /// produced a value, with the literal type that value *is*.
     ///
-    /// Produced, and so nothing at step 0: a value waiting at a Source has not
+    /// Produced, and so nothing at step 0: a value waiting at an Input has not
     /// been handed on, and nothing downstream of it is narrowed by it. What is
     /// waiting travels the other channel — `infer::Known::offering`.
     ///
@@ -798,7 +800,7 @@ impl State {
 
 /// Values as the types they are, which is the only form the drawing reads them
 /// in. Shared by the two channels into `infer::Known` — what a run has proved,
-/// and what is merely waiting at a Source — so the two cannot come to disagree
+/// and what is merely waiting at an Input — so the two cannot come to disagree
 /// about what a value's type is.
 pub fn literal_types(
     values: &std::collections::HashMap<crate::model::node::Id, EValue>,
@@ -821,8 +823,8 @@ impl std::fmt::Display for EValue {
 }
 
 impl EValue {
-    /// Parse a user-typed string into a value of the declared type. Sources
-    /// carry their value in `user_source_values` (their type literal is
+    /// Parse a user-typed string into a value of the declared type. Inputs
+    /// carry their value in `user_input_values` (their type literal is
     /// `None` at declaration time), so this is the path from the prompt modal
     /// into evaluation.
     ///
@@ -846,7 +848,7 @@ impl EValue {
                 .parse::<char>()
                 .map(EValue::Char)
                 .map_err(|_| format!("could not parse \"{}\" as Char", raw)),
-            // A Source declared `none` has exactly one possible value, so
+            // An Input declared `none` has exactly one possible value, so
             // whatever was typed there says nothing and is dropped.
             crate::model::r#type::EType::None { .. } => Ok(EValue::None),
         }

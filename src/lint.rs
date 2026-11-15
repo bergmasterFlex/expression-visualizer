@@ -13,7 +13,7 @@
 //!
 //! **Every node is asked every question, reachable or not.** It was gated on
 //! reachability for a while, on the reasoning that evaluation never walks past
-//! the sink's input and so a node dangling off to one side cannot block it. But
+//! the `Output`'s input and so a node dangling off to one side cannot block it. But
 //! a half-built node is half-built wherever it stands, and being told only once
 //! it is wired up is being told late — so the hole is reported where it is, and
 //! reachability is one more answer beside it rather than a gate in front of it.
@@ -23,7 +23,7 @@
 //! reads is one mistake and not four, and its end is where it reads — the node
 //! whose value nothing takes is the reason the ones behind it go unread.
 //!
-//! Reachability is asked per scope, from each scope's own sink. A Match that
+//! Reachability is asked per scope, from each scope's own Output. A Match that
 //! nothing reads is a statement about the Match; the arms below it go on being
 //! judged by whether they reach the end of their own arm, which is the only end
 //! an arm has.
@@ -86,7 +86,7 @@ pub struct Diagnostic {
     /// The node it is about.
     ///
     /// Nothing answers `None` any more. It used to be how E1 said *this is
-    /// about the program and not about a place in it* — until the Sink turned
+    /// about the program and not about a place in it* — until the Output turned
     /// out to be a place like any other, with an id and a cell, and a row that
     /// named it could be walked to like every other row. The `Option` stays
     /// for the same reason [`Severity::Note`] stays: a statement about the
@@ -109,19 +109,19 @@ pub fn check(root: &crate::layout::LayoutGraph, decls: &FunctionDeclarations) ->
 
     // E1. The one check that already existed, asked of the root graph the way
     // `begin_evaluation` asked it.
-    if !crate::infer::sink_has_input(&root.graph) {
+    if !crate::infer::output_has_input(&root.graph) {
         out.push(Diagnostic {
             severity: Severity::Error,
-            // The Sink is a node with a cell, so the one statement about the
+            // The Output is a node with a cell, so the one statement about the
             // program as a whole still has somewhere to send the reader. It is
-            // the root's own sink and not the flattened graph's: `sink_node_id`
+            // the root's own Output and not the flattened graph's: `output_node_id`
             // survives flattening, but what E1 asks about is the outermost one.
-            node: Some(root.graph.sink_node_id.clone()),
-            message: "Nothing is connected to the sink".to_string(),
+            node: Some(root.graph.output_node_id.clone()),
+            message: "Nothing is connected to the Output".to_string(),
         });
     }
 
-    let reachable = reachable_from_sinks(&graph);
+    let reachable = reachable_from_outputs(&graph);
     let tails = unreachable_tails(&graph, &reachable);
 
     // E6. Before anything that recurses through inference, because a cycle
@@ -169,7 +169,7 @@ pub fn check(root: &crate::layout::LayoutGraph, decls: &FunctionDeclarations) ->
 
 /// Everything asked of one node, whether or not anything reads it.
 fn check_node(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     id: &crate::model::node::Id,
     node: &crate::model::node::ENode,
     decls: &FunctionDeclarations,
@@ -181,7 +181,7 @@ fn check_node(
     // declared type is half-built rather than wrongly built — `eval.rs` calls
     // it "an error of the graph and not a `none` travelling along an edge".
     let untyped = match node {
-        crate::model::node::ENode::Source { r#type, .. } => r#type.is_none().then_some("Source"),
+        crate::model::node::ENode::Input { r#type, .. } => r#type.is_none().then_some("Input"),
         crate::model::node::ENode::TypeCast { r#type, .. } => {
             r#type.is_none().then_some("TypeCast")
         }
@@ -229,13 +229,13 @@ fn check_node(
     // arrived edges against edges with values, so an anchor with no edge
     // satisfies it and the node dies further down instead.
     //
-    // The outermost Sink is E1's to report — it is the one unwired input that
+    // The outermost `Output` is E1's to report — it is the one unwired input that
     // is about the program rather than about a node in it, and saying it twice
     // in two wordings would read as two faults. E1 now names this very node,
     // so the two rows would stand at the same address as well: the same hole,
-    // pointed at twice. A *branch's* Sink is not exempt: an arm that produces
+    // pointed at twice. A *branch's* Output is not exempt: an arm that produces
     // nothing is an ordinary hole.
-    let inputs = if *id == graph.sink_node_id {
+    let inputs = if *id == graph.output_node_id {
         Vec::new()
     } else {
         node.input_anchors()
@@ -353,7 +353,7 @@ fn arriving_agrees(declared: &crate::infer::EType, arriving: &crate::infer::ETyp
 /// `AlwaysNone` is reported — one row of several failing is an ordinary partial
 /// cast, and the picture already draws it as a strand that lands nowhere.
 fn check_cast(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     id: &crate::model::node::Id,
     name: &str,
     target: &crate::model::r#type::EType,
@@ -394,7 +394,7 @@ fn check_cast(
 /// renderer reads is the point: a linter that computed its own would sooner or
 /// later disagree with the band the user is looking at.
 fn check_match(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     id: &crate::model::node::Id,
     patterns: &[crate::model::node::Id],
     input_anchor: &crate::model::anchor::Id,
@@ -480,7 +480,7 @@ fn covers(outer: &crate::infer::RowSpan, inner: &crate::infer::RowSpan) -> bool 
     outer.top <= inner.top + f32::EPSILON && outer.bottom >= inner.bottom - f32::EPSILON
 }
 
-/// Every node some sink's input reaches, walking backwards along the edges.
+/// Every node some `Output`'s input reaches, walking backwards along the edges.
 ///
 /// Every scope has one and answers to it alone, so every one of them is a
 /// starting point — see the seeding below. A Match reaching its arms is
@@ -489,18 +489,18 @@ fn covers(outer: &crate::infer::RowSpan, inner: &crate::infer::RowSpan) -> bool 
 /// turned one unread Match into a report per node standing under it.
 ///
 /// Carries its own `seen` set and so terminates on a cycle.
-fn reachable_from_sinks(
-    graph: &crate::model::term_graph::TermGraph,
+fn reachable_from_outputs(
+    graph: &crate::model::expr_graph::ExprGraph,
 ) -> std::collections::HashSet<crate::model::node::Id> {
     let mut seen = std::collections::HashSet::new();
-    // Every scope answers to its own terminal: the program to the outer Sink,
-    // a branch to the Sink it was born with. Seeding all of them at once is
+    // Every scope answers to its own terminal: the program to the outer Output,
+    // a branch to the Output it was born with. Seeding all of them at once is
     // what keeps an unreachable Match from making its arms' contents
-    // unreachable too — an arm ends where its own Sink is, whatever reads the
+    // unreachable too — an arm ends where its own Output is, whatever reads the
     // Match.
-    let mut stack = vec![graph.sink_node_id.clone()];
+    let mut stack = vec![graph.output_node_id.clone()];
     stack.extend(graph.nodes.values().filter_map(|node| match node {
-        crate::model::node::ENode::Pattern { sink_node_id, .. } => Some(sink_node_id.clone()),
+        crate::model::node::ENode::Pattern { output_node_id, .. } => Some(output_node_id.clone()),
         _ => None,
     }));
     // Backwards along input edges and nothing else. The walk crosses a scope
@@ -530,12 +530,12 @@ fn reachable_from_sinks(
 ///
 /// Three kinds are never one, whatever the walk found. The Root owns the
 /// outermost scope and is never wired to anything. A Pattern is reached through
-/// its Match rather than through an edge. And a BranchSource is created with
+/// its Match rather than through an edge. And a BranchInput is created with
 /// its branch rather than by anyone — a branch is free not to want the matched
 /// value at all, and one that builds its result from a Tunnel or a literal
 /// simply never reads it, so unused is the normal case there.
 fn unreachable_tails(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     reachable: &std::collections::HashSet<crate::model::node::Id>,
 ) -> std::collections::HashSet<crate::model::node::Id> {
     let speaks_for_itself = |id: &crate::model::node::Id| {
@@ -547,7 +547,7 @@ fn unreachable_tails(
             None | Some(
                 crate::model::node::ENode::Root { .. }
                     | crate::model::node::ENode::Pattern { .. }
-                    | crate::model::node::ENode::BranchSource { .. }
+                    | crate::model::node::ENode::BranchInput { .. }
             )
         )
     };
@@ -589,7 +589,7 @@ fn unreachable_tails(
 /// Every node, reachable or not. A cycle off to one side is never walked into
 /// by a run, but it is walked into by everything below — and what it does to
 /// the reports there is the same confusion it would cause anywhere else.
-fn cyclic_nodes(graph: &crate::model::term_graph::TermGraph) -> Vec<crate::model::node::Id> {
+fn cyclic_nodes(graph: &crate::model::expr_graph::ExprGraph) -> Vec<crate::model::node::Id> {
     let mut on_cycle = std::collections::BTreeSet::new();
     let mut settled = std::collections::HashSet::new();
     let mut ids: Vec<&crate::model::node::Id> = graph.nodes.keys().collect();
@@ -601,7 +601,7 @@ fn cyclic_nodes(graph: &crate::model::term_graph::TermGraph) -> Vec<crate::model
 }
 
 fn walk(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     id: &crate::model::node::Id,
     path: &mut Vec<crate::model::node::Id>,
     settled: &mut std::collections::HashSet<crate::model::node::Id>,
@@ -660,7 +660,7 @@ fn input_name(
 /// reached into the function catalogue and `unwrap`ed it would panic on
 /// exactly the graph E5 exists to report.
 fn label(
-    graph: &crate::model::term_graph::TermGraph,
+    graph: &crate::model::expr_graph::ExprGraph,
     id: &crate::model::node::Id,
     decls: &FunctionDeclarations,
 ) -> String {
@@ -669,7 +669,7 @@ fn label(
     };
     match node {
         crate::model::node::ENode::Root {} => "Root".to_string(),
-        crate::model::node::ENode::Sink { .. } => "Sink".to_string(),
+        crate::model::node::ENode::Output { .. } => "Output".to_string(),
         crate::model::node::ENode::FunctionCall {
             function_declaration_id,
             ..
@@ -678,14 +678,14 @@ fn label(
             .map(|declaration| declaration.name.clone())
             .unwrap_or_else(|| "Call".to_string()),
         crate::model::node::ENode::Constant { r#type, .. } => r#type.to_string(),
-        crate::model::node::ENode::Source { name, .. } if !name.is_empty() => {
-            format!("Source \"{}\"", name)
+        crate::model::node::ENode::Input { name, .. } if !name.is_empty() => {
+            format!("Input \"{}\"", name)
         }
-        crate::model::node::ENode::Source { .. } => "Source".to_string(),
+        crate::model::node::ENode::Input { .. } => "Input".to_string(),
         crate::model::node::ENode::TypeCast { .. } => "TypeCast".to_string(),
         crate::model::node::ENode::Match { .. } => "Match".to_string(),
         crate::model::node::ENode::Pattern { .. } => "Arm".to_string(),
-        crate::model::node::ENode::BranchSource { .. } => "Branch source".to_string(),
+        crate::model::node::ENode::BranchInput { .. } => "Branch input".to_string(),
         crate::model::node::ENode::Tunnel { .. } => "Tunnel".to_string(),
     }
 }
