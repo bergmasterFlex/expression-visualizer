@@ -142,16 +142,25 @@ hinzufügen, einen Typ oder Namen setzen, eine Kante ziehen. Die weiten alle.
 
 ---
 
-## 2. Zyklen werden gemeldet, nicht verhindert
+## 2. ~~Zyklen werden gemeldet, nicht verhindert~~ — erledigt
+
+**Erledigt am 2026-11-15.** `LayoutGraph::plus_edge` verweigert die Kante, die einen Zyklus
+schliessen würde, auch über Hierarchieebenen hinweg, und `connection_offered` bietet ein solches
+Ziel gar nicht erst an. E6 und der `visiting`-Guard bleiben als Netz unter einem Fehler an dieser
+Tür, und ihre Kommentare sagen das. Kap. 4 hatte keine Begründung, die falsch herum stand — es
+erwähnte den Guard gar nicht. Stattdessen sagt das `plus_edge`-Bullet in 4.3 jetzt, dass die Tür
+verweigert, womit §3.3s *by construction* einen Beleg in Kap. 4 hat.
 
 Kap. 3.1.3 führt *no cycles* unter den **strukturellen Invarianten** und sagt: *„The graph stays
 valid at all times, including while it is being edited."* Eine strukturelle Invariante ist etwas,
 das der Editor durchhält, nicht etwas, das ein Linter anschliessend feststellt.
 
-- `LayoutGraph::plus_edge` (`src/layout.rs:2168`) prüft **nur** die Ein-Kante-pro-Eingang-Regel
+*Befund, Stand vor dem Fix:*
+
+- `LayoutGraph::plus_edge` (heute `src/layout.rs:2211`) prüft **nur** die Ein-Kante-pro-Eingang-Regel
   plus ein `debug_assert!` auf die Kantenrichtung. Ein Zyklus ist verdrahtbar.
-- Abgefangen wird er dreimal *danach*: `infer::anchor_type_guarded` (`src/infer.rs:710`) gibt mit
-  einem `visiting`-Set `Pending` zurück, `lint::cyclic_nodes` (`src/lint.rs:592`) meldet E6, und
+- Abgefangen wird er dreimal *danach*: `infer::anchor_type_guarded` (heute `src/infer.rs:718`) gibt mit
+  einem `visiting`-Set `Pending` zurück, `lint::cyclic_nodes` (heute `src/lint.rs:608`) meldet E6, und
   der Evaluator hat **gar kein** solches Set und würde rekursieren, bis der Stack weg ist — der
   Kommentar nennt E6 deshalb *„the one diagnostic that prevents a crash rather than a confusion."*
 
@@ -169,16 +178,19 @@ das der Editor durchhält, nicht etwas, das ein Linter anschliessend feststellt.
 - [x] `E6` bleibt trotzdem stehen — als Netz gegen einen Fehler im Editor, nicht gegen die Sprache.
       Der `visiting`-Guard in `infer.rs` ebenso. E6 läuft jetzt über `producers_of` und sieht damit
       auch den Zyklus über Ebenen hinweg.
-- [ ] Danach ist die Begründung in Kap. 4 die richtige herum: der Guard sichert gegen einen
+- [x] Danach ist die Begründung in Kap. 4 die richtige herum: der Guard sichert gegen einen
       Implementierungsfehler, nicht gegen den Entwurf.
+      → Gegenstandslos: Kap. 4 erwähnte weder E6 noch den Guard. Nachgezogen ist stattdessen das
+      `plus_edge`-Bullet in 4.3 (`04-implementation.tex`), das bis dahin nur *„writes a single
+      pair"* sagte und jetzt auch die Verweigerung nennt — Zyklus (hier) und Rückwärtskante (§3).
 
 **[!] Zeilennummern korrigiert am 2026-10-12** — vorher 2031 / 719 / 582, alle drei veraltet.
 Beim §3.3-Durchgang derselben Woche ist der Punkt noch einmal bestätigt worden, und zwar von der
 anderen Seite: §3.3 sagt *„Every evaluation reaches an end **by construction**: the graph is finite
 and acyclic"*, und dieses *by construction* trägt nur, solange der Editor die Invariante durchhält.
-Heute ist die Terminierung durch eine **Prüfung** gesichert (E6 plus `blocking()`), nicht durch
+Damals war die Terminierung durch eine **Prüfung** gesichert (E6 plus `blocking()`), nicht durch
 Konstruktion. Der Satz in der Arbeit bleibt stehen, dieser Punkt zieht nach — dieselbe Richtung
-wie bei §11.
+wie bei §11. **Seit dem Fix stimmt er:** die Tür hält die Invariante, E6 ist nur noch das Netz.
 
 ---
 
@@ -472,6 +484,9 @@ um den Kasten in der Abbildung lesen zu können.
 - **`Dag` würde eine Invariante behaupten, die der Typ nicht hält.** `LayoutGraph::plus_edge`
   (`src/layout.rs:2031`) prüft nur die Ein-Kante-pro-Eingang-Regel, ein Zyklus ist verdrahtbar
   (§2). Solange §2 offen ist, ist `Graph` die ehrliche Benennung.
+  **Nach §2 (2026-11-15) gilt das weiter:** die Azyklizität hält jetzt der Editor an der Tür
+  (`LayoutGraph::plus_edge`), nicht der Typ — `ExprGraph::plus_edge` prüft nichts, und
+  `incoming_edge` ist `pub`. Ein `ExprDag` würde also immer noch mehr behaupten, als er hält.
 - `ExprDAG` in Grossbuchstaben wäre ohnehin falsch geschrieben: `clippy::upper_case_acronyms`
   (Gruppe `style`, warn by default) greift bei drei Grossbuchstaben in Folge. Zu prüfen ist
   dabei, ob die style-Lints hier überhaupt laufen — `struct AABB` (`src/layout.rs:391`) steht
