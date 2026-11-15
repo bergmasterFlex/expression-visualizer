@@ -148,10 +148,10 @@ Kap. 3.1.3 führt *no cycles* unter den **strukturellen Invarianten** und sagt: 
 valid at all times, including while it is being edited."* Eine strukturelle Invariante ist etwas,
 das der Editor durchhält, nicht etwas, das ein Linter anschliessend feststellt.
 
-- `LayoutGraph::plus_edge` (`src/layout.rs:2031`) prüft **nur** die Ein-Kante-pro-Eingang-Regel.
-  Ein Zyklus ist verdrahtbar.
-- Abgefangen wird er dreimal *danach*: `infer::anchor_type_guarded` (`src/infer.rs:719`) gibt mit
-  einem `visiting`-Set `Pending` zurück, `lint::cyclic_nodes` (`src/lint.rs:582`) meldet E6, und
+- `LayoutGraph::plus_edge` (`src/layout.rs:2168`) prüft **nur** die Ein-Kante-pro-Eingang-Regel
+  plus ein `debug_assert!` auf die Kantenrichtung. Ein Zyklus ist verdrahtbar.
+- Abgefangen wird er dreimal *danach*: `infer::anchor_type_guarded` (`src/infer.rs:710`) gibt mit
+  einem `visiting`-Set `Pending` zurück, `lint::cyclic_nodes` (`src/lint.rs:592`) meldet E6, und
   der Evaluator hat **gar kein** solches Set und würde rekursieren, bis der Stack weg ist — der
   Kommentar nennt E6 deshalb *„the one diagnostic that prevents a crash rather than a confusion."*
 
@@ -164,6 +164,14 @@ das der Editor durchhält, nicht etwas, das ein Linter anschliessend feststellt.
       Der `visiting`-Guard in `infer.rs` ebenso.
 - [ ] Danach ist die Begründung in Kap. 4 die richtige herum: der Guard sichert gegen einen
       Implementierungsfehler, nicht gegen den Entwurf.
+
+**[!] Zeilennummern korrigiert am 2026-10-12** — vorher 2031 / 719 / 582, alle drei veraltet.
+Beim §3.3-Durchgang derselben Woche ist der Punkt noch einmal bestätigt worden, und zwar von der
+anderen Seite: §3.3 sagt *„Every evaluation reaches an end **by construction**: the graph is finite
+and acyclic"*, und dieses *by construction* trägt nur, solange der Editor die Invariante durchhält.
+Heute ist die Terminierung durch eine **Prüfung** gesichert (E6 plus `blocking()`), nicht durch
+Konstruktion. Der Satz in der Arbeit bleibt stehen, dieser Punkt zieht nach — dieselbe Richtung
+wie bei §11.
 
 ---
 
@@ -272,6 +280,15 @@ und `create_candidates` sortieren ebenfalls — und jede dieser Stellen begründ
 - [ ] Danach eine Gegenprobe: dasselbe Programm zweimal aus demselben Ablauf bauen und die
       Positionen vergleichen. Solange es keine Serialisierung gibt, reicht ein `Vec` der
       `(node::Id, IVec3)` sortiert und verglichen.
+
+  **Nachtrag 2026-10-12: die Arbeit behauptet die Ordnung nicht mehr.** §4.3 ¶*Step 2* schrieb
+  *„Then, **from the origin cell outwards**, overlapping footprints are settled"* und hat damit
+  eine Determiniertheit behauptet, die `settle_footprints` nicht hat (`layout.rs:1663` und
+  `:1816` iterieren unsortierte `HashMap`-Keys). Die Wendung ist gestrichen; der Rest des Satzes
+  war wahr und steht. **Damit ist dieser Punkt kein Textwiderspruch mehr, sondern nur noch ein
+  Determiniertheitsrisiko** — und die beruhigende Hälfte gilt weiter: `canonical` kommt im ganzen
+  Manuskript nicht vor, also fälscht die Hash-Reihenfolge keinen gedruckten Satz. §3.2.2 darf
+  keinen bekommen.
 
 ---
 
@@ -421,3 +438,547 @@ um den Kasten in der Abbildung lesen zu können.
 - [ ] Zusammenhang mit §8: die Entscheidung über das `E`-Präfix betrifft `ExprGraph` **nicht** —
       das Präfix sitzt auf Enums, die ein Ding der Sprache benennen, und dies ist ein `struct`
       des Modells. Kein `EExprGraph`.
+
+  **Nachtrag 2026-10-12: Kapitel 4 ist fertig und nennt `ExprGraph` jetzt an acht Stellen**,
+  Appendix B schickt den Leser ins Repository, und `fig:implementation-datamodel` druckt
+  `struct ExprGraph` als Kastentitel. Die befristete Abweichung ist damit so sichtbar wie sie
+  werden kann: **wer dem Verweis folgt, findet den Namen nicht, den das Kapitel acht Mal nennt.**
+  Dieser Punkt sollte vor der Abgabe laufen, und er ist reines Umbenennen (57 × `TermGraph`,
+  48 × `term_graph`), also risikolos.
+
+
+
+
+## 10. Kein Hotkey fürs Auswerten
+
+  **Gefunden am 2026-09-29** beim Extrahieren der echten Bindings für den README, und es ist die
+  einzige Abweichung in dieser Liste, die eine **Behauptung der Arbeit** verletzt und nicht ein Bild.
+  §3.2.5 *Keyboard-centric* sagt: *„Programming in SemGrid is optimized for and fully covered by
+  keyboard inputs; mouse input is optional."* Ein Lauf wird im Prototyp aber ausschliesslich über
+  Bildschirmknöpfe gestartet und gesteppt (`▶`, Schritt, `■`), es gibt dafür keine Taste.
+
+  **Seit 2026-10-09 steht die Behauptung an einer zweiten Stelle:** Kapitel 1 §1.3 ¶*Interaction*
+  sagt *„Every action is reachable from the keyboard, and the mouse is optional."* Damit tragen
+  Einleitung und Spezifikationskapitel dieselbe Aussage.
+
+  **[!] KORRIGIERT AM 2026-10-19: DIE PRÄMISSE OBEN IST VERALTET, UND ZWAR IN BEIDEN ZITATEN.
+  Keiner der zwei Sätze steht noch im Manuskript.** Nachgemessen beim Kapitel-3-Durchgang:
+
+  - §3.2.5 sagt heute *„Every **movement** and every **edit** is reachable from the keyboard, and
+    the complete assignment of keyboard and mouse to the actions they reach is given in the
+    prototype's repository."*
+  - §1.3 sagt heute *„an author navigates and edits an expression from the keyboard, and the mouse
+    stays optional."*
+
+  Einen Lauf zu starten ist weder eine Bewegung noch ein Edit. **§3.2.5 und §1.3 werden durch die
+  fehlenden Tasten also nicht verletzt**, und die Einordnung oben — *„die einzige Abweichung, die
+  eine Behauptung der Arbeit verletzt"* — gilt für diesen Punkt nicht mehr.
+
+  🎯 **Was weiterhin falsch ist, sind zwei andere Sätze, und beide versprechen Vollständigkeit:**
+  Anhang B sagt, der README halte *„every possible action of the editor, with the context it
+  applies in"*, und §3.2.5 verspricht im selben Atemzug *„the complete assignment of keyboard and
+  mouse to the actions they reach"*. Vier Auswertungsaktionen haben in `BINDINGS` keine Zeile, aus
+  der sie extrahiert werden könnten — also ist **der README unvollständig und die zwei
+  Vollständigkeitsversprechen sind unbelegt**. Die Aufgabe bleibt damit bestehen; nur ihre
+  Begründung ist eine andere geworden.
+
+  **Entschieden am 2026-10-09 (Autor): Tasten nachrüsten, Behauptung NICHT einschränken.** Die
+  Alternative wäre gewesen, §3.2.5 und §1.3 zu relativieren — der Entwurf will aber die
+  Tastaturvollständigkeit, und sie ist der Grund, aus dem der Caret überhaupt das tragende Element
+  ist (Kapitel 7 stellt die Kette Gitter → Adresse → Caret als den einen Claim der Arbeit hin).
+
+  ### Zu tun
+
+  - [ ] Tastenbindungen für die vier Aktionen des Auswertens: Lauf starten, einen Schritt vor,
+        einen Schritt zurück, Lauf beenden. Die Rückwärts-Aktion ist nicht optional — §3.3.1 hält
+        ausdrücklich fest, dass eine Auswertung vorwärts *und* rückwärts gegangen werden kann.
+  - [ ] Die Bindings in `BINDINGS` (`src/keymap.rs`) eintragen und nicht daneben, denn die
+        Tastentabelle des README ist daraus extrahiert — sonst stimmt der README still nicht mehr.
+  - [ ] README neu erzeugen. Anhang B der Arbeit sagt, der README enthalte *„every possible action
+        of the editor, with the context it applies in"*; ohne die Auswertungstasten ist das falsch.
+  - [ ] Die Bildschirmknöpfe bleiben. Die Arbeit verlangt Tastaturvollständigkeit, nicht
+        Mausfreiheit — §3.2.5 führt Tastatur und Maus ausdrücklich als Redundanz auf der
+        *Eingabeseite*.
+  - [ ] Danach ist `CLAUDE.md` Punkt 18 in `../bsc-thesis` erledigt und kann gestrichen werden.
+
+---
+
+## 11. Ein Typfehler blockiert den Lauf nicht, und dann bricht er ab
+
+  **Gefunden am 2026-10-10** beim Durchgang durch §3.1 der Arbeit. Es ist die zweite Abweichung
+  dieser Liste, die eine **Behauptung der Arbeit** verletzt — und die erste, die sie *zweimal*
+  verletzt. Sie stand vorher auf keiner Liste.
+
+  **Was die Arbeit an drei Stellen sagt:**
+
+  - §3.1.4 *Type Checking and Type Errors* kennt **zwei** Typfehler: *unexpected input type* und
+    *non-exhaustive patterns*.
+  - §3.3 sagt, auswertbar sei ein Ausdruck erst, wenn der Graph valid und complete ist *„and there
+    is no type pending or in error"*.
+  - §3.3.1 *Every evaluation terminates and can be repeated* sagt: **„There are no aborts; instead,
+    failing operations produce `none`."**
+
+  **Was der Prototyp tut:**
+
+  | | Severity | Fundstelle |
+  |---|---|---|
+  | non-exhaustive Match | **Error** | `src/lint.rs:436` |
+  | `Tunnel` lässt Typ X durch, Y kommt an | **Warning** | `src/lint.rs:284` |
+  | `FuncCall`: Parameter nimmt X, Y kommt an | **Warning** | `src/lint.rs:319` |
+
+  Blockieren tun nur Errors (`src/main.rs:8126`, `blocking()`; benutzt in `main.rs:6147` als
+  `let startable = !diagnostics.blocking()`). Ein Ausdruck mit einem *unexpected input type* läuft
+  also — gegen §3.3.
+
+  **Und dann bricht er ab.** `eval_value_for_function_call` hat für die falsche Wertform keinen Arm
+  und fällt auf `_ => Err(Self::argument_error(...))` durch, also auf *„function + cannot be applied
+  to (…)"*. Das ist ein Abbruch, und §3.3.1 sagt, es gibt keine. Die **deklarierten** Fehlschläge
+  machen es dagegen richtig: Division durch Null, `charAt` out of bounds und `substr` out of bounds
+  liefern alle `Produced::none_because(...)`.
+
+  **[!] NACHGETRAGEN AM 2026-10-12, beim §3.3-Durchgang der Arbeit: es sind DREI Abbruchstellen,
+  nicht eine, und der Satz „die falsch getypte Anwendung ist der einzige Pfad" war zu eng.**
+  Zeilennummern am Code gegengeprüft (die hier genannte 484 war veraltet):
+
+  | Stelle | Meldung | Auslöser |
+  |---|---|---|
+  | `src/eval.rs:533` | *function … cannot be applied to (…)* | `concat`-Arm, falsche Wertform |
+  | `src/eval.rs:561` | *function … cannot be applied to (…)* | allgemeiner Fallthrough |
+  | **`src/eval.rs:401`** | **„no pattern matched value {}"** | **ein `Match`, dessen Muster den ankommenden WERT nicht treffen** |
+
+  Die dritte ist dieselbe Lücke aus einer anderen Richtung: ein `Tunnel` reicht einen Wert, den
+  seine Deklaration nicht deckt, ungeprüft durch (`src/eval.rs:367`), und die Arme des `Match` im
+  Zweig sind gegen den **deklarierten** Typ auf Exhaustiveness geprüft (`src/lint.rs:422`) — der
+  tatsächliche Wert trifft dann kein Muster. Der Fix unten (beide Warnings → Error) schliesst sie
+  mit, **aber nur, wenn sie beim Nachziehen mitgeprüft wird**; deshalb steht sie hier und nicht nur
+  im Fliesstext.
+
+  ### Zu tun (Ergänzung 2026-10-12)
+
+  - [ ] Nach dem Severity-Wechsel prüfen, dass `src/eval.rs:401` für einen lint-reinen Graphen
+        unerreichbar ist — und den Arm wie die anderen zwei behalten, als Netz gegen einen Fehler
+        im Checker.
+
+  **Entschieden am 2026-10-10 (Autor): (a) — der Mismatch wird blockierend.** Die Alternative (b)
+  war, dem Evaluator ein `none` für die falsch angewandte Funktion zu geben; dann stimmte §3.3.1
+  wieder, aber §3.3 müsste abgeschwächt werden, und eine statisch getypte Sprache führte ein
+  Programm aus, von dem der Checker weiss, dass es nicht typt. Dazu trägt §3.3 den ganzen Workflow
+  von Kapitel 5 (*„Only the type check blocks evaluation"*, `05:155`), dessen §5.1 *An Expression
+  with a Type Error* heisst.
+
+  **[!] Die Begründung im Quelltext kehrt sich damit um**, und das ist der eigentliche Eingriff:
+  `lint.rs:280` schreibt heute *„worth saying, and not worth refusing: ‚a constraint is a statement
+  and not a gate'"*. Diese Haltung wäre tragfähig, wenn der Evaluator ein `none` hätte — er hat
+  keines. Also ist eine Constraint hier eine Tür, und der Kommentar muss das sagen statt das
+  Gegenteil. `lint.rs:436` argumentiert für E7 schon richtig: *„a run that cannot finish is a run
+  that cannot start."*
+
+  ### Zu tun
+
+  - [ ] `src/lint.rs:284` und `src/lint.rs:319` von `Severity::Warning` auf `Severity::Error`.
+  - [ ] Die Begründungskommentare an beiden Stellen umschreiben — die Regel ist jetzt dieselbe wie
+        bei E7, und der Satz *„a constraint is a statement and not a gate"* ist zurückgenommen.
+  - [ ] Prüfen, ob die Meldung doppelt kommt, wenn **nichts** ankommt: ein unverbundener Eingang
+        ist schon E2, dort darf nicht zusätzlich der Mismatch melden.
+  - [ ] `src/model/function_declaration.rs`: `=` und `!=` deklarieren **keinen** Parametertyp
+        (`any()`), ein Mismatch ist dort also nicht definiert. Die neue Regel darf diese zwei nicht
+        versehentlich blockieren.
+  - [ ] Danach ist `_ => Err(Self::argument_error(...))` in `src/eval.rs` für den Typfehlerfall
+        unerreichbar. Den Arm **behalten** — als Netz gegen einen Fehler im Checker, nicht gegen
+        die Sprache — und den Kommentar darüber entsprechend umschreiben, so wie §2 es für den
+        `visiting`-Guard vorsieht.
+  - [ ] Danach stimmt §3.3 wieder, und §3.1.4 trägt wieder zwei gleichrangige Typfehler.
+
+---
+
+## 12. `State::trace` wird von niemandem gelesen, und ein Doc-Kommentar behauptet das Gegenteil
+
+  **Gefunden am 2026-10-12** beim §3.3-Durchgang der Arbeit. Kein Widerspruch zu einem Satz der
+  Arbeit — als Datenstruktur ist der Trace vorhanden und korrekt. Was fehlt, ist jeder Verbraucher.
+
+  **[!] UND DIE ARBEIT SPRICHT SEIT DEMSELBEN TAG NICHT MEHR VOM TRACE.** §3.3.4 ist vollständig
+  gestrichen (Entscheidung des Autors: für die Aussagekraft der Arbeit irrelevant; dazu das
+  Hausregel-Argument, dass eine Diagnose des Editors keine Eigenschaft der Sprache ist und in einem
+  Spezifikationskapitel nichts zu suchen hat — dieselbe Linie, die `remark` schon getroffen hat).
+  Begründung und Wortlaut liegen in `../bsc-thesis/99-trash.tex`, Abschnitt *Der Evaluation Trace*.
+  **Dieser Punkt ist dadurch eine reine Implementierungsfrage geworden** — es gibt keine Aussage der
+  Arbeit mehr, die er einhalten oder verletzen könnte. Dass er auf der Liste bleibt, hat einen
+  anderen Grund: der Doc-Kommentar in `src/lint.rs` behauptet weiterhin etwas, das nicht stimmt.
+
+  - `grep -rn "trace" src/` findet ausserhalb von `src/eval.rs` nur Prosa in Kommentaren. Die
+    Werte erreichen den Schirm (`eval.rs:794` → Bänder und Linien, `main.rs:6268` → die
+    Schritt-Frontier als Label), die **Gründe** nicht.
+  - **`src/lint.rs:55--61` sagt, sie seien sichtbar:** die Trace-Gründe seien *„already keyed by
+    node id and today only visible when the caret stands on the node"*. Kein Codepfad zeigt sie.
+    Das ist ein Kommentar, der eine Fähigkeit behauptet, die es nicht gibt.
+
+  Die Invarianten des Felds sind dagegen sauber durchgesetzt und sollen so bleiben: `Produced::reason`
+  ist privat mit `none_because` als einzigem Setter (`eval.rs:28`), `with_produced` ist der einzige
+  Schreiber (`eval.rs:167`), und ein Knoten, der ein `none` bloss weiterreicht, trägt keinen Eintrag
+  (`eval.rs:186`, `eval.rs:619`) — *„the reason belongs to the operation that failed, and the edges
+  already show the way back to it."* **Dieser Doc-Kommentar hat beim §3.3-Durchgang eine Formulierung
+  der Arbeit geliefert** und ist die Begründung dafür, dass §3.3.4 die Inputs nicht mehr beansprucht.
+
+  ### Zu tun
+
+  - [ ] Entweder den Grund am Knoten anzeigen, wenn der Caret darauf steht — das ist, was
+        `lint.rs:55--61` behauptet und was die Severity `Info` dort vorbereitet —, oder den
+        Kommentar zurücknehmen. Beides ist vertretbar; **beides unverändert zu lassen, ist es
+        nicht**, weil der Kommentar sonst die nächste Person in die Irre führt.
+  - [ ] Falls angezeigt wird: die Arbeit verlangt nichts darüber — seit §3.3.4 gestrichen ist, gar
+        nichts mehr —, also ist es eine freie Implementierungsentscheidung und kein Nachziehen.
+
+  **Nachtrag 2026-10-12: die Arbeit zeigt `trace` nicht mehr.** Das Listing in
+  `fig:implementation-eval-step` führte das Feld mit — und machte damit die eigene Caption falsch,
+  die *„A `State` is **one** table of produced values"* sagt. Die Zeile ist aus dem Listing
+  entfernt, weil §3.3.4 (*Evaluation Trace*) aus Kapitel 3 gestrichen ist: das Listing führte
+  Vokabular ein, das die Arbeit nicht mehr führt. **Die Entscheidung oben ist damit vollständig
+  frei** — die Arbeit verlangt in keiner Richtung etwas, und `trace` kommt im gedruckten Rumpf
+  nicht mehr vor.
+
+---
+
+## 13. Notiz, kein Mangel: ein `Match` produziert einen Schritt nach seinem Zweig-`Sink`
+
+  **Gefunden am 2026-10-12.** `eval.rs:300--312` liest den Wert des Zweig-`Sink` aus
+  `self.node_ids_to_values`, also aus dem Zustand **vor** dem Schritt. Produziert der Zweig-`Sink`
+  in Schritt *n*, sieht der `Match` ihn dort noch nicht und setzt sich erst in *n+1*.
+
+  **Das ist richtig so, und zwar regelkonform:** die zweite Schrittbedingung („jeder gefragte
+  Knoten hat produziert") wird überall am Vorzustand gemessen, und der `Match` ist keine Ausnahme
+  davon. §3.3.1 hat bis zum 2026-10-12 das Gegenteil behauptet (*„in the same step the whole
+  `Match`'s evaluation is finished"*) und ist nachgezogen worden — der Text sagt jetzt *„produces in
+  the step after that branch's `Sink`"*.
+
+  **[!] Deshalb steht es hier: die naheliegende „Optimierung" — den Sink-Wert aus dem Teilergebnis
+  lesen und den `Match` im selben Schritt setzen — würde den Text wieder falsch machen.** Wer sie
+  vornimmt, ändert eine Regel der Sprache und nicht eine Implementierung, und muss §3.3.1
+  mitändern.
+
+  **Folge für die Arbeit, noch offen:** jede ausgerechnete Schrittzahl für ein Programm mit `Match`
+  ist um die Zahl der Matches zu niedrig. Betrifft die drei `\todo{?}` in `fig:demo-steps`
+  (Kapitel 5 leitet zehn Schritte her, bei zwei Matches sind es zwölf). Das ist ein Punkt der
+  Arbeit, nicht des Prototyps.
+
+---
+
+## 14. Zwei Edits mutieren den gespeicherten Knoten an Ort und Stelle
+
+  **Gefunden am 2026-10-12, beim Durchgang durch Kapitel 4.** Die Arbeit sagt in §4.3 zwei Dinge,
+  und beide sind heute falsch:
+
+  > *„The state is **immutable**: each edit results in a full modified copy of the previous
+  > state."*
+  >
+  > *„A node is **never modified in place**: an edit replaces it with a new node."*
+
+  **Für jeden `plus_*`-Builder stimmt es** — die Signatur ist `&self -> Self`, und `graph` wird auf
+  jedem Pfad geklont. Zwei Edits gehen aber nicht über einen Builder:
+
+  - `set_node_type` (`main.rs:3924`) nimmt `state: &mut GraphState`, greift über
+    `find_node_graph_mut` (`layout.rs:3206`) auf `graph.nodes.get_mut(node_id)` zu und schreibt
+    `*r#type = make_etype(…)` — `main.rs:3940` und `main.rs:3950`.
+  - `set_source_name` (`main.rs:3961`) ebenso, mit `*current = name.to_string()` (`main.rs:3968`).
+
+  **`with_node_replaced` — die Funktion, die der Satz der Arbeit beschreibt — hat drei
+  Aufrufstellen** (`layout.rs:2351`, `:2535`, `:2652`), und **keine davon ist eine Typ- oder eine
+  Namensänderung**.
+
+  **[!] Das sind genau die zwei Edits, aus denen die Vorführung in §5.3 besteht:** einen Typ
+  deklarieren und einen Wert tippen. Das Kapitel führt also zwei In-Place-Mutationen als Beispiele
+  einer unveränderlichen Architektur vor, und nichts im Text oder im Build sagt das.
+
+  **Entscheidung vom 2026-10-12 (der Autor): der Prototyp zieht nach, der Text bleibt.** Damit ist
+  §4.3's Satz eine Aussage über den **Abgabestand**, und sie wird wahr, sobald dieser Punkt
+  erledigt ist. **Bleibt er offen, sind zwei Sätze in §4.3 falsch** — und das ist der eine Punkt
+  dieser Liste, der das von sich sagen muss, statt nur eine Abweichung zu sein.
+
+### Zu tun
+
+  - [ ] `set_node_type` und `set_source_name` auf `&self -> Self` umstellen und über
+        `with_node_replaced` schreiben, wie die sieben `plus_*`-Builder es tun.
+  - [ ] Danach `find_node_graph_mut` prüfen: braucht sie keine andere Stelle mehr, fällt sie weg —
+        und mit ihr der einzige `_mut`-Zugang zum gespeicherten Graphen, was den Fehler
+        strukturell unmöglich macht statt ihn nur zu beheben. Dasselbe Muster, mit dem
+        `incoming_edge` seine Invariante hält.
+
+---
+
+## 15. Der Doc-Kommentar von `depth_cue.rs` begründet sich mit der Nicht-Default-Projektion
+
+  **Gefunden am 2026-10-12.** `depth_cue.rs:5--8` rechtfertigt den Tiefen-Pass so:
+
+  > *„The cost of that choice is that the picture holds no shading gradient at all, and **a parallel
+  > projection takes away the last geometric cue on top**: a still frame flattens…"*
+
+  **Die Default-Ansicht ist aber nicht parallel.** `camera.rs:180--186` sagt zu
+  `SEMI_ORTHO_DEPTH_RATIO = 4.5`: *„about a thirteen-degree field of view: **enough convergence to
+  read depth by**, far too little to bend the picture"*, und `ViewProjection::Default` ist die
+  `ObliquePerspective`. Parallel ist `ViewProjection::Orthographic`, und das ist die
+  **Nicht-Default**-Option.
+
+  Der Kommentar ist damit wahr für die orthographische Option und als Begründung des Passes
+  veraltet. **Kein Mangel am Verhalten** — der Pass ist aus einem anderen, gültigen Grund richtig:
+  die Konvergenz ist bewusst schwach, ordnet eine lange Kantenstrecke und nicht zwei Flächen, die
+  sich an einem Punkt auf dem Schirm überlappen.
+
+  **[!] Die Arbeit hat genau diese veraltete Hälfte geerbt und ist am 2026-10-12 nachgezogen.**
+  §4.4.1 listete `convergence` unter *„Three cues … are **unavailable**"* und verwies dafür auf
+  §3.2.6, das das Gegenteil sagt. Der Text liest jetzt *„present but slight by design …, so it
+  orders a long run of edges rather than two surfaces meeting at one point on screen"*. **Von den
+  zwei Code-Kommentaren und dem Thesis-Satz sind damit zwei richtig und einer offen.**
+
+  **[!] Korrektur vom 2026-10-24, und sie macht den Punkt erst ausführbar: BEIDE Verweise des
+  Absatzes darüber zeigen ins Leere.**
+
+  - **§4.4.1 gibt es nicht mehr.** §4.4 ist am 2026-10-20 aufgelöst worden; der Tiefenhinweis steht
+    jetzt in §4.4 `Depth Darkening`, `04:169--185`.
+  - **Die Formulierung, die hier der Arbeit zugeschrieben wird, steht nicht im Manuskript.**
+    Gemessen über `0*.tex`, `9[12]*.tex` und `figures/*.tex`: *„so it orders a long run of edges
+    rather than two surfaces meeting at one point on screen"* kommt **null** mal vor. `04:180` sagt
+    nur *„present but slight by design (Section~3.2.6)"* und begründet nichts.
+
+  **Der Punkt ist damit zwei Schritte und nicht einer, und der erste gehört der Arbeit**: die
+  Begründung muss erst geschrieben werden, dann kann der Code-Kommentar sie übernehmen. Wer nur die
+  alte „Zu tun"-Zeile las, suchte nach einer Vorlage, die es nicht gibt.
+
+### Zu tun
+
+  - [ ] **In `04:180` den begründenden Halbsatz ergänzen**: die Konvergenz ist bewusst schwach, weil
+        sie eine lange Kantenstrecke ordnet und nicht zwei Flächen trennt, die sich an einem Punkt
+        auf dem Schirm überlappen. **Änderung an der Arbeit, nicht am Code.**
+  - [ ] Danach `depth_cue.rs:5--8` auf denselben Wortlaut bringen — nicht mehr *„a parallel
+        projection takes away the last cue"*, sondern die schwache Konvergenz als Grund. Erst dann
+        tragen Code und Arbeit dieselbe Begründung.
+
+---
+
+## 16. Die literale Stapelordnung ist nicht implementiert
+
+  **Gefunden am 2026-10-19** beim Kapitel-3-Durchgang, und es ist nach §10 und §11 die dritte
+  Abweichung, die einen **Satz der Arbeit** verletzt und nicht ein Bild.
+
+  §3.2.3 sagt: *„The cases of a sum type have a fixed order, and an author cannot rearrange them."*
+  Darunter stehen zwei Ebenen:
+
+  - **Basistypen** — `String`, `Integer`, `Char`, `Bool`, `None`. **Implementiert und exakt**:
+    `render.rs::type_order` liefert `None=0, Bool=1, Char=2, Int=3, String=4`, und `render.rs:818`
+    sortiert absteigend danach. Das ist genau die Reihenfolge der Arbeit.
+  - **Literaltypen** — *„descending by value --- strings and characters in reverse alphabetical
+    order, integers from high to low, `true` above `false`."* **Nicht implementiert.** `type_order`
+    schlüsselt allein nach der Typart, und `sort_by_key` ist stabil, also behalten zwei Literale
+    desselben Basistyps die Reihenfolge, in der sie ankommen — und die ist die Zweigreihenfolge aus
+    `infer::normalize_leaves` (Einfügereihenfolge, `infer.rs:316--357`). **Nichts in `src/`
+    vergleicht zwei Literalwerte.**
+
+  **[!] Damit ist der Satz der Arbeit heute falsch**: ein Autor *kann* die Reihenfolge zweier
+  Literale eines Basistyps ändern, indem er die Zweige umordnet. Entscheidung wie bei §11 und §14 —
+  der Prototyp zieht nach, der Text steht.
+
+  **[!] `CLAUDE.md` war hier nur zur Hälfte richtig** und ist am selben Tag korrigiert: es hielt
+  fest, *„die literale Stapelordnung ist nicht implementiert (nichts in `src/` vergleicht zwei
+  Literalwerte)"* — der zweite Teil stimmt, der erste galt pauschal für beide Ebenen. Die
+  Basistyp-Ordnung ist implementiert.
+
+### Zu tun
+
+  - [ ] In `render.rs` die Sortierung um einen zweiten Schlüssel erweitern: innerhalb einer Typart
+        nach Wert absteigend. `String`/`Char` umgekehrt alphabetisch, `Integer` hoch nach niedrig,
+        `true` über `false`. `None` hat nur einen Wert und braucht keinen.
+  - [ ] Der zweite Schlüssel muss **im selben Vergleich** greifen, nicht in einem zweiten Lauf,
+        sonst entscheidet weiter die Stabilität und damit die Zweigreihenfolge.
+  - [ ] Gegenprobe an `figures/notation-typeorder.tex`: die dort gezeichnete Ordnung
+        `"b" "a" 7 3 'b' 'a' true false none` ist die Sollordnung.
+
+---
+
+## 17. Der `Sink` wird bei `y = 0` nicht festgehalten
+
+  **Gefunden am 2026-10-19.** §3.2.4 und Anhang A.2 sagen beide, der `Sink` sitze bei `x = 0`,
+  `y = 0` und exklusiv auf dem grössten `z` seines Volumens.
+
+  `layout.rs::settle_sink` schreibt `pos.x` und `pos.z` und **nie `pos.y`**. `move_node_delta`
+  klemmt `Source` und `Tunnel` namentlich auf `(x,0,0)` und den `BranchSource` auf `IVec3::ZERO`;
+  der `Sink` fällt in den `_ =>`-Zweig, der nur Z beschränkt. Ein Y-Schritt auf dem `Sink` schiebt
+  ihn also eine Ebene tiefer, und nichts holt ihn zurück — anders als in X, das der nächste
+  Settle-Lauf zurücksetzt.
+
+  **Nicht dasselbe wie §3**: dort geht es um die Z-Monotonie der Anordnung insgesamt, hier um die
+  feste Position eines einzelnen Knotens.
+
+### Zu tun
+
+  - [ ] In `settle_sink` auch `pos.y = 0` schreiben. Eine Zeile.
+  - [ ] Prüfen, ob `move_node_delta` den `Sink` zusätzlich klemmen soll, damit der Zustand
+        zwischen Edit und Settle gar nicht erst entsteht.
+
+---
+
+## 18. Zwei Doc-Kommentare behaupten einen Stand, den es nicht mehr gibt
+
+  **Gefunden am 2026-10-19.** Beide sind reine Kommentardefekte — kein Verhalten ist betroffen —
+  und beide stehen in genau der Datei, in der jemand eine Aussage der Arbeit gegenprüfen würde.
+
+  **(a) `camera.rs:26`** sagt von `CameraMode::Bound`: *„The orientation is fixed, the projection is
+  **orthographic**."* Acht Zeilen tiefer sagt `ViewProjection::Default`: *„Oblique, **with a little
+  convergence eased in**."* Der Kommentar stammt aus der Zeit vor der Abspaltung von
+  `ViewProjection`.
+  **[!] Das ist der Kommentar, der den dokumentierten Fehler schon einmal verursacht hat:** wer
+  §3.2.6 von diesem Kopf aus prüft, schliesst, die Default-Projektion sei parallel und die
+  Konvergenz in der Arbeit falsch. Genau das ist am 11.10. passiert und musste am 12.10.
+  zurückgenommen werden, nachdem die Scher-Matrizen gelesen waren.
+
+  **(b) `model/type.rs:24`** schickt das *Warum* eines `none` weiter an *„the evaluator's trace"*.
+  §3.3.4 *Evaluation Trace* ist am 2026-10-12 vollständig gestrichen, und `State::trace` liest
+  ohnehin niemand (§12). Der Kommentar zeigt damit auf eine Einrichtung, die weder in der Arbeit
+  noch sichtbar im Prototyp existiert.
+
+### Zu tun
+
+  - [ ] `camera.rs:26` auf den Stand bringen: gebundener Modus, feste Orientierung, Projektion
+        **oblique mit schwacher Konvergenz**; `Orthographic` ist die Nicht-Default-Option.
+  - [ ] `model/type.rs:24` umschreiben oder den Verweis streichen. §3.3.1 sagt nur, dass
+        fehlschlagende Operationen `none` erzeugen, und §3.1.2 behauptet nirgends, ein `None` trage
+        eine Begründung.
+  - [ ] Zusammen mit §12 und §15 erledigen — alle drei behaupten einen alten Stand.
+
+---
+
+## 19. `04:41` druckt eine Downloadgrösse, die kein Artefakt im Repo hat
+
+  **Gefunden am 2026-10-24** bei der Faktenprüfung von Kapitel 6 gegen den Prototyp. `04:41` sagt:
+  *„The WebAssembly download of the browser target is 26 megabytes compressed."*
+
+  Gemessen:
+
+  - In `dist/` liegt **ein** `.wasm`, vom 26.09.: 101.213.901 Bytes, gzip **20.165.406** (20,2 MB).
+    Es ist ein **Debug**-Build — in `target/wasm32-unknown-unknown/release/` liegt kein
+    `expression-visualizer.wasm`.
+  - Die 26 sind eine handgeschriebene Konstante: `index.html:63`,
+    `const APPROX_TOTAL = 26 * 1024 * 1024;` — der Nenner des Ladebalkens, und der Kommentar
+    darüber nennt sie selbst einen *estimate*.
+  - **Kein Artefakt im Repo gzippt auf 26 MB.**
+
+  **[!] Die Zahl ist damit keine Angabe, sondern eine Schätzung, die als Angabe gedruckt wird.**
+  `CLAUDE.md` lässt Angaben ausdrücklich stehen (26 MB, 400 ms Tween) und unterscheidet sie von
+  Messungen, die ihre Umstände brauchen — aber eine Angabe muss reproduzierbar sein, sonst ist sie
+  die Messung ohne Umstände, die die Hausregel verbietet. Kein Mangel am Verhalten; ein gedruckter
+  Satz ohne Deckung.
+
+### Zu tun
+
+  - [ ] Einen **Release**-Build machen (`trunk build --release`) und die gzip-Grösse des `.wasm`
+        messen.
+  - [ ] `04:41` auf die gemessene Zahl setzen **und `index.html:63` mitziehen**, damit der
+        Ladebalken denselben Nenner hat wie die Arbeit.
+  - [ ] Dabei an `app:build` denken: der Anhang nennt die Versionen, also dort prüfen, ob die
+        Angabe eine Build-Variante benennen muss.
+
+---
+
+## 20. Es gibt keine Persistenz, und das trifft die 25 Screenshots von Kapitel 5
+
+  **Gefunden am 2026-10-24.** Erschöpfend geprüft: kein `serde`, `ron`, `toml` oder `bincode` in
+  `Cargo.toml`; kein `Serialize`/`Deserialize`, kein `std::fs`, kein `localStorage` in `src/`.
+  „New" (`main.rs:5622`) setzt nur zurück, und `GraphState::default` startet jede Sitzung aus
+  `LayoutGraph::empty_with_root()`.
+
+  **Kein Widerspruch zur Arbeit** — §6.1 führt die Serialisierung als Future Work, und das ist
+  korrekt. Aber es hat eine Folge, die nirgends steht:
+
+  **[!] Das 28-Knoten-Programm von Kapitel 5 kann nicht gespeichert werden.** Die 25 Screenshots in
+  acht Abbildungen brauchen **zwei Programmzustände** (25 Knoten mit dem Typfehler, 28 nach dem
+  Fix), die **drei Edits dazwischen** als Zwischenschritte, und **zwei Auswertungsläufe mit
+  identischer Kamera**. Entweder entsteht das alles in **einer** Sitzung, oder das Programm wird für
+  jede Sitzung von Hand neu gebaut.
+
+### Zu tun
+
+  - [ ] Vor der Screenshot-Sitzung entscheiden: in einer Sitzung durchziehen, oder eine minimale
+        Speicherung vorziehen. Ein `serde`-Dump genügt dafür — es muss **nicht** das Format sein,
+        das §6.1 als Future Work beschreibt, denn das soll reviewbar sein und dieses nicht.
+  - [ ] Falls in einer Sitzung: die Reihenfolge an der Bauanleitung am Kopf von `05-demo.tex`
+        festmachen. Sie nennt die zwei Zustände knotenweise und die Anforderungen je Bild.
+  - [ ] Zusammen mit §10 denken: ohne Hotkey fürs Auswerten müssen die Läufe über die Buttons
+        gefahren werden, und die gehören in keinen Screenshot der Notation.
+
+---
+
+## 21. [!] Drei Knotenarten sind in der Arbeit umbenannt: `Source` → `Input`, `Sink` → `Output`, `BranchSource` → `BranchInput`
+
+  **Entschieden und im Dokument ausgeführt am 2026-11-02.** Die Arbeit sagt die neuen Namen an
+  allen Stellen; der Prototyp ist der abweichende Stand. `Tunnel` bleibt unverändert.
+
+  **Der Grund ist nicht kosmetisch, und er gehört in den Code-Kommentar, wenn umbenannt wird.**
+  `Source`/`Sink` war ein Erbe der FRP-Herkunft dieser Arbeit, und FRP ist aus Kapitel 2 und 3
+  gestrichen — es steht nur noch in einem Satz in Kapitel 6 als Ausblick. Zwei Dinge sprachen
+  gegen `Sink`: es war nach der Streichung ohne jede Begründung im Text, und es widerspricht dem
+  Gebrauch in der FRP-Literatur selbst — Blackheath & Jones, *Functional Reactive Programming*
+  (Manning 2016), benutzen `sink` ausschliesslich für das **Schreib**-Ende (gedr. S. 93 und
+  S. 276), also funktional für das, was hier `Source` hiess.
+
+  **Was die neuen Namen dafür einbringen, und das ist die Aussage, die der Code spiegeln soll:
+  ein Volumen ist, wie ein Knoten von innen aussieht.** §3.2.4 sagt es jetzt in einem Satz — der
+  `Output`-Knoten eines Volumens ist das Gegenstück zum einen Ausgangsanker, den der Knoten von
+  aussen hat, und die Knotenarten bei `z = 0` sind die Gegenstücke seiner Eingangsanker. Deshalb
+  die Namensgleichheit mit den Ankern, und deshalb ist sie Absicht und keine Kollision.
+  Zwei Grenzen der Entsprechung, damit niemand sie im Code überdehnt: ein `Match` führt **n**
+  Zweig-`Output` auf **einen** Ausgangsanker zusammen, und ein `Tunnel` hat am umgebenden Knoten
+  **gar kein** Gegenstück — er greift daran vorbei.
+
+  **Gemessen am Stand von heute**, `src/`:
+
+  | Bezeichner | Vorkommen |
+  |---|---:|
+  | `Sink` (als Wort) | 103 |
+  | `Source` (als Wort) | 130 |
+  | `BranchSource` (als Wort) | 45 |
+  | `sink_node_id` | 50 |
+  | `ENode::Source` · `ENode::Sink` · `ENode::BranchSource` | 25 · 15 · 14 |
+  | `source_order` · `source_index` | 3 · 3 |
+  | `plus_source` · `plus_sink` | 2 · 1 |
+
+  Betroffen sind acht Dateien: `model/node.rs`, `model/term_graph.rs`, `layout.rs`, `eval.rs`,
+  `infer.rs`, `lint.rs`, `render.rs`, `main.rs`.
+
+  **[!] Eine Stelle ist NICHT mechanisch, und sie ist der eigentliche Aufwand: `CellRole`
+  kollidiert.** `layout.rs:16--20` definiert `CellRole::Input { index, leaf }` und
+  `CellRole::Output { leaf }` für die **Ankerrollen** einer Zelle. Mit Knotenarten `Input` und
+  `Output` stehen dann zwei verschiedene Dinge unter demselben Namen in derselben Datei.
+  Die Arbeit hat das schon entschieden: `fig:implementation-datamodel` druckt das Enum seit heute
+  als **`InputAnchor | OutputAnchor | Body | Name | Gap`**. `Role::Input` misst 7 Vorkommen,
+  `Role::Output` 9.
+
+  **[!] Und eine Reihenfolge-Abhängigkeit, die Screenshots kostet, wenn sie verletzt wird.**
+  Die Knotenartnamen stehen als **UI-Strings** im Code und erscheinen damit in der Completion-Liste:
+  `main.rs:522` (`(AddKind::Source, "Source")`), `main.rs:1217`/`:1223`, `lint.rs:184`/`:672`/`:684`.
+  Drei Abbildungen von Kapitel 5 zeigen diese Liste (`fig:demo-fix-pattern` (b)/(c),
+  `fig:demo-fix-constant` (b)), und `fig:notation-nodekinds` trägt die Knotenart im Panel-Titel.
+  **Die Umbenennung muss also vor der Screenshot-Sitzung landen**, sonst drucken diese Panels die
+  alten Namen.
+
+### Zu tun
+
+  - [ ] `ENode::Source` → `ENode::Input`, `ENode::Sink` → `ENode::Output`,
+        `ENode::BranchSource` → `ENode::BranchInput`. Reihenfolge zwingend: `BranchSource` vor
+        `Source`, sonst entsteht `BranchInput` zweimal verschieden.
+  - [ ] `sink_node_id` → `output_node_id` (50 Stellen, zwei davon in
+        `fig:implementation-datamodel` gedruckt und dort schon umbenannt).
+  - [ ] `source_order` → `input_order`, `source_index` → `input_index`, `plus_source` →
+        `plus_input`, `plus_sink` → `plus_output`.
+  - [ ] **`CellRole::Input` → `CellRole::InputAnchor`, `CellRole::Output` →
+        `CellRole::OutputAnchor`.** Nicht aufschieben — ohne das heissen Knotenart und Zellrolle
+        gleich, und `layout.rs` ist die Datei, in der beide vorkommen.
+  - [ ] Die UI-Strings mitnehmen (`main.rs:522`, `:1217`, `:1223`; `lint.rs:184`, `:672`, `:684`),
+        **vor** der Screenshot-Sitzung (§20).
+  - [ ] Doc-Kommentare gegenlesen, die die alten Namen tragen und dabei eine Aussage machen —
+        `render.rs` (*„Mirror of the drawn-only input a Source hangs against the front face"*,
+        *„Mirror of the Sink: one anchor and nothing else"*), `layout.rs` (*„the last layer belongs
+        to the Sink alone"*, und der `CellRole::Body`-Kommentar, der den `Source` erklärt).
+        Sie sind richtig, nur die Namen altern.
+  - [ ] Beim Umbenennen den Satz aus §3.2.4 als Kommentar an `ENode` setzen: ein Volumen ist, wie
+        ein Knoten von innen aussieht. Das ist der Grund für die Namensgleichheit mit den Ankern,
+        und ohne ihn liest sie sich wie ein Fehler.
+  - [ ] §17 zieht mit: er heisst *Der `Sink` wird bei `y = 0` nicht festgehalten* und meint jetzt
+        den `Output`.
+  - [ ] §13 zieht mit: *ein `Match` produziert einen Schritt nach seinem Zweig-`Sink`* → `Output`.
