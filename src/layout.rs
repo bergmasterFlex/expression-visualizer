@@ -359,8 +359,8 @@ impl Axis {
 struct Intruder {
     id: crate::model::node::Id,
     /// Its own position lies inside the footprint, rather than only a cell of
-    /// it reaching across the line. Which of the two it is decides where the
-    /// way out leads and how far.
+    /// it reaching across the line. Which of the two it is decides how far the
+    /// way out is: from the cell it stands on, or from the whole of it.
     inside: bool,
     pos: IVec3,
     footprint: AABB,
@@ -384,6 +384,25 @@ struct Intruder {
 pub enum Widening {
     Allowed,
     Refused,
+}
+
+/// Whether a settle keeps the Z order of the dataflow itself, by pushing
+/// consumers back behind what they read (`LayoutGraph::restore_flow`).
+///
+/// Like `Widening`, the edit's to say. An edit that asks for room keeps it: a
+/// node that grows displaces its neighbours, and a neighbour displaced past
+/// its consumer takes the consumer along, because the edit is granted and the
+/// rule still holds. A normal shove does not: it is refused instead, by
+/// `GraphState::resettle_bounded`, if it turned an edge backwards — the user
+/// moved one node and is not handed a different picture than the one asked
+/// for. A forced shove keeps it again.
+///
+/// `Kept` carries the edge table, which only the root graph records
+/// (`ExprGraph::merged_with`), so every scope is handed the root's.
+#[derive(Debug, Clone, Copy)]
+pub enum Flow<'a> {
+    Kept(&'a std::collections::HashMap<crate::model::anchor::Id, crate::model::anchor::Id>),
+    Unkept,
 }
 
 /// Inclusive 3D bounding box in grid cells. Used for match footprint math.
@@ -1800,12 +1819,13 @@ impl LayoutGraph {
     ///
     /// At each level, for every such owner: ask `footprint_intruder` who is in
     /// the way — that is where *being in the way* is defined, and it is asked
-    /// rather than repeated here — and bump them along the axis with the
-    /// smallest exit distance: +Y for Y-overlap, ±X toward the near footprint
-    /// edge, +Z toward the sub-Output side (never −Z; that side faces the parent
-    /// wall). Every push goes through `move_node_delta`, so cascading
-    /// collisions resolve automatically and every push is bound by the same
-    /// rules a move is. Iterates until stable (128-step cap).
+    /// rather than repeated here — and bump them out past the owner's far face,
+    /// along the axis on which the intruder's origin lies furthest from the
+    /// owner's. Only ever in the positive direction, a tie going Z, then X,
+    /// then Y; an Input or a Tunnel only along X, the one axis its pin leaves
+    /// it. Every push goes through `move_node_delta`, so cascading collisions
+    /// resolve automatically and every push is bound by the same rules a move
+    /// is. Iterates until stable (128-step cap).
     ///
     /// `widening` is handed straight to those pushes and decides what happens at
     /// the volume's far face: the cascade of an edit that asked for room may
@@ -1816,14 +1836,23 @@ impl LayoutGraph {
     /// says the pass actually finished.
     ///
     /// Between the recursion and the intruder pass, every Match at this level
-    /// re-spaces its arms (`respace_match_patterns`). By then the branches
-    /// below have settled, so their heights are final — that ordering is what
-    /// carries growth out of nested Matches into their enclosing ones.
-    pub fn settle_footprints(&self, widening: Widening) -> Self {
+    /// re-spaces its arms (`respace_match_patterns`) and aligns its branch
+    /// Outputs on one back wall (`harmonize_match_outputs`). By then the
+    /// branches below have settled, so their heights and depths are final —
+    /// that ordering is what carries growth out of nested Matches into their
+    /// enclosing ones, and it is why the intruder pass measures every arm as
+    /// deep as it will be drawn.
+    ///
+    /// Under `Flow::Kept` the intruder pass alternates with `restore_flow`,
+    /// which pushes consumers back behind what they read, until neither moves
+    /// anything (32-round cap). Each can undo the other — a consumer pushed back
+    /// may land in a footprint, an intruder pushed out may overtake a consumer —
+    /// so one round of each is not enough.
+    pub fn settle_footprints(&self, widening: Widening, flow: Flow<'_>) -> Self {
         let settled_subs: std::collections::HashMap<crate::model::node::Id, LayoutGraph> = self
             .sub_layouts
             .iter()
-            .map(|(k, v)| (k.clone(), v.settle_footprints(widening)))
+            .map(|(k, v)| (k.clone(), v.settle_footprints(widening, flow)))
             .collect();
         let layout = Self {
             graph: self.graph.clone(),
@@ -1842,13 +1871,39 @@ impl LayoutGraph {
             .cloned()
             .collect();
         match_ids.sort();
-        let mut layout = match_ids.iter().fold(layout, |acc, mid| {
-            acc.respace_match_patterns(mid).recompute_match_pos(mid)
-        });
+        let mut layout = match_ids
+            .iter()
+            .fold(layout, |acc, mid| {
+                acc.respace_match_patterns(mid).recompute_match_pos(mid)
+            })
+            .harmonize_match_outputs();
+        for _ in 0..32 {
+            let next = layout.pushed_out(widening).restore_flow(flow, widening);
+            let stable = next.layout_nodes.iter().all(|(id, ln)| {
+                layout
+                    .layout_nodes
+                    .get(id)
+                    .is_some_and(|old| old.pos == ln.pos)
+            });
+            layout = next;
+            if stable {
+                break;
+            }
+        }
+        layout.settle_output()
+    }
+
+    /// One intruder pass of `settle_footprints` over this scope alone: every
+    /// multi-cell owner, in id order, has what stands inside it pushed out.
+    fn pushed_out(&self, widening: Widening) -> Self {
+        let mut layout = self.clone_shape();
         let owner_ids = layout.multi_cell_owners();
         for owner_id in &owner_ids {
             for _ in 0..128 {
                 let Some(bbox) = layout.node_footprint(owner_id) else {
+                    break;
+                };
+                let Some(owner_pos) = layout.layout_nodes.get(owner_id).map(|ln| ln.pos) else {
                     break;
                 };
                 let Some(Intruder {
@@ -1867,22 +1922,10 @@ impl LayoutGraph {
                 // move of the two, and it is the one the layout has always
                 // made.
                 let from = if inside { AABB::point(ipos) } else { ibox };
-                // Exit toward the near X edge, unless that would leave the
-                // non-negative octant — then out the far edge.
-                let center_x = (bbox.min.x + bbox.max.x) / 2;
-                let span_x = from.max.x - from.min.x;
-                let push_x = if from.min.x <= center_x && bbox.min.x - 1 - span_x >= 0 {
-                    bbox.min.x - 1 - from.max.x
-                } else {
-                    bbox.max.x + 1 - from.min.x
-                };
-                let push_y = bbox.max.y + 1 - from.min.y;
-                let push_z = bbox.max.z + 1 - from.min.z;
                 // Both kinds that stand on an entry row are pinned to Y=0,
-                // Z=0, so only an X-push can succeed. Offering them any other
-                // direction would have `move_node_delta` refuse it and the
-                // loop retry until its iteration cap ran out, leaving the
-                // intruder sitting inside the footprint.
+                // Z=0, so X is the only way they can go. Offering them any
+                // other direction would have `move_node_delta` refuse it and
+                // the intruder stay inside the footprint.
                 let on_entry_row = matches!(
                     layout.graph.nodes.get(&intruder_id),
                     Some(
@@ -1890,56 +1933,154 @@ impl LayoutGraph {
                             | crate::model::node::ENode::Tunnel { .. }
                     )
                 );
-                // `move_node_delta` refuses a move onto or past the Output's row
-                // — that row is the Output's alone — so a Z push aiming there
-                // cannot be carried out, and retrying it would burn the
-                // iteration cap and leave the intruder inside the footprint.
-                let z_blocked = layout.output_z().is_some_and(|s| bbox.max.z + 1 >= s);
-                // Standing *in* a footprint and merely reaching into it are
-                // two different situations, and the way out of them is not the
-                // same. One that is inside comes out the back: it sits where
-                // the owner's body is, and deeper is where the dataflow already
-                // points. One that only reaches in stands beside the owner with
-                // an arm across the line, and stepping sideways is the whole of
-                // what it needs.
+                // The intruder goes on in the direction it already lies from
+                // the owner: the axis on which its origin is furthest from the
+                // owner's. Compared with sign and not by magnitude, because a
+                // displacement only ever runs in the positive direction, and an
+                // offset against it is one the push could not follow. A tie
+                // goes Z, then X, then Y — deeper is where the dataflow points,
+                // sideways keeps the floor, and down crosses rows.
                 //
-                // Priority for one standing inside: Z (deeper) → X (sideways)
-                // → Y (downward), and for one only reaching in, X first. Y is
-                // a last resort either way because it crosses row boundaries;
-                // XZ keeps the intruder on the same floor. Sideways is the exit
-                // that always exists: `push_x` is never zero and its target is
-                // clamped into the non-negative octant.
-                let (best_axis, best_dist) = if on_entry_row {
-                    (0u8, push_x)
-                } else if inside && push_z != 0 && !z_blocked {
-                    (2u8, push_z)
-                } else if push_x != 0 {
-                    (0u8, push_x)
-                } else if push_z != 0 && !z_blocked {
-                    (2u8, push_z)
+                // One axis and no fallback. A push the rules refuse leaves the
+                // intruder where it was, and the edit is judged by that
+                // (`footprints_settled`), rather than the push trying the
+                // directions the layout did not point it in.
+                let axis = if on_entry_row {
+                    Axis::X
                 } else {
-                    (1u8, push_y)
+                    let offset = ipos - owner_pos;
+                    [Axis::Z, Axis::X, Axis::Y]
+                        .into_iter()
+                        .reduce(|best, a| if a.of(offset) > best.of(offset) { a } else { best })
+                        .unwrap_or(Axis::Z)
                 };
-                let delta = match best_axis {
-                    0 => IVec3::new(best_dist, 0, 0),
-                    2 => IVec3::new(0, 0, best_dist),
-                    _ => IVec3::new(0, best_dist, 0),
-                };
-                if delta == IVec3::ZERO {
-                    break;
-                }
-                let before = layout.layout_nodes.get(&intruder_id).map(|ln| ln.pos);
-                let (new_layout, _) = layout.move_node_delta(intruder_id.clone(), delta, widening);
-                layout = new_layout;
+                // Out past the owner's far face on that axis. Never zero: what
+                // is pushed overlaps the footprint, so it starts at or before
+                // that face.
+                let delta = axis.unit() * (axis.of(bbox.max) + 1 - axis.of(from.min));
                 // A push the constraints refuse is not worth repeating —
                 // nothing about the next iteration would differ, and the cap
                 // is there to catch a runaway, not to poll one.
-                if layout.layout_nodes.get(&intruder_id).map(|ln| ln.pos) == before {
+                let Some(pushed) = layout.pushed(&intruder_id, delta, widening) else {
                     break;
+                };
+                layout = pushed;
+            }
+        }
+        layout
+    }
+
+    /// Push `id` by `delta`, the way the settle pushes: through
+    /// `move_node_delta`, so the cascade and every rule a move is bound by come
+    /// with it. `None` when the push is refused and `id` did not move.
+    ///
+    /// The Output's row is the Output's alone, and `move_node_delta` refuses
+    /// every move onto or past it. Under `Allowed` the Output is what gives way
+    /// to a push back: it is the consumer of everything in its scope, so it
+    /// stands behind whatever was pushed — the same thing `settle_output` makes
+    /// of it at the end, done first so the push is not refused for it. Under
+    /// `Refused` it stays, the push is refused, and so is the edit. A refused
+    /// push leaves no step back of the Output behind either: it was room for a
+    /// push that did not happen.
+    fn pushed(&self, id: &crate::model::node::Id, delta: IVec3, widening: Widening) -> Option<Self> {
+        let origin = self.layout_nodes.get(id)?.pos;
+        let staged = match self.node_footprint(id) {
+            Some(fp) if delta.z > 0 && widening == Widening::Allowed => {
+                self.with_output_behind(fp.max.z + delta.z)
+            }
+            _ => self.clone_shape(),
+        };
+        let (moved, _) = staged.move_node_delta(id.clone(), delta, widening);
+        (moved.layout_nodes.get(id).map(|ln| ln.pos) != Some(origin)).then_some(moved)
+    }
+
+    /// Push consumers back until every edge in this scope runs forward in Z.
+    ///
+    /// Kap. 3.2.1: *a node lies at a higher Z than every node whose result it
+    /// consumes, directly or indirectly.* Where a push of the settle — or the
+    /// growth of a Match's branches — has brought a producer level with or
+    /// behind a consumer, the consumer goes back by exactly as much as that
+    /// edge needs. Directly is all that is asked; *indirectly* follows by
+    /// transitivity, because a consumer pushed back is a producer in its own
+    /// right and its own edges are asked next.
+    ///
+    /// Only the edges whose producer stands in this scope. Their consumer
+    /// stands here too, or is a Tunnel one scope in — an edge crosses into a
+    /// branch through a Tunnel and nowhere else — and a Tunnel is pinned to its branch's entry row — so what goes back for
+    /// it is the Match that owns the branch, and the Tunnel with it. An edge
+    /// whose two ends both lie in a branch was the branch's own settle's
+    /// business, and nothing at this level moves one end against the other.
+    ///
+    /// The Output is not pushed here: `settle_output` puts it behind everything
+    /// in its scope at the end of every settle, and that includes whatever it
+    /// reads.
+    ///
+    /// A push that is refused leaves that edge running backwards, and the pass
+    /// moves on to the next one. Whether that is acceptable is the caller's to
+    /// judge — `GraphState::resettle_bounded` holds a shove to *no worse*.
+    ///
+    /// Edges in sorted order, for the reason `multi_cell_owners` gives.
+    fn restore_flow(&self, flow: Flow<'_>, widening: Widening) -> Self {
+        let Flow::Kept(edges) = flow else {
+            return self.clone_shape();
+        };
+        let mut sorted: Vec<(&crate::model::anchor::Id, &crate::model::anchor::Id)> =
+            edges.iter().map(|(to, from)| (from, to)).collect();
+        sorted.sort();
+        let mut layout = self.clone_shape();
+        let mut unrepaired: std::collections::HashSet<(
+            &crate::model::anchor::Id,
+            &crate::model::anchor::Id,
+        )> = std::collections::HashSet::new();
+        for _ in 0..128 {
+            let backward = sorted.iter().find_map(|&(from, to)| {
+                if unrepaired.contains(&(from, to)) {
+                    return None;
+                }
+                let consumer = layout.consumer_in_scope(from, to)?;
+                let from_z = layout.anchor_cell(from)?.z;
+                let to_z = layout.anchor_cell(to)?.z;
+                (from_z >= to_z).then_some((from, to, consumer, from_z + 1 - to_z))
+            });
+            let Some((from, to, consumer, dz)) = backward else {
+                break;
+            };
+            match layout.pushed(&consumer, IVec3::new(0, 0, dz), widening) {
+                Some(pushed) => layout = pushed,
+                None => {
+                    unrepaired.insert((from, to));
                 }
             }
         }
-        layout.settle_output().harmonize_match_outputs()
+        layout
+    }
+
+    /// The node of this scope that has to go back for the edge `from` → `to`
+    /// to run forward, if the edge is this scope's to keep: see
+    /// `restore_flow`. `None` for an edge whose producer stands elsewhere, and
+    /// for one into the Output.
+    fn consumer_in_scope(
+        &self,
+        from: &crate::model::anchor::Id,
+        to: &crate::model::anchor::Id,
+    ) -> Option<crate::model::node::Id> {
+        let producer = self.try_layout_anchor(from)?.node_id;
+        if !self.layout_nodes.contains_key(&producer) {
+            return None;
+        }
+        let consumer = self.try_layout_anchor(to)?.node_id;
+        match self.context_of_node(&consumer)?.as_slice() {
+            [] if matches!(
+                self.graph.nodes.get(&consumer),
+                Some(crate::model::node::ENode::Output { .. })
+            ) =>
+            {
+                None
+            }
+            [] => Some(consumer),
+            [pattern] => self.parent_match_of(pattern),
+            _ => None,
+        }
     }
 
     /// Pin the Output to the scope's terminal corner: X=0 always, and Z far
@@ -1993,6 +2134,21 @@ impl LayoutGraph {
         // `claiming_extent` records it for an edit that asked for room, and
         // `within_extent` refuses the whole edit for one that did not. A
         // normalisation that widened on its own is exactly what §1 is about.
+        layout
+    }
+
+    /// Move this scope's Output back until it stands behind layer `z`, if it
+    /// does not already. Expand-only, the way `settle_output` is, and for the
+    /// same reason: the room behind the graph is never taken back.
+    ///
+    /// Writes no extent, for the reason `settle_output` gives.
+    fn with_output_behind(&self, z: i32) -> Self {
+        let mut layout = self.clone_shape();
+        if let Some(output_id) = layout.output_id() {
+            if let Some(ln) = layout.layout_nodes.get_mut(&output_id) {
+                ln.pos.z = ln.pos.z.max(z + 1);
+            }
+        }
         layout
     }
 
@@ -2277,10 +2433,11 @@ impl LayoutGraph {
     ///
     /// A set rather than a yes or no, because what a move is held to is *no
     /// worse*, not *clean*. A move may not turn an edge backwards; but the
-    /// graph may already hold one — a settle after a node grew can push a
-    /// producer behind its consumer (see `todo.md` §3), and a graph is never
-    /// held to a rule it was built before — and if any backward edge anywhere
-    /// refused every shove, the shove that would mend it would be refused too.
+    /// graph may already hold one — a graph is never held to a rule it was
+    /// built before, and an edit that asked for room keeps the flow only as far
+    /// as the volume lets `restore_flow` push — and if any backward edge
+    /// anywhere refused every shove, the shove that would mend it would be
+    /// refused too.
     pub fn backward_edges(
         &self,
     ) -> std::collections::HashSet<(crate::model::anchor::Id, crate::model::anchor::Id)> {
@@ -3519,12 +3676,100 @@ mod tests {
             "the program is meant to start with intruders, or there is nothing to settle"
         );
         let settle = |layout: super::LayoutGraph| {
-            layout.settle_footprints(super::Widening::Allowed).claiming_extent()
+            layout
+                .settle_footprints(super::Widening::Allowed, super::Flow::Unkept)
+                .claiming_extent()
         };
         let expected = sorted_positions(&settle(unsettled));
         for run in 0..32 {
             let actual = sorted_positions(&settle(crowded_program()));
             assert_eq!(actual, expected, "run {run} settled differently");
         }
+    }
+
+    /// §3 of `todo.md`: a node the settle pushes back takes its consumers back
+    /// with it, so no edge runs against the flow afterwards.
+    ///
+    /// A `+` at the front, and a constant standing on its body, one column over
+    /// and one layer back from the call's address — X and Z tied, so it goes
+    /// out the back. A second `+` in the next column reads it, standing just
+    /// behind the constant's output and in front of where that output ends up.
+    /// The Output is moved out of the way first: the root scope starts four
+    /// layers deep, and the consumer has to stand where it would otherwise be.
+    #[test]
+    fn settle_keeps_edges_forward() {
+        let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
+        let declarations = crate::model::function_declaration::catalogue();
+        let plus_id = crate::model::function_declaration::FunctionDeclarationId(0);
+        let plus = declarations.get(&plus_id).unwrap();
+        let root = outer
+            .sub_layouts
+            .get(&root_id)
+            .unwrap()
+            .with_output_behind(7);
+        let (root, node_ids, anchor_ids) = root.plus_function_call(
+            (plus_id.clone(), plus),
+            IVec3::new(0, 0, 1),
+            node_ids,
+            anchor_ids,
+        );
+        let consumer_pos = IVec3::new(2, 0, 4);
+        let (root, node_ids, anchor_ids) =
+            root.plus_function_call((plus_id, plus), consumer_pos, node_ids, anchor_ids);
+        let (root, _, _) = root.plus_constant(
+            crate::model::r#type::EType::Int {
+                value: Some("1".to_string()),
+            },
+            IVec3::new(1, 0, 2),
+            node_ids,
+            anchor_ids,
+        );
+        let produced = root
+            .graph
+            .nodes
+            .values()
+            .find_map(|node| match node {
+                crate::model::node::ENode::Constant { output_anchor, .. } => {
+                    Some(output_anchor.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let consumed = root
+            .layout_nodes
+            .values()
+            .find(|ln| ln.pos == consumer_pos)
+            .and_then(|ln| match root.graph.nodes.get(&ln.node_id) {
+                Some(crate::model::node::ENode::FunctionCall { input_anchors, .. }) => {
+                    input_anchors.first().cloned()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let root = root.plus_edge(produced, consumed).unwrap();
+        let edges = root.graph.incoming_edge.clone();
+        let mut outer = outer;
+        let flat = root.flattened_graph();
+        outer.sub_layouts.insert(root_id.clone(), root);
+        let shaped = outer.with_shapes(&flat, &declarations);
+        let backward = |layout: &super::LayoutGraph| {
+            layout.sub_layouts.get(&root_id).unwrap().backward_edges()
+        };
+        assert!(
+            backward(&shaped).is_empty(),
+            "the edge is meant to start out running forward"
+        );
+        let unkept = shaped.settle_footprints(super::Widening::Allowed, super::Flow::Unkept);
+        assert!(
+            !backward(&unkept).is_empty(),
+            "the push is meant to overtake the consumer, or there is nothing to keep"
+        );
+        let kept = shaped.settle_footprints(super::Widening::Allowed, super::Flow::Kept(&edges));
+        assert!(kept.footprints_settled());
+        assert!(
+            backward(&kept).is_empty(),
+            "an edge runs backwards after the settle: {:?}",
+            backward(&kept)
+        );
     }
 }

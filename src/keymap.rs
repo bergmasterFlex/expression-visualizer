@@ -69,6 +69,9 @@ pub struct Context {
     /// dispatch stop offering the same keys at the same moment. A guard that
     /// only refused would leave the list advertising an `i` that does nothing.
     pub read_only: bool,
+    /// The last shove was put back for the Z order alone, and the same key
+    /// once more forces it (`crate::ArmedShove`).
+    pub force_armed: bool,
 }
 
 /// `InsertTarget` with the identities taken out.
@@ -130,6 +133,7 @@ pub fn context(
         in_quote: crate::in_open_quote(&prompt.text),
         drafting: draft.pointer_active(),
         read_only,
+        force_armed: pick.armed_shove.is_some(),
     }
 }
 
@@ -258,6 +262,11 @@ fn normal(c: &Context) -> bool {
 /// node and not of the caret.
 fn editing(c: &Context) -> bool {
     normal(c) && !c.read_only
+}
+
+/// A shove was just refused for the Z order, and pressing it again forces it.
+fn force_armed(c: &Context) -> bool {
+    editing(c) && c.force_armed
 }
 
 /// `Alt` is down and the caret is reading the wiring.
@@ -535,6 +544,18 @@ pub static BINDINGS: &[Binding] = &[
         group: Group::Move,
         when: editing,
         acts: act_shove,
+        once: true,
+    },
+    // A readout and not a binding of its own: the key is the shove's, and
+    // whether it forces is `handle_arrow_keys`' to tell from the armed shove.
+    // What this row is for is that the refusal is not silent — the shove that
+    // did nothing is the one this line appears after.
+    Binding {
+        keys: "Ctrl+same again",
+        says: "force the shove \u{2014} its consumers go back with it",
+        group: Group::Move,
+        when: force_armed,
+        acts: act_none,
         once: true,
     },
     Binding {

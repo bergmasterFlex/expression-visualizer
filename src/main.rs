@@ -66,12 +66,22 @@ impl GraphState {
     /// `widening` says what the settle may do at the volume's far face, and
     /// every caller has to answer it. See `layout::Widening`; the two wrappers
     /// below are the two answers.
-    fn settle(&mut self, widening: layout::Widening) {
+    ///
+    /// `keep_flow` says whether the settle pushes consumers back behind what
+    /// they read (`layout::Flow`). The edge table it needs is the root's, the
+    /// one graph that records edges.
+    fn settle(&mut self, widening: layout::Widening, keep_flow: bool) {
         let flat = self.root_graph().flattened_graph();
+        let edges = self.root_graph().graph.incoming_edge.clone();
+        let flow = if keep_flow {
+            layout::Flow::Kept(&edges)
+        } else {
+            layout::Flow::Unkept
+        };
         self.layout_graph = self
             .layout_graph
             .with_shapes(&flat, &self.function_declarations)
-            .settle_footprints(widening);
+            .settle_footprints(widening, flow);
     }
 
     /// Settle for an edit that asked for room, and let the volume grow to hold
@@ -88,8 +98,12 @@ impl GraphState {
     /// in, along with the room whatever it displaced stands in, is part of
     /// granting the request rather than a side effect of it. What §1 rules out
     /// is growth nobody asked for — which is the other wrapper's business.
+    ///
+    /// And it keeps the flow (`layout::Flow::Kept`): what the edit displaced
+    /// past a consumer takes the consumer back with it, rather than the edit
+    /// leaving an edge running backwards or being refused for a side effect.
     fn resettle(&mut self) {
-        self.settle(layout::Widening::Allowed);
+        self.settle(layout::Widening::Allowed, true);
         self.layout_graph = self.layout_graph.claiming_extent();
     }
 
@@ -113,13 +127,26 @@ impl GraphState {
     /// or the settle after both. So the result may not hold an edge running
     /// backwards that the layout before it did not (`backward_edges`) —
     /// *no worse*, rather than *clean*, for the reason given there.
-    fn resettle_bounded(&mut self, before: layout::LayoutGraph) -> bool {
+    ///
+    /// Unless `force`d. A forced shove settles with `Flow::Kept`, so a consumer
+    /// the shove overtook goes back behind it rather than the shove being
+    /// refused — and it is still held to *no worse*, which it fails only where
+    /// the volume has no room left for the consumers. The other two reasons
+    /// hold for it as they do for any shove.
+    ///
+    /// The reason is returned so the caller can tell the one refusal a second
+    /// press gets past (`Refusal::Flow`) from the ones it does not.
+    fn resettle_bounded(
+        &mut self,
+        before: layout::LayoutGraph,
+        force: bool,
+    ) -> Result<(), Refusal> {
         let backward_before = before
             .sub_layouts
             .get(&self.root_id)
             .map(|root| root.backward_edges())
             .unwrap_or_default();
-        self.settle(layout::Widening::Refused);
+        self.settle(layout::Widening::Refused, force);
         let within = self.layout_graph.within_extent();
         let settled = self.layout_graph.footprints_settled();
         let forward = self
@@ -127,18 +154,24 @@ impl GraphState {
             .backward_edges()
             .is_subset(&backward_before);
         if within && settled && forward {
-            return true;
+            return Ok(());
         }
         // Silent to the user, because it is a refusal and not an anomaly — but
         // not silent to the log. On screen a refusal and a bug read exactly
         // alike: nothing happened. Only one of the two is the volume doing its
-        // job, and this is the one line that tells them apart.
+        // job, and this is the one line that tells them apart. A refusal for
+        // the Z order alone is the exception the key bar speaks for, by
+        // offering the press that forces it.
         debug!(
             "shove refused: within_extent={within}, footprints_settled={settled}, \
-             edges_forward={forward}"
+             edges_forward={forward}, forced={force}"
         );
         self.layout_graph = before;
-        false
+        Err(if within && settled {
+            Refusal::Flow
+        } else {
+            Refusal::Room
+        })
     }
 }
 
@@ -734,6 +767,39 @@ struct PickState {
     /// clicking a dropdown/text-input/checkbox doesn't move the selection
     /// to whatever grid cell the ray passes through behind the panel.
     press_over_ui: bool,
+    /// A shove that was put back for the Z order alone, waiting for the same
+    /// key once more to go through by force. See `ArmedShove`.
+    ///
+    /// Here rather than a resource of its own because it is the caret's: a
+    /// pending act on the node the caret stands on, which `keymap::context`
+    /// has to see to offer the second press, and which every system that
+    /// builds a context already reads this resource for.
+    armed_shove: Option<ArmedShove>,
+}
+
+/// A shove refused only because it would have turned an edge backwards in Z
+/// (`Refusal::Flow`), and the one key that forces it through.
+///
+/// It stands for the next key and nothing later: the same shove — the same
+/// node, the same direction — forces it, anything else lets go of it
+/// (`handle_arrow_keys` for the six directions, `disarm_shove` for every other
+/// key). A refusal the user had to remember across other keystrokes would be a
+/// mode nobody sees.
+#[derive(Clone, PartialEq, Eq)]
+struct ArmedShove {
+    node_id: model::node::Id,
+    delta: IVec3,
+}
+
+/// Why `GraphState::resettle_bounded` put a shove back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Refusal {
+    /// It needed room the volume does not have: its settle reached the far
+    /// face, or left an intruder with nowhere to go. No press gets past this.
+    Room,
+    /// It would have turned an edge backwards in Z. A forced shove pushes the
+    /// consumers back instead.
+    Flow,
 }
 
 /// One cell on the pointer's ray, and what stands on it.
@@ -752,6 +818,7 @@ impl Default for PickState {
             wheel_offset: 0,
             press_cursor: None,
             press_over_ui: false,
+            armed_shove: None,
         }
     }
 }
@@ -10473,6 +10540,36 @@ fn nav_letter(key: &bevy::input::keyboard::Key) -> Option<char> {
     }
 }
 
+/// Let go of an armed shove on every key that is not one of the six under
+/// `Ctrl` (see `ArmedShove`).
+///
+/// Those six are `handle_arrow_keys`' to answer, since only it knows whether
+/// the key is the same shove again. `Ctrl` and `Shift` on their own are not a
+/// keystroke in this sense: they are how the second press is made, and `Shift`
+/// is part of a shove along Y. `Alt` is, because it hands the six keys to the
+/// wiring.
+fn disarm_shove(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut key_events: MessageReader<KeyboardInput>,
+    mut pick: ResMut<PickState>,
+) {
+    if pick.armed_shove.is_none() {
+        key_events.clear();
+        return;
+    }
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    let other = key_events
+        .read()
+        .filter(|ev| ev.state == bevy::input::ButtonState::Pressed && !ev.repeat)
+        .any(|ev| match &ev.logical_key {
+            bevy::input::keyboard::Key::Control | bevy::input::keyboard::Key::Shift => false,
+            key => !(ctrl && !alt_held(&keys) && nav_letter(key).is_some()),
+        });
+    if other {
+        pick.armed_shove = None;
+    }
+}
+
 /// Caret navigation in NORMAL: the arrow keys and the vim letters `hjkl`,
 /// which are the same four directions under two names.
 ///
@@ -10578,6 +10675,9 @@ fn handle_arrow_keys(
         // no row claims moves nothing.
         _ => return,
     };
+    // A shove that was armed is answered by this key, whatever it does: the
+    // same shove forces it, anything else lets go of it.
+    let armed = pick.armed_shove.take();
     let Some(delta) = nav_letter(&struck).and_then(|dir| caret_delta(dir, mods.shift)) else {
         return;
     };
@@ -10592,6 +10692,11 @@ fn handle_arrow_keys(
         };
         let scope_graph = state.root_graph().resolve_context(&scope.path);
         if let Some(node_id) = scope_graph.node_at(scope.local) {
+            let shove = ArmedShove {
+                node_id: node_id.clone(),
+                delta,
+            };
+            let force = armed.as_ref() == Some(&shove);
             let (new_layout, effective_local) =
                 scope_graph.move_node_delta(node_id, delta, layout::Widening::Refused);
             let scope_origin = state.root_graph().scope_offset(&scope.path);
@@ -10604,8 +10709,18 @@ fn handle_arrow_keys(
             // the two ways that happens. Nor may it turn an edge backwards in Z,
             // and that is put back the same way. Nothing else changes then: not
             // the caret, not the scene, because nothing about the graph changed.
-            if !state.resettle_bounded(before) {
-                return;
+            //
+            // Except that the last of the three is armed: the same key once
+            // more forces the shove, pushing the consumers back. Not after a
+            // forced one, which only fails where there is no room for them,
+            // and a second press would fail the same way.
+            match state.resettle_bounded(before, force) {
+                Ok(()) => {}
+                Err(Refusal::Flow) if !force => {
+                    pick.armed_shove = Some(shove);
+                    return;
+                }
+                Err(_) => return,
             }
             // `move_node_delta` may report a different cell than
             // `local + delta` when the move jumped a match footprint.
@@ -12060,6 +12175,7 @@ fn main() {
                     // Before the grid's own six keys, and the reason those
                     // six stand down while `Alt` is held: one key, one move.
                     handle_edge_hop_keys,
+                    disarm_shove,
                     handle_arrow_keys,
                     trigger_camera_focus_on_selection_change,
                 ),

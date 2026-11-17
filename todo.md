@@ -219,11 +219,28 @@ noch monoton, aber rückwärts, und das Bild behauptet eine Auswertungsreihenfol
       rückwärts laufende Kante gibt, die es vorher nicht gab (`backward_edges`) — *nicht
       schlechter* statt *sauber*, damit eine schon vorhandene Rückwärtskante nicht jeden Shove
       blockiert, auch den, der sie reparieren würde.
-- [ ] **Dritte Tür, offen:** ein Edit, der einen Knoten wachsen lässt (Name, Typ, Anker), lässt
-      `settle_footprints` Eindringlinge nach +Z schieben (`push_z`), und das kann einen Erzeuger
-      hinter seinen Konsumenten bringen. Der Edit wird nicht verweigert — ihn wegen eines
-      Nebeneffekts abzulehnen fühlt sich falsch an —, also bleibt die Rückwärtskante stehen.
-      Die Alternative wäre, dass das Settle die Konsumenten mitschiebt.
+- [x] **Dritte Tür:** ein Edit, der einen Knoten wachsen lässt (Name, Typ, Anker), lässt
+      `settle_footprints` Eindringlinge nach +Z schieben, und das konnte einen Erzeuger
+      hinter seinen Konsumenten bringen. **Erledigt am 2026-11-17**, in zwei Regeln:
+      - *Verdrängungsrichtung:* ein Eindringling geht entlang der Achse, auf der sein Origin am
+        weitesten vom Origin des Besitzers liegt — mit Vorzeichen verglichen, weil nur in positive
+        Richtung verdrängt wird; Gleichstand Z vor X vor Y; Input und Tunnel nur X. Eine Achse,
+        kein Fallback. Ersetzt die alte Wahl (*inside* → Z zuerst, sonst X zur nahen Kante, auch −X).
+        Unter `Allowed` weicht der Output einem Z-Push zuerst aus (`pushed`), statt ihn zu blocken.
+      - *Konsumenten mitschieben:* `Flow::Kept` lässt nach jedem Eindringlings-Pass
+        `restore_flow` laufen, das jeden Konsumenten genau so weit nach +Z schiebt, dass seine
+        Kante wieder vorwärts läuft — transitiv, weil ein geschobener Konsument selbst Erzeuger
+        ist; für einen Tunnel geht der Match zurück, dem der Branch gehört. Beide Passes
+        wechseln sich ab, bis nichts mehr wandert. Jedes Edit, das Platz verlangt (`resettle`),
+        hält den Fluss so; Test `settle_keeps_edges_forward`.
+
+      Nebenbei: `harmonize_match_outputs` läuft jetzt *vor* dem Eindringlings-Pass, damit ein
+      flacher Arm schon so tief gemessen wird, wie er gezeichnet wird.
+- [x] **Tür (b) mit zwei Modi.** Der normale Shove bleibt bei `Flow::Unkept` und wird verweigert,
+      wenn er eine Kante rückwärts drehen würde. Dieselbe Taste ein zweites Mal direkt danach
+      erzwingt ihn: Settle mit `Flow::Kept`, die Konsumenten gehen mit (`ArmedShove`,
+      `Refusal::Flow`). Jede andere Taste lässt die Vormerkung fallen (`disarm_shove`). Auch
+      erzwungen bleibt er an das Volumen gebunden.
 - [ ] Zusammen mit (1) denken: beide sind Verweigerungen an der Tür, und beide brauchen dieselbe
       Antwort darauf, wie eine stille Verweigerung dem Benutzer mitgeteilt wird. Heute ist eine
       verweigerte Verschiebung still (`LayoutGraph::move_node_delta`, *„Silently, because it is a
@@ -231,6 +248,8 @@ noch monoton, aber rückwärts, und das Bild behauptet eine Auswertungsreihenfol
       es drei Regeln sind. **Stand nach §2/§3:** es sind jetzt drei (Volumen, Footprint, Z-Ordnung
       in `resettle_bounded`), weiterhin still mit `debug!`. Beim Verdrahten ist die Verweigerung
       sichtbar, weil das Ziel nicht aufleuchtet; beim Shove nicht.
+      **Stand 2026-11-17:** die Z-Ordnung spricht jetzt — nach ihrer Verweigerung bietet die
+      Key-Bar die zweite Taste an (`Ctrl+same again`). Volumen und Footprint sind weiterhin still.
 
 ---
 
