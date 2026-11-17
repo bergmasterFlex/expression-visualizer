@@ -253,13 +253,22 @@ noch monoton, aber rückwärts, und das Bild behauptet eine Auswertungsreihenfol
 
 ---
 
-## 4. Die Lücke am Anker bei Typfehlschlag fehlt
+## 4. ~~Die Lücke am Anker bei Typfehlschlag fehlt~~ — erledigt
+
+**Erledigt am 2026-11-17.** Ein Strang, den kein Fall am Eingangsanker annimmt, behält seine
+Zeile und endet an der nahen Grenze der Ankerzelle (`render::input_cell_near_boundary_world`),
+statt auf Zeile 0 anzudocken. Die Pending-Kante endet an derselben Grenze — Kap. 3.2.3 sagt auch
+für sie *„never reaches the anchor at its far end"*. `EdgeStrand::target_row` und `admitting_row`
+geben jetzt `Option<usize>` zurück: ein Strang mit Lücke landet nirgends, nur der Caret fällt beim
+Springen weiter auf Zeile 0 zurück.
 
 Kap. 3.2.3, *Connected anchors of different types*: findet ein Fall des Ausgangsankers **keinen**
 Fall am Eingangsanker, dann *„the edge keeps its shape and its Y level, but stops at the near
 boundary of the anchor's cell instead of reaching it, so a gap stands where a connection would be."*
 
-Der Code zielt stattdessen auf Zeile 0 (`src/main.rs:6810`):
+*Befund, Stand vor dem Fix:*
+
+Der Code zielt stattdessen auf Zeile 0 (damals `src/main.rs:6810`):
 
 ```rust
 // No matching leaf at the target: aim at its first row.
@@ -267,18 +276,22 @@ None => 0,
 ```
 
 Beim `Match` wird die Lücke gezeichnet, und der Code **nennt den Unterschied selbst**
-(`src/main.rs:6947`): *„Note the deliberate divergence from the edge pass, which aims an unmatched
+(damals `src/main.rs:6947`): *„Note the deliberate divergence from the edge pass, which aims an unmatched
 leaf at row 0: docking a `Bool` arm onto an `Integer` band would draw the lie that it consumes it.
 Here the gap is the statement."* Das Argument gilt für eine gewöhnliche Kante genauso.
 
 ### Zu tun
 
-- [ ] Im Kantenlauf denselben Weg gehen wie `spawn_declared_cell_links`: kein Ziel gefunden →
+- [x] Im Kantenlauf denselben Weg gehen wie `spawn_declared_cell_links`: kein Ziel gefunden →
       Strang bis an die *nahe* Grenze der Ankerzelle zeichnen und dort enden, statt auf Zeile 0
       anzudocken.
-- [ ] Dabei auf den Unterschied achten, den 3.2.3 macht: die Lücke ist ein **Typfehler** (durchgezogen,
+- [x] Dabei auf den Unterschied achten, den 3.2.3 macht: die Lücke ist ein **Typfehler** (durchgezogen,
       mit Lücke), das gestrichelte Band ist **`pending`** (noch nichts bekannt). Beide zeigen eine
       Lücke, die Strichelung trägt, welcher Fall es ist.
+      → Nicht *derselbe* Weg wie `spawn_declared_cell_links`: ein Match-Arm, der eine Zeile nicht
+      nimmt, bekommt gar keinen Strang, weil er nie mit ihr verbunden war. Eine Kante ist
+      verdrahtet, also wird ihr Strang gezeichnet und endet vor der Zelle. Der Doc-Kommentar dort
+      sagt das jetzt.
 
 ---
 
