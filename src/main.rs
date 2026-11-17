@@ -3,6 +3,7 @@ mod common;
 mod depth_cue;
 mod edge;
 mod eval;
+mod example;
 mod grid;
 mod guide;
 mod infer;
@@ -708,6 +709,16 @@ struct HoverCaret;
 /// never one click away.
 #[derive(Component)]
 struct NewButton;
+
+/// Opens the list of examples. Like New, what it opens is a modal and not the
+/// replacement: loading an example discards the graph on screen just as a New
+/// does, so it is never one click away either.
+#[derive(Component)]
+struct ExamplesButton;
+
+/// A row of the Examples list, by its index into `example::CATALOGUE`.
+#[derive(Component)]
+struct ExampleOption(usize);
 
 /// A clickable suggestion row, so the mouse path into INSERT does not dead-end
 /// at a keyboard-only list.
@@ -1563,6 +1574,10 @@ enum EvalPhase {
     /// graph state when it runs, and the only thing this phase remembers is
     /// that the question is on screen.
     ConfirmNew,
+    /// The list of examples on screen. It carries nothing, for the reason
+    /// `ConfirmNew` carries nothing: the list is `example::CATALOGUE`, and the
+    /// row that is clicked says which entry it was.
+    ExamplesPrompt,
     InputPrompt {
         /// Stable node_id order; values mirror what the user has typed so far.
         inputs: Vec<(model::node::Id, String)>,
@@ -1610,7 +1625,10 @@ fn is_evaluating(eval: &EvalState) -> bool {
 fn modal_is_open(eval: &EvalState) -> bool {
     matches!(
         eval.phase,
-        EvalPhase::ErrorModal(_) | EvalPhase::ConfirmNew | EvalPhase::InputPrompt { .. }
+        EvalPhase::ErrorModal(_)
+            | EvalPhase::ConfirmNew
+            | EvalPhase::ExamplesPrompt
+            | EvalPhase::InputPrompt { .. }
     )
 }
 
@@ -2640,6 +2658,19 @@ fn spawn_ui(mut commands: Commands, ui_font: Res<UiFont>) {
                     TextColor(INK_BRIGHT),
                 ));
             });
+            row.spawn((
+                Button,
+                chrome_button_node(),
+                BackgroundColor(CONTROL_REST),
+                ExamplesButton,
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    Text::new("Examples"),
+                    text_font(&ui_font.0, 14.0),
+                    TextColor(INK_BRIGHT),
+                ));
+            });
         });
 
     // Centred by a full-width row rather than by a guessed offset, so it stays
@@ -3143,10 +3174,10 @@ fn handle_view_menu_click(
 /// nothing can finish, and `sync_prompt_seed` would delete it on the next
 /// caret move — quietly, in a mode that promised to change nothing.
 ///
-/// A confirmation modal is closed too. `handle_confirm_new_button` has no
-/// guard of its own beyond the one added for this, and a dialogue left
-/// standing across the switch would be a button that wipes the graph in the
-/// read-only mode.
+/// A confirmation modal is closed too, and the Examples list with it.
+/// `handle_confirm_new_button` and `handle_example_option` have no guard of
+/// their own beyond the one added for this, and a dialogue left standing across
+/// the switch would be a button that wipes the graph in the read-only mode.
 #[allow(clippy::too_many_arguments)]
 fn handle_camera_menu_click(
     trigger_q: Query<&Interaction, (Changed<Interaction>, With<CameraMenuButton>)>,
@@ -3181,7 +3212,7 @@ fn handle_camera_menu_click(
                 &mut mode,
                 &mut rebuild,
             );
-            if matches!(eval.phase, EvalPhase::ConfirmNew) {
+            if matches!(eval.phase, EvalPhase::ConfirmNew | EvalPhase::ExamplesPrompt) {
                 eval.phase = EvalPhase::Idle;
             }
         }
@@ -5336,6 +5367,7 @@ enum ModalKind {
     None,
     Error,
     ConfirmNew,
+    Examples,
     InputPrompt,
 }
 
@@ -5343,6 +5375,7 @@ fn modal_kind(phase: &EvalPhase) -> ModalKind {
     match phase {
         EvalPhase::ErrorModal(_) => ModalKind::Error,
         EvalPhase::ConfirmNew => ModalKind::ConfirmNew,
+        EvalPhase::ExamplesPrompt => ModalKind::Examples,
         EvalPhase::InputPrompt { .. } => ModalKind::InputPrompt,
         _ => ModalKind::None,
     }
@@ -5372,6 +5405,9 @@ fn sync_modal_ui(
         }
         EvalPhase::ConfirmNew => {
             spawn_confirm_new_modal(&mut commands, &ui_font.0);
+        }
+        EvalPhase::ExamplesPrompt => {
+            spawn_examples_modal(&mut commands, &ui_font.0);
         }
         EvalPhase::InputPrompt { inputs } => {
             let root = state.root_graph();
@@ -5518,6 +5554,117 @@ fn spawn_confirm_new_modal(commands: &mut Commands, font: &Handle<Font>) {
                                     ModalEntity,
                                 ));
                             });
+                        btns.spawn((modal_button(), ModalCancelButton, ModalEntity))
+                            .with_children(|b| {
+                                b.spawn((
+                                    Text::new("Cancel"),
+                                    text_font(font, 14.0),
+                                    TextColor(Color::srgb(0.85, 0.85, 0.9)),
+                                    ModalEntity,
+                                ));
+                            });
+                    });
+            });
+        });
+}
+
+/// The list of examples, one row per thesis figure. Same frame as the New
+/// question, and it says the same thing that question says, because a row does
+/// what Discard does and then builds: the graph on screen is gone once a row is
+/// pressed. There is no second question — this modal is the question, and
+/// Cancel is its other answer.
+///
+/// One text per row, number and title together: the UI font is monospaced, so
+/// padding the number is what lines the titles up, and a row with one text is
+/// one that `HoverInk` lights whole.
+fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>) {
+    commands
+        .spawn((
+            backdrop_node(),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+            GlobalZIndex(50),
+            ModalEntity,
+        ))
+        .with_children(|root| {
+            root.spawn((
+                panel_node(),
+                BackgroundColor(Color::srgba(0.10, 0.10, 0.16, 0.98)),
+                BorderColor::all(Color::srgb(0.25, 0.25, 0.4)),
+                ModalEntity,
+            ))
+            .with_children(|panel| {
+                panel.spawn((
+                    Text::new("Examples"),
+                    text_font(font, 20.0),
+                    TextColor(Color::srgb(0.95, 0.95, 1.0)),
+                    Node {
+                        margin: UiRect::all(Val::Px(12.0)),
+                        align_self: AlignSelf::Center,
+                        ..default()
+                    },
+                    ModalEntity,
+                ));
+                panel.spawn((
+                    Text::new("Loading an example discards the current graph."),
+                    text_font(font, 14.0),
+                    TextColor(INK_DIM),
+                    Node {
+                        margin: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
+                        ..default()
+                    },
+                    ModalEntity,
+                ));
+                panel
+                    .spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            margin: UiRect::axes(Val::Px(8.0), Val::Px(8.0)),
+                            ..default()
+                        },
+                        ModalEntity,
+                    ))
+                    .with_children(|list| {
+                        for (index, entry) in example::CATALOGUE.iter().enumerate() {
+                            list.spawn((
+                                Button,
+                                Node {
+                                    padding: UiRect::axes(Val::Px(4.0), Val::Px(4.0)),
+                                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(FILL_NONE),
+                                HoverFill {
+                                    rest: FILL_NONE,
+                                    hot: ROW_HOT,
+                                },
+                                HoverInk {
+                                    rest: INK_BRIGHT,
+                                    hot: INK_HOT,
+                                },
+                                ExampleOption(index),
+                                ModalEntity,
+                            ))
+                            .with_children(|row| {
+                                row.spawn((
+                                    Text::new(format!("{:<6}{}", entry.number, entry.title)),
+                                    text_font(font, 14.0),
+                                    TextColor(INK_BRIGHT),
+                                    ModalEntity,
+                                ));
+                            });
+                        }
+                    });
+                panel
+                    .spawn((
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            justify_content: JustifyContent::Center,
+                            margin: UiRect::all(Val::Px(8.0)),
+                            ..default()
+                        },
+                        ModalEntity,
+                    ))
+                    .with_children(|btns| {
                         btns.spawn((modal_button(), ModalCancelButton, ModalEntity))
                             .with_children(|b| {
                                 b.spawn((
@@ -5720,12 +5867,27 @@ fn handle_new_button(
     }
 }
 
-/// The top bar's one button, and the thing it could not say: that a run has
-/// taken it.
+/// Open the Examples list, under the same two refusals as New: a run owns the
+/// graph, and the read-only mode promised not to change it.
+fn handle_examples_button(
+    interaction_q: Query<&Interaction, (Changed<Interaction>, With<ExamplesButton>)>,
+    mut eval: ResMut<EvalState>,
+    orbit: Res<camera::OrbitCamera>,
+) {
+    if is_evaluating(&eval) || exploring(&orbit) {
+        return;
+    }
+    if interaction_q.iter().any(|i| *i == Interaction::Pressed) {
+        eval.phase = EvalPhase::ExamplesPrompt;
+    }
+}
+
+/// The top bar's two buttons, and the thing they could not say: that a run has
+/// taken them.
 ///
-/// Help stood beside it until the bar along the bottom edge took the job over.
-/// What is left is New, and the argument is unchanged: its handler refuses to
-/// act while `is_evaluating`, and the bar is *not* hidden for it —
+/// Help stood beside New until the bar along the bottom edge took the job over;
+/// Examples stands there now. The argument is the same for both: their handlers
+/// refuse to act while `is_evaluating`, and the bar is *not* hidden for it —
 /// `sync_editor_chrome` steps aside for a modal or a screenshot, and a
 /// `Running` phase is neither. So it stood there answering the pointer and
 /// doing nothing. A `HoverFill` would have kept that promise; this keeps the
@@ -5737,7 +5899,10 @@ fn handle_new_button(
 /// phase moves without the pointer moving with it.
 fn sync_chrome_buttons(
     eval: Res<EvalState>,
-    mut button_q: Query<(&Interaction, &mut BackgroundColor, &Children), With<NewButton>>,
+    mut button_q: Query<
+        (&Interaction, &mut BackgroundColor, &Children),
+        Or<(With<NewButton>, With<ExamplesButton>)>,
+    >,
     mut text_color_q: Query<&mut TextColor>,
 ) {
     let enabled = !is_evaluating(&eval);
@@ -5759,12 +5924,29 @@ fn sync_chrome_buttons(
     }
 }
 
-/// Carry out the New that was asked about.
+/// Replace the program with a fresh one: what a New does, and what loading an
+/// example does before it builds.
 ///
 /// Only the root sub-layout is replaced; the wrapper and its `root_id` stand,
 /// which is what keeps the caret's addresses meaning the same thing. The id
 /// domains are threaded through rather than reset, so an id minted before the
 /// New can never collide with one minted after it.
+///
+/// The run is not ended here. Both callers are pressed from a modal, so the
+/// phase is that modal's, and each sets it to `Idle` itself.
+fn start_over(state: &mut GraphState, pick: &mut PickState) {
+    let node_id_domain = state.node_id_domain.clone();
+    let anchor_id_domain = state.anchor_id_domain.clone();
+    let (fresh, new_node_id_domain, new_anchor_id_domain) =
+        layout::LayoutGraph::new(node_id_domain, anchor_id_domain);
+    *state.root_graph_mut() = fresh;
+    state.node_id_domain = new_node_id_domain;
+    state.anchor_id_domain = new_anchor_id_domain;
+    pick.selected_pos = IVec3::ZERO;
+    state.resettle();
+}
+
+/// Carry out the New that was asked about. See `start_over`.
 fn handle_confirm_new_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<ConfirmNewButton>)>,
     mut state: ResMut<GraphState>,
@@ -5786,18 +5968,40 @@ fn handle_confirm_new_button(
         if *interaction != Interaction::Pressed {
             continue;
         }
-        let node_id_domain = state.node_id_domain.clone();
-        let anchor_id_domain = state.anchor_id_domain.clone();
-        let (fresh, new_node_id_domain, new_anchor_id_domain) =
-            layout::LayoutGraph::new(node_id_domain, anchor_id_domain);
-        *state.root_graph_mut() = fresh;
-        state.node_id_domain = new_node_id_domain;
-        state.anchor_id_domain = new_anchor_id_domain;
-        pick.selected_pos = IVec3::ZERO;
-        state.resettle();
+        start_over(&mut state, &mut pick);
         rebuild.0 = true;
         eval.phase = EvalPhase::Idle;
     }
+}
+
+/// Load the example whose row was pressed: start over exactly as New does, then
+/// let the example build onto the fresh graph.
+///
+/// The same guard as `handle_confirm_new_button`, for the same reason: the
+/// switch to `Explore` closes this list, and this refuses it as well.
+fn handle_example_option(
+    interaction_q: Query<(&Interaction, &ExampleOption), Changed<Interaction>>,
+    mut state: ResMut<GraphState>,
+    mut rebuild: ResMut<NeedsRebuild>,
+    mut pick: ResMut<PickState>,
+    mut eval: ResMut<EvalState>,
+    orbit: Res<camera::OrbitCamera>,
+) {
+    if exploring(&orbit) || !matches!(eval.phase, EvalPhase::ExamplesPrompt) {
+        return;
+    }
+    let Some(entry) = interaction_q
+        .iter()
+        .find(|(interaction, _)| **interaction == Interaction::Pressed)
+        .and_then(|(_, option)| example::CATALOGUE.get(option.0))
+    else {
+        return;
+    };
+    start_over(&mut state, &mut pick);
+    (entry.build)(&mut state);
+    info!("loaded example {} ({})", entry.number, entry.label);
+    rebuild.0 = true;
+    eval.phase = EvalPhase::Idle;
 }
 
 /// Sole writer of every `EditorChrome` node's `display`.
@@ -12160,12 +12364,14 @@ fn main() {
                         handle_mode_toggle,
                         handle_insert_prompt_click,
                         handle_new_button,
+                        handle_examples_button,
                         sync_chrome_buttons,
                         // With the other click handlers, not with the modal
-                        // ones: it rewrites the graph, and this is the chain
+                        // ones: they rewrite the graph, and this is the chain
                         // that ends in `rebuild_scene`, so the fresh graph is
                         // on screen in the frame it was asked for.
                         handle_confirm_new_button,
+                        handle_example_option,
                         sync_editor_chrome,
                         pick_cells,
                         // Both read what `pick_cells` has just decided, and
