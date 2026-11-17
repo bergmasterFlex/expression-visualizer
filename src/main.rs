@@ -234,8 +234,10 @@ pub struct Edge {
 pub struct EdgeStrand {
     /// Row of the edge's source anchor this strand leaves from.
     pub source_row: usize,
-    /// Row of the target anchor it lands on.
-    pub target_row: usize,
+    /// Row of the target anchor it lands on — `None` for a strand no row there
+    /// accepts, which stops short of the anchor and lands on nothing, so no
+    /// hop from the target's side can be reaching along it.
+    pub target_row: Option<usize>,
     /// The colour it wears when nothing is reaching for it.
     ///
     /// Kept rather than looked up again: the hop paints over it and has to put
@@ -7165,31 +7167,38 @@ fn spawn_edge_strands(
     let taken = known.at_output(flat_graph, src_id);
     let source_rows = render::drawn_rows(&src_type, taken);
 
-    let curve = edge::EdgeCurve::from_endpoints(from_world, to_world);
-
     // A source type with no rows — `Pending`, or an anchor the inferer
     // could not resolve at all — leaves no row for a strand to run along.
     // Drawn all the same: what is undecided is the type, not the wiring,
     // and an edge left out reads as an edge never made. One band on the
     // anchors' own row, wearing the grey `plain_anchor_body` gives either
     // end, cut across by the pattern that says the type is still open.
+    //
+    // It stops short of the target, at the same boundary a mismatched strand
+    // stops at: a type with no cases is accepted by no case of the anchor.
+    // Both leave the same half cell open, and the dashes are what tell the
+    // two apart — a solid strand is a type that does not fit, a dashed one a
+    // type not known yet.
     if source_rows.is_empty() {
+        let short = render::input_cell_near_boundary_world(to_world);
         spawn_pending_ribbon(
             commands,
             meshes,
             materials_edge,
             from_world,
-            to_world,
+            short,
             // A band at both ends: there is nothing to taper into, and a
             // hairline would spell a value where there is not even a type
             // yet.
             whole_row_end(from_world.y, false),
-            whole_row_end(to_world.y, false),
+            whole_row_end(short.y, false),
             Some(parent),
             opacity,
         );
         return;
     }
+
+    let curve = edge::EdgeCurve::from_endpoints(from_world, to_world);
 
     // A target that constrains nothing renders as tall as what arrives,
     // so the ribbons must use that same type — otherwise every leaf
@@ -7216,20 +7225,35 @@ fn spawn_edge_strands(
         // admits it. Asked as subsumption rather than by kind because a
         // row may be a literal now — a `1` strand belongs on the `1`
         // row of a `1|2` anchor, not merely on some Integer row.
-        let target_row = match target_rows
+        let target_row = target_rows
             .iter()
             .find(|(_, target_leaf)| infer::subsumes(target_leaf, leaf))
-        {
-            Some((idx, _)) => *idx,
-            // No matching leaf at the target: aim at its first row.
-            None => 0,
-        };
-        let y_tgt = render::leaf_row_offset(target_row);
+            .map(|(idx, _)| *idx);
         // A leaf that claims no row of its own — a sum type, or `Pending` —
         // has no strand to draw.
         if edge::leaf_kind_of(leaf).is_none() {
             continue;
         }
+        // Where the strand ends. A row that accepts it is reached, even at
+        // another Y level. With none, the strand keeps its own row and stops
+        // at the near boundary of the anchor's cell, and the half cell left
+        // open there is the mismatch. It used to dock onto row 0 instead —
+        // which drew a `Bool` strand consuming an `Integer` band, the one
+        // thing that is not happening.
+        //
+        // Its own curve rather than the edge's one cut short: a curve aimed at
+        // the boundary runs toward −Z as the edge's does, where cutting the
+        // shared cubic at a Z would have no single answer on an edge that
+        // swings back.
+        let short_curve;
+        let (strand_curve, y_end) = match target_row {
+            Some(row) => (&curve, to_world.y + render::leaf_row_offset(row)),
+            None => {
+                let short = render::input_cell_near_boundary_world(to_world);
+                short_curve = edge::EdgeCurve::from_endpoints(from_world, short);
+                (&short_curve, short.y + y_src)
+            }
+        };
         // A strand carrying a value is a hairline, a strand carrying a type
         // is a band. Literally the same question the anchor's own strands ask,
         // asked through the same function and of the same leaf, so a strand
@@ -7241,7 +7265,7 @@ fn spawn_edge_strands(
             (render::STRAND_BAND_HEIGHT, 0.0)
         };
         let (mesh, arc_total) =
-            edge::build_ribbon_mesh(&curve, from_world.y + y_src, to_world.y + y_tgt, height);
+            edge::build_ribbon_mesh(strand_curve, from_world.y + y_src, y_end, height);
         // An edge carries one type from end to end, so both ends of the
         // ribbon are the one colour — and it is bound here rather than
         // called for twice, because the strand has to be able to say later
@@ -7359,11 +7383,12 @@ fn whole_row_end(row_center_y: f32, as_line: bool) -> edge::RibbonEnd {
 /// The two ways a row can end up with no coloured strand are not the same thing
 /// and are not drawn the same way.
 ///
-/// A row the arm **can never describe** gets nothing. Note the deliberate
-/// divergence from the edge pass, which aims an unmatched leaf at row 0:
-/// docking a `Bool` arm onto an `Integer` band would draw the lie that it
-/// consumes it. Here the gap *is* the statement — the Match reads as
-/// non-exhaustive.
+/// A row the arm **can never describe** gets nothing. Docking a `Bool` arm onto
+/// an `Integer` band would draw the lie that it consumes it; here the gap *is*
+/// the statement — the Match reads as non-exhaustive. The edge pass says the
+/// same thing differently, and on purpose: a wired edge that does not fit is
+/// still wired, so its strand is drawn up to the anchor's cell and stops there,
+/// where an arm that does not take a row was never connected to it at all.
 ///
 /// A cell that has **not said yet** what it describes — `declared` is `None`,
 /// an arm the user has not typed — makes no such statement, and neither does a
@@ -9118,7 +9143,7 @@ fn paint_edge_hop(
             };
             let marked = lit
                 && ((at_source && strand.source_row == hop.row)
-                    || (at_target && strand.target_row == hop.row));
+                    || (at_target && strand.target_row == Some(hop.row)));
             let wanted = if marked { white } else { strand.color };
             let Some(material) = materials_edge.get_mut(&material.0) else {
                 continue;
@@ -10808,17 +10833,19 @@ fn row_leaf(
         .map(|(_, leaf)| leaf)
 }
 
-/// Which row of `anchor` admits `leaf`, and its first row where none does.
+/// Which row of `anchor` admits `leaf`, if any does.
 ///
 /// The rule the ribbons are drawn by, read out of `spawn_edge_strands` so the
 /// caret and the strand cannot answer differently. Asked as subsumption rather
 /// than by kind because a row may be a literal: a `1` belongs on the `1` row
 /// of a `1|2` anchor and not merely on some Integer row.
 ///
-/// Giving up is deliberate and is what "the first row" means. A jump follows
-/// the caret's type where the far end has it; where it has not, the jump still
-/// happens — refusing to move would leave the key doing nothing at exactly the
-/// moment the wiring is worth looking at.
+/// `None` is what the ribbon draws as a gap: no row accepts the strand, so it
+/// stops short of the anchor and lands nowhere. The caret has to land somewhere
+/// all the same, and its callers take the first row then — a jump follows the
+/// caret's type where the far end has it; where it has not, the jump still
+/// happens, because refusing to move would leave the key doing nothing at
+/// exactly the moment the wiring is worth looking at.
 fn admitting_row(
     flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
@@ -10827,11 +10854,11 @@ fn admitting_row(
     >,
     anchor: &model::anchor::Id,
     leaf: &infer::EType,
-) -> usize {
+) -> Option<usize> {
     anchor_rows(flat_graph, function_declarations, anchor)
         .into_iter()
         .find(|(_, row)| infer::subsumes(row, leaf))
-        .map_or(0, |(index, _)| index)
+        .map(|(index, _)| index)
 }
 
 /// The same rule read backwards: which row of `from` is the one whose strand
@@ -10853,7 +10880,7 @@ fn row_landing_on(
 ) -> usize {
     anchor_rows(flat_graph, function_declarations, from)
         .into_iter()
-        .find(|(_, leaf)| admitting_row(flat_graph, function_declarations, to, leaf) == row)
+        .find(|(_, leaf)| admitting_row(flat_graph, function_declarations, to, leaf) == Some(row))
         .map_or(0, |(index, _)| index)
 }
 
@@ -11236,6 +11263,7 @@ fn handle_edge_hop_keys(
                         &target,
                         leaf.as_ref().unwrap_or(&infer::EType::Pending),
                     )
+                    .unwrap_or(0)
                 } else {
                     // Back along the strand: which row of the producer is the
                     // one that lands here.
@@ -11279,7 +11307,8 @@ fn handle_edge_hop_keys(
                     function_declarations,
                     &target,
                     leaf.as_ref().unwrap_or(&infer::EType::Pending),
-                );
+                )
+                .unwrap_or(0);
                 land_caret_on(&state, &mut pick, &mut rebuild, &target, landing);
             }
         }
@@ -11331,7 +11360,8 @@ fn handle_edge_hop_keys(
                     function_declarations,
                     target,
                     leaf.as_ref().unwrap_or(&infer::EType::Pending),
-                );
+                )
+                .unwrap_or(0);
                 let target = target.clone();
                 land_caret_on(&state, &mut pick, &mut rebuild, &target, landing);
             }

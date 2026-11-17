@@ -932,6 +932,22 @@ pub fn anchor_body_face_world(anchor_world_pos: Vec3, is_input: bool) -> Vec3 {
     )
 }
 
+/// The boundary of an input anchor's cell that faces the edge arriving at it —
+/// where an edge stops when it does not reach the anchor.
+///
+/// An input's band fills the half of its cell facing its body, so the other
+/// half is empty, and an edge that stops at this boundary leaves exactly that
+/// half standing open between itself and the band. That half cell *is* the
+/// gap: what a strand no case of the anchor accepts ends at, and what a pending
+/// one ends at, because a type with no cases is accepted by none.
+///
+/// The edge arrives from +Z whatever the two ends' order in Z
+/// (`edge::EdgeCurve::from_endpoints` leaves the target along +Z), so the
+/// boundary is always the +Z one.
+pub fn input_cell_near_boundary_world(anchor_world_pos: Vec3) -> Vec3 {
+    anchor_world_pos + Vec3::Z * (CELL * 0.5)
+}
+
 /// World centre of the cell a Pattern names its arm's type on.
 ///
 /// A Pattern owns no anchor, so this address exists nowhere else — and it is
