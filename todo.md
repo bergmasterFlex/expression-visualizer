@@ -1018,10 +1018,13 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-  - [ ] Vor der Screenshot-Sitzung entscheiden: in einer Sitzung durchziehen, oder eine minimale
+  - [x] Vor der Screenshot-Sitzung entscheiden: in einer Sitzung durchziehen, oder eine minimale
         Speicherung vorziehen. Ein `serde`-Dump genügt dafür — es muss **nicht** das Format sein,
         das §6.1 als Future Work beschreibt, denn das soll reviewbar sein und dieses nicht.
-  - [ ] Falls in einer Sitzung: die Reihenfolge an der Bauanleitung am Kopf von `05-demo.tex`
+        **Entschieden am 2026-11-17: keins von beiden** — die Programme der Abbildungen werden
+        hartkodiert und über einen „Examples"-Button abgerufen, siehe §23.
+  - [ ] ~~Falls in einer Sitzung:~~ Hinfällig durch §23, bis auf die Edits *zwischen* den
+        Zuständen, die live gefahren werden. Ursprünglich: falls in einer Sitzung: die Reihenfolge an der Bauanleitung am Kopf von `05-demo.tex`
         festmachen. Sie nennt die zwei Zustände knotenweise und die Anforderungen je Bild.
   - [ ] Zusammen mit §10 denken: ohne Hotkey fürs Auswerten müssen die Läufe über die Buttons
         gefahren werden, und die gehören in keinen Screenshot der Notation.
@@ -1137,3 +1140,93 @@ nicht an der Reihenfolge. Ins Layout geht kein Ergebnis von `node_at` ein.
       hineinreicht, sonst die kleinere Id. Am einfachsten, indem `node_at` die Regel nicht
       wiederholt, sondern mit `occupancy_map` teilt — der Ausschluss der Matches bleibt
       `node_at`s eigener.
+
+---
+
+## 23. „Examples": die Programme der Abbildungen hartkodiert abrufbar
+
+**Angelegt am 2026-11-17.** Antwort auf §20, ohne Serialisierung: neben „New" ein Button „Examples",
+der ein Modal mit einer Liste öffnet — je Eintrag **Abbildungsnummer + Name** aus der Arbeit —, und
+ein Klick lädt das Programm dieser Abbildung. Hinterlegt ist jedes Programm als Code. Kein
+Widerspruch zu §6.1 der Arbeit: das ist kein Speichern und Laden, sondern ein Katalog von Beispielen.
+
+**[!] Der Button heisst „Examples", nicht „Load" — entschieden am 2026-11-17.** „Load" verspricht
+einen Dateidialog, also genau die Serialisierung, die die Arbeit als Future Work führt; auf einem
+Screenshot sähe der Prototyp aus, als könne er speichern. „Presets" klingt nach Einstellungen.
+„Examples" sagt, was die Liste ist, und bleibt richtig, wenn Einträge ohne Abbildung dazukommen.
+
+### Wie es sein soll
+
+- **Button** „Examples" in `spawn_ui` (`main.rs`, die Zeile mit `NewButton`), gleiche Optik
+  (`chrome_button_node`), Marker `ExamplesButton`.
+- **Modal** nach dem Muster von `ConfirmNew`: eine neue `EvalPhase`-Variante (`ExamplesPrompt`), ein
+  `ModalKind`, Eintrag in `modal_is_open`, Abbrechen-Button. Eine Zeile je Abbildung, z. B.
+  `3.22  The hotel bill before evaluation`.
+- **Klick** ersetzt den `GraphState` und setzt alles zurück, was „New" zurücksetzt (Lauf, Caret,
+  Selektion), über **denselben** Weg und nicht über einen zweiten.
+- **Die Programme werden über die Edit-Operationen gebaut** (`plus_input`, `plus_match`,
+  `plus_pattern_below`, `plus_tunnel`, `plus_edge`, …, jeweils mit `resettle`), **nie** über
+  geschriebene Positionen. Grund: das Layout muss das sein, das der Editor selbst erzeugt (§6,
+  Kanonizität) — ein Beispiel mit gesetzten Koordinaten könnte ein Bild zeigen, das kein Benutzer je
+  zu sehen bekommt, und der Screenshot würde über den Prototyp lügen. Nebenbei bleiben die
+  Beispiele damit typgeprüft und überleben Umbenennungen wie §21.
+- Eigenes Modul `src/example.rs`; ein Beispiel ist eine `fn() -> GraphState` plus Metadaten.
+- **[!] Die Nummern driften.** Das `main-thesis.aux` vom 03.11. kennt `fig:adt-kinds` (heute 2.2)
+  noch nicht. Darum ist der **stabile Schlüssel das LaTeX-Label** (`fig:eval-before`), und die
+  Nummer ist nur Anzeige. Vor der Screenshot-Sitzung gegen ein frisches Build abgleichen.
+- Mehrere Abbildungen teilen sich ein Programm. Die Liste zeigt trotzdem **je Abbildung eine
+  Zeile** — gesucht wird nach der Abbildung, nicht nach dem Programm —, und die Zeilen zeigen auf
+  dieselbe Builder-Funktion.
+
+### Auswahl: was hineingehört
+
+Nummern nach dem Stand der `.tex`-Dateien am 2026-11-17. Programme laut den Kommentarköpfen der
+jeweiligen `figures/*.tex` bzw. der Bauanleitung am Kopf von `05-demo.tex`.
+
+| Beispiel | Abbildungen | Programm | Warum |
+|---|---|---|---|
+| **A** Division | 3.5 `fig:notation-frame` (rechtes Panel) | `a / b`, zwei `Integer`-Inputs → `Integer \| None` | Panel ist die Handzeichnung des Betreuers mit vertauschten Achsen, wird gegen ein Rendering getauscht |
+| **B** Knotenarten | 3.11 `fig:notation-nodekinds` | `Constant 50`, `Input (0) nights : String`, `Output`, `FuncCall charAt`, `TypeCast String → Integer` | Aufnahmen vom September, zwei mit zu geringer Auflösung (Kopf der Datei) |
+| **C** Match-Knotenarten | 3.12 `fig:notation-nodekinds-match`, 3.14 `fig:walk-branch` | `nights` → Cast → `Match { Integer: i * guests (Tunnel); None: "not a number" }` | 3.12 ist als **NEU AUFNEHMEN** markiert (zeigt noch `0`, Tunnel ohne Typzelle), 3.14 ist Platzhalter, gleiche Instanz |
+| **D1** Typfächer erschöpfend | 3.15 `fig:notation-typefan` (a) | Kante `String \| Integer \| Char \| Bool \| None`, Muster `s, 3, i, c, true, false, n` | zwei Panels im gleichen Massstab — reproduzierbar nur als hinterlegtes Beispiel |
+| **D2** Typfächer nicht erschöpfend | 3.15 `fig:notation-typefan` (b) | wie D1 ohne `i` und `true` | dito |
+| **E** Normalisierung | 3.16 `fig:notation-normalisation` | `Match` mit drei Zweigen, die `3`, `Integer`, `None` liefern | Kopf schlägt einen Reshoot mit vier Zweigen vor (auch Duplikate zeigen) |
+| **F** Hotelrechnung | 3.22 `fig:eval-before`, 3.23 `fig:example-eval-steps` | `nights * 50 + nights * guests * 3` | fünf Crops eines Renderings bei einem Zoom — braucht ein identisches Programm |
+| **G** Match-Lauf | 3.24 `fig:example-eval-match` | `Input` Text → Cast → `Match` mit Mustern `1`, `i`, `n` | zwei Läufe, gleiche Kamera |
+| **H0** Demo, Start (25 Knoten) | 5.1 `fig:demo-program`, 5.3 `fig:demo-clipping`, 5.4 `fig:demo-walk`, 5.5 `fig:demo-fix-pattern` (a) | Bauanleitung `05-demo.tex`, Zustand START | der Hauptgrund für §20 |
+| **H1** Demo, nach Edit 1 (27) | 5.6 `fig:demo-fix-constant` (a) | START + Muster `None` mit `BranchInput` und `Output` | Startpunkt der zweiten Bildstrecke |
+| **H2** Demo, nach Edit 2 (28) | 5.7 `fig:demo-fix-edge` (a) | H1 + `Constant "not a number"`, ohne Kante | Startpunkt der dritten Bildstrecke |
+| **H3** Demo, fertig (28) | 5.8 `fig:demo-steps`, 5.9 `fig:demo-runs`; 3.17 `fig:caret-modes`, 3.18 `fig:projection-default`, 3.19 `fig:camera-query`, 3.20 `fig:crossing-depth-cue`, 3.21 `fig:contextual-clipping`, 4.4 `fig:implementation-depthcue` | Zustand FERTIG | Kap.-5-Läufe; für die sechs Platzhalter aus Kap. 3/4 siehe unten |
+
+H0–H3 sind kumulativ: jeder Builder ist der vorige plus **ein** Edit. Damit kann keiner der vier
+vom anderen abweichen, und die Bauanleitung wird genau einmal in Code übersetzt.
+
+**Bewusst nicht dabei:** alle TikZ-Abbildungen (2.1, 2.2, 3.1–3.4, 3.6–3.10, 3.13, 4.1–4.3,
+4.5–4.7) und 5.2 `fig:demo-expression` (Pseudocode) — sie sind gezeichnet, nicht aufgenommen.
+Ebenso die **Zwischenpanels** von 5.5–5.7: sie zeigen ein Edit im Gange (Completion-Liste,
+Insert-Mode), das wird live ab H0/H1/H2 gefahren und nicht als Zustand hinterlegt.
+
+### Zu tun
+
+- [ ] Button, Modal und Lade-Pfad wie oben. Der Reset teilt sich den Code mit „New".
+- [ ] `src/example.rs` mit dem Katalog (Label, Nummer, Titel, Builder).
+- [ ] **H0–H3** zuerst — sie tragen die meisten Abbildungen und sind der Anlass von §20.
+- [ ] **C**, weil 3.12 ohnehin neu aufgenommen werden muss und 3.14 an derselben Instanz hängt.
+- [ ] **F**, **G**, **B**, **D1/D2**, **E**, **A**.
+- [ ] Je Beispiel gegen die Arbeit prüfen: Knotenzahl (H0: 25, H1: 27, H2/H3: 28), Ausgangstyp,
+      Ergebnis der Läufe (H3: `"3", true, 2 → 228`; `"x", true, 2 → "not a number"`).
+- [ ] **Offen, vor D1/D2 klären:** wie die Kante `String | Integer | Char | Bool | None` im Editor
+      entsteht — ein `Input` deklariert einen Typ. Die Aufnahmen vom 16.09. zeigen, dass es ging;
+      herausfinden, mit welchem Programm, und dasselbe nachbauen.
+- [ ] **Offen, vor E und G klären:** das genaue Programm steht in den Köpfen nur als Muster- und
+      Ergebnisliste. Aus den vorhandenen Aufnahmen (`figures/screenshots/normalisation.png`,
+      `eval-match-*.png`) ablesen, welche Inputs und Zweiginhalte sie haben.
+- [ ] **Entscheiden:** ob 3.17–3.21 und 4.4 H3 verwenden. Empfehlung ja: 3.21 verlangt es
+      ausdrücklich (Hotelrechnung aus Kap. 5 mit verschachteltem Match), 3.19 verlangt Konjunktion
+      **und** einen Match, und ein eigens gebautes Beispiel wäre laut `contextual-clipping.tex`
+      „ein Ausdruck FÜR DIE VORFÜHRUNG". Dann sind es reine Listeneinträge auf H3.
+- [ ] **Entscheiden:** ob „Examples" wie „New" erst bestätigen lässt, dass der aktuelle Graph verloren
+      geht. Empfehlung nein: das Modal *ist* die Rückfrage, es hat einen Abbrechen-Button.
+- [ ] Nicht Teil davon, aber der nächste Engpass derselben Sitzung: die Kamera. Gleicher Zoom und
+      Winkel innerhalb einer Bildstrecke (Anforderung (b) in `05-demo.tex`) ist mit einem Beispiel
+      für das Programm noch nicht gegeben. Erst ansehen, wenn es beim Aufnehmen stört.
