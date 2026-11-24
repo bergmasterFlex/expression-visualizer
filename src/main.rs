@@ -5998,8 +5998,19 @@ fn handle_example_option(
         return;
     };
     start_over(&mut state, &mut pick);
-    (entry.build)(&mut state);
-    info!("loaded example {} ({})", entry.number, entry.label);
+    // A step the editor refuses leaves the graph as far as it got. That is a
+    // bug in the example, not a state a user meets, and the half-built graph
+    // is the quickest way to see which step it was.
+    match (entry.build)(&mut state, &mut pick) {
+        Ok(()) => info!("loaded example {} ({})", entry.number, entry.label),
+        Err(step) => warn!(
+            "example {} ({}) stopped: {step}",
+            entry.number, entry.label
+        ),
+    }
+    // The builder walked the caret all over the program; a figure starts with
+    // it at the origin, in the top-level volume, the way a New leaves it.
+    pick.selected_pos = IVec3::ZERO;
     rebuild.0 = true;
     eval.phase = EvalPhase::Idle;
 }
@@ -11762,23 +11773,40 @@ fn caret_grading(state: &GraphState, pick: &PickState, clipping: &lod::Clipping)
 }
 
 /// Make the edge the draft stands for. Returns whether the graph changed, so
-/// the caller knows whether to flag a rebuild.
+/// the caller knows whether to flag a rebuild. See `connect_anchors`.
+fn commit_draft(state: &mut GraphState, draft: &EdgeDraft) -> bool {
+    let Some(target_id) = draft.target_anchor_id.clone() else {
+        return false;
+    };
+    connect_anchors(
+        state,
+        &draft.source_anchor_id,
+        draft.source_is_output,
+        target_id,
+    )
+}
+
+/// Join `source` to `target`, the two ends in either order. Returns whether the
+/// graph changed.
 ///
-/// The one door, for the pointer and the caret alike — and the door is what
-/// makes the stored direction true. Edges are always recorded output → input:
-/// `edge::EdgeCurve::from_endpoints` derives its tangents from that direction
-/// and the renderer stacks the leaves by source and target. The edge table is
-/// keyed by the arriving end but cannot check which end that is, both being an
-/// `anchor::Id`, so the orientation below is the whole of what keeps it.
+/// The one door, for the pointer, the caret and the examples alike — and the
+/// door is what makes the stored direction true. Edges are always recorded
+/// output → input: `edge::EdgeCurve::from_endpoints` derives its tangents from
+/// that direction and the renderer stacks the leaves by source and target. The
+/// edge table is keyed by the arriving end but cannot check which end that is,
+/// both being an `anchor::Id`, so the orientation below is the whole of what
+/// keeps it.
 ///
 /// Every condition is asked again here even though nothing is offered that
 /// would fail them. A rebuild can land between the aim and the press, and a
 /// self-edge collapses the curve into a loop at one anchor — an invariant worth
 /// nailing down at the door rather than trusting the way in.
-fn commit_draft(state: &mut GraphState, draft: &EdgeDraft) -> bool {
-    let Some(target_id) = draft.target_anchor_id.clone() else {
-        return false;
-    };
+fn connect_anchors(
+    state: &mut GraphState,
+    source: &model::anchor::Id,
+    source_is_output: bool,
+    target_id: model::anchor::Id,
+) -> bool {
     let Some(target) = state.root_graph().try_layout_anchor(&target_id) else {
         return false;
     };
@@ -11786,8 +11814,8 @@ fn commit_draft(state: &mut GraphState, draft: &EdgeDraft) -> bool {
     if !connection_offered(
         state.root_graph(),
         &state.root_graph().flattened_graph(),
-        &draft.source_anchor_id,
-        draft.source_is_output,
+        source,
+        source_is_output,
         &target_id,
         target_is_output,
     ) {
@@ -11796,10 +11824,10 @@ fn commit_draft(state: &mut GraphState, draft: &EdgeDraft) -> bool {
     // Turned into the direction edges are stored before anything is asked about
     // it. `connection_offered` above has already refused a pair of two outputs
     // or two inputs, so exactly one of these two is the producer.
-    let (from, to) = if draft.source_is_output {
-        (draft.source_anchor_id.clone(), target_id)
+    let (from, to) = if source_is_output {
+        (source.clone(), target_id)
     } else {
-        (target_id, draft.source_anchor_id.clone())
+        (target_id, source.clone())
     };
     // Nothing to do, and saying so is the point: an input opened on the edge it
     // already carries proposes that edge back, and confirming it must leave the

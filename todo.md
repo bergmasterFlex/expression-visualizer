@@ -1193,10 +1193,10 @@ jeweiligen `figures/*.tex` bzw. der Bauanleitung am Kopf von `05-demo.tex`.
 | **E** Normalisierung | 3.16 `fig:notation-normalisation` | `Match` mit drei Zweigen, die `3`, `Integer`, `None` liefern | Kopf schlägt einen Reshoot mit vier Zweigen vor (auch Duplikate zeigen) |
 | **F** Hotelrechnung | 3.22 `fig:eval-before`, 3.23 `fig:example-eval-steps` | `nights * 50 + nights * guests * 3` | fünf Crops eines Renderings bei einem Zoom — braucht ein identisches Programm |
 | **G** Match-Lauf | 3.24 `fig:example-eval-match` | `Input` Text → Cast → `Match` mit Mustern `1`, `i`, `n` | zwei Läufe, gleiche Kamera |
-| **H0** Demo, Start (25 Knoten) | 5.1 `fig:demo-program`, 5.3 `fig:demo-clipping`, 5.4 `fig:demo-walk`, 5.5 `fig:demo-fix-pattern` (a) | Bauanleitung `05-demo.tex`, Zustand START | der Hauptgrund für §20 |
-| **H1** Demo, nach Edit 1 (27) | 5.6 `fig:demo-fix-constant` (a) | START + Muster `None` mit `BranchInput` und `Output` | Startpunkt der zweiten Bildstrecke |
-| **H2** Demo, nach Edit 2 (28) | 5.7 `fig:demo-fix-edge` (a) | H1 + `Constant "not a number"`, ohne Kante | Startpunkt der dritten Bildstrecke |
-| **H3** Demo, fertig (28) | 5.8 `fig:demo-steps`, 5.9 `fig:demo-runs`; 3.17 `fig:caret-modes`, 3.18 `fig:projection-default`, 3.19 `fig:camera-query`, 3.20 `fig:crossing-depth-cue`, 3.21 `fig:contextual-clipping`, 4.4 `fig:implementation-depthcue` | Zustand FERTIG | Kap.-5-Läufe; für die sechs Platzhalter aus Kap. 3/4 siehe unten |
+| **H0** Demo, Start (22 Knoten) | 5.1 `fig:demo-program`, 5.3 `fig:demo-clipping`, 5.4 `fig:demo-walk`, 5.5 `fig:demo-fix-pattern` (a) | Bauanleitung `05-demo.tex`, Zustand START | der Hauptgrund für §20 |
+| **H1** Demo, nach Edit 1 (24) | 5.6 `fig:demo-fix-constant` (a) | START + Muster `None` mit `BranchInput` und `Output` | Startpunkt der zweiten Bildstrecke |
+| **H2** Demo, nach Edit 2 (25) | 5.7 `fig:demo-fix-edge` (a) | H1 + `Constant "not a number"`, ohne Kante | Startpunkt der dritten Bildstrecke |
+| **H3** Demo, fertig (25) | 5.8 `fig:demo-steps`, 5.9 `fig:demo-runs`; 3.17 `fig:caret-modes`, 3.18 `fig:projection-default`, 3.19 `fig:camera-query`, 3.20 `fig:crossing-depth-cue`, 3.21 `fig:contextual-clipping`, 4.4 `fig:implementation-depthcue` | Zustand FERTIG | Kap.-5-Läufe; für die sechs Platzhalter aus Kap. 3/4 siehe unten |
 
 H0–H3 sind kumulativ: jeder Builder ist der vorige plus **ein** Edit. Damit kann keiner der vier
 vom anderen abweichen, und die Bauanleitung wird genau einmal in Code übersetzt.
@@ -1213,7 +1213,7 @@ Insert-Mode), das wird live ab H0/H1/H2 gefahren und nicht als Zustand hinterleg
 - [ ] **H0–H3** zuerst — sie tragen die meisten Abbildungen und sind der Anlass von §20.
 - [ ] **C**, weil 3.12 ohnehin neu aufgenommen werden muss und 3.14 an derselben Instanz hängt.
 - [ ] **F**, **G**, **B**, **D1/D2**, **E**, **A**.
-- [ ] Je Beispiel gegen die Arbeit prüfen: Knotenzahl (H0: 25, H1: 27, H2/H3: 28), Ausgangstyp,
+- [ ] Je Beispiel gegen die Arbeit prüfen: Knotenzahl (H0: 22, H1: 24, H2/H3: 25), Ausgangstyp,
       Ergebnis der Läufe (H3: `"3", true, 2 → 228`; `"x", true, 2 → "not a number"`).
 - [ ] **Offen, vor D1/D2 klären:** wie die Kante `String | Integer | Char | Bool | None` im Editor
       entsteht — ein `Input` deklariert einen Typ. Die Aufnahmen vom 16.09. zeigen, dass es ging;
