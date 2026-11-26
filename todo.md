@@ -558,7 +558,34 @@ um den Kasten in der Abbildung lesen zu können.
 
 
 
-## 10. Kein Hotkey fürs Auswerten
+## 10. ~~Kein Hotkey fürs Auswerten~~ — erledigt im Prototyp, offen in der Arbeit
+
+  **Erledigt am 2026-11-26, und grösser als geplant: EVALUATE ist ein dritter Modus** neben NORMAL
+  und INSERT (Entscheidung des Autors). EVALUATE ist NORMAL ohne die Edits: der Caret läuft weiter
+  mit `hjkl`, Pfeilen und `Alt`-Sprüngen, `i`, `Delete`, Verschieben und Kante-Ziehen fallen weg.
+  Damit wird `Ctrl` frei, und dieselbe Taste, die in NORMAL einen Knoten im Raum verschiebt,
+  verschiebt in EVALUATE den Lauf in der Zeit.
+
+  | Taste | Wo | Was | Knopf |
+  |---|---|---|---|
+  | `e` | NORMAL | Lauf beginnen, Schritt für Schritt | ▶ (leer) |
+  | `Shift+e` | NORMAL | Lauf beginnen, bis zum Ende | ▶▌ |
+  | `Ctrl+l` / `Ctrl+h` | EVALUATE | Schritt vor / zurück, gehalten wiederholt | ▶ / ◀ |
+  | `Ctrl+Shift+l` | EVALUATE | bis zum Ende | ▶▌ |
+  | `Ctrl+Shift+h` | EVALUATE | zurück auf Schritt 0 (Verlauf bleibt) | — |
+  | `Escape` | EVALUATE | Lauf beenden, zurück nach NORMAL | ■ |
+
+  - **Der Modus ist abgeleitet, nicht gespeichert:** `mode_now` meldet EVALUATE, solange
+    `EvalPhase::Running` steht; die Resource `EditorMode` hält nie `Evaluate`. Ein gespeicherter
+    Modus hätte an jedem der rund zehn Übergänge der Phase mitgeschrieben werden müssen.
+  - Die Modus-Anzeige hat drei Segmente, EVALUATE in der Farbe der Werte (`VALUE_LABEL_COLOR`).
+    INSERT ist im Lauf nicht anwählbar, wie `i`. Ein Lauf aus INSERT verlässt INSERT zuerst
+    (`yield_insert_to_run`).
+  - Werte-Modal: erstes Feld fokussiert, `Tab`/`Shift+Tab`, `Return` wertet aus, `Escape` bricht
+    ab. Fehler-Modal: `Return`/`Escape`. **Nicht** in `BINDINGS`, siehe §24.
+  - Ein Start, den Fehler verweigern, lässt die Fehlerliste dreimal blinken — nur von der
+    Tastatur aus (`DiagnosticsAlarm`); beim Knopf sitzt die Hand direkt unter der Liste.
+  - `Tab` ist in EVALUATE aus: das Editor-Panel ist im Lauf verborgen und bleibt es.
 
   **Gefunden am 2026-09-29** beim Extrahieren der echten Bindings für den README, und es ist die
   einzige Abweichung in dieser Liste, die eine **Behauptung der Arbeit** verletzt und nicht ein Bild.
@@ -598,16 +625,25 @@ um den Kasten in der Abbildung lesen zu können.
 
   ### Zu tun
 
-  - [ ] Tastenbindungen für die vier Aktionen des Auswertens: Lauf starten, einen Schritt vor,
+  - [x] Tastenbindungen für die vier Aktionen des Auswertens: Lauf starten, einen Schritt vor,
         einen Schritt zurück, Lauf beenden. Die Rückwärts-Aktion ist nicht optional — §3.3.1 hält
         ausdrücklich fest, dass eine Auswertung vorwärts *und* rückwärts gegangen werden kann.
-  - [ ] Die Bindings in `BINDINGS` (`src/keymap.rs`) eintragen und nicht daneben, denn die
+        → Es waren fünf (▶▌ fehlte in der Zählung), dazu kam `Ctrl+Shift+h`. Tabelle oben.
+  - [x] Die Bindings in `BINDINGS` (`src/keymap.rs`) eintragen und nicht daneben, denn die
         Tastentabelle des README ist daraus extrahiert — sonst stimmt der README still nicht mehr.
-  - [ ] README neu erzeugen. Anhang B der Arbeit sagt, der README enthalte *„every possible action
+        → `Group::Run`, Prädikate `looking`, `evaluating`, `paneled`, `pointing_wiring`.
+  - [x] README neu erzeugen. Anhang B der Arbeit sagt, der README enthalte *„every possible action
         of the editor, with the context it applies in"*; ohne die Auswertungstasten ist das falsch.
-  - [ ] Die Bildschirmknöpfe bleiben. Die Arbeit verlangt Tastaturvollständigkeit, nicht
+        → Abschnitt „Evaluation" mit Tabelle, dazu die Modal-Tasten als eigene, handgeschriebene
+        Tabelle (sie stehen nicht in `BINDINGS`, §24).
+  - [x] Die Bildschirmknöpfe bleiben. Die Arbeit verlangt Tastaturvollständigkeit, nicht
         Mausfreiheit — §3.2.5 führt Tastatur und Maus ausdrücklich als Redundanz auf der
         *Eingabeseite*.
+  - [ ] **In der Arbeit nachziehen: EVALUATE als dritter Modus.** Überall, wo von zwei Modi die
+        Rede ist (mindestens §3.2.5 und die Modus-Beschreibung), auf drei bringen; §3.3.1
+        (vorwärts *und* rückwärts) an EVALUATE und `Ctrl+h`/`Ctrl+l` binden; das Argument „`Ctrl`
+        heisst handeln statt bewegen — im Raum in NORMAL, in der Zeit in EVALUATE" ist ein Satz
+        wert. Anhang B folgt aus dem README. Erst Stellen suchen und Wortlaut vorschlagen.
   - [ ] Danach ist `CLAUDE.md` Punkt 18 in `../bsc-thesis` erledigt und kann gestrichen werden.
 
 ---
@@ -1026,8 +1062,10 @@ um den Kasten in der Abbildung lesen zu können.
   - [ ] ~~Falls in einer Sitzung:~~ Hinfällig durch §23, bis auf die Edits *zwischen* den
         Zuständen, die live gefahren werden. Ursprünglich: falls in einer Sitzung: die Reihenfolge an der Bauanleitung am Kopf von `05-demo.tex`
         festmachen. Sie nennt die zwei Zustände knotenweise und die Anforderungen je Bild.
-  - [ ] Zusammen mit §10 denken: ohne Hotkey fürs Auswerten müssen die Läufe über die Buttons
+  - [x] Zusammen mit §10 denken: ohne Hotkey fürs Auswerten müssen die Läufe über die Buttons
         gefahren werden, und die gehören in keinen Screenshot der Notation.
+        → §10 erledigt (2026-11-26): Läufe über `e`, `Ctrl+h`/`Ctrl+l`, und der Caret läuft im
+        Lauf weiter, die Kamera folgt ihm.
 
 ---
 
@@ -1265,3 +1303,27 @@ Insert-Mode), das wird live ab H0/H1/H2 gefahren und nicht als Zustand hinterleg
 - [ ] Nicht Teil davon, aber der nächste Engpass derselben Sitzung: die Kamera. Gleicher Zoom und
       Winkel innerhalb einer Bildstrecke (Anforderung (b) in `05-demo.tex`) ist mit einem Beispiel
       für das Programm noch nicht gegeben. Erst ansehen, wenn es beim Aufnehmen stört.
+
+---
+
+## 24. Die Modals sind nicht in `BINDINGS`, und zwei gehen nur mit der Maus
+
+**Gefunden am 2026-11-26** bei §10. Die Tabelle in `src/keymap.rs` kennt nur Orte im Graphen
+(`Context`), keine Modals. Was ein Modal mit der Tastatur macht, steht deshalb neben ihr:
+
+- **Werte-Modal und Fehler-Modal** gehen seit §10 per Tastatur (`handle_modal_keys`: `Tab`,
+  `Return`, `Escape`), aber ausserhalb von `BINDINGS`. Der README führt sie in einer eigenen,
+  handgeschriebenen Tabelle — genau die Drift, gegen die die Tabelle gebaut ist.
+- **„New"-Rückfrage und „Examples"-Liste** gehen nur mit der Maus: kein `Return`, kein `Escape`,
+  keine Pfeile durch die Liste. Anhang B (*„every possible action of the editor"*) ist dort weiter
+  unbelegt — sofern man die beiden zum Editor zählt und nicht zum Werkzeug fürs Aufnehmen.
+
+### Zu tun
+
+- [ ] Entscheiden, ob Modals in die Tabelle gehören. Vorschlag: `Context` bekommt ein Feld für das
+      offene Modal (`None`, `Values`, `Error`, `ConfirmNew`, `Examples`), die Editor-Prädikate
+      verlangen `None`, und `handle_modal_keys` fragt `resolve` wie die anderen Systeme. Dann
+      kommen die Zeilen in die Leiste und der README wieder aus einer Quelle.
+- [ ] „New": `Return` bestätigt, `Escape` bricht ab.
+- [ ] „Examples": `↑`/`↓` (oder `j`/`k`) durch die Liste, `Return` lädt, `Escape` schliesst.
+- [ ] Danach die handgeschriebene Modal-Tabelle im README durch die extrahierte ersetzen.

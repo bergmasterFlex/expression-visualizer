@@ -417,11 +417,42 @@ struct NeedsRebuild(bool);
 /// graph already occupies; INSERT freezes the caret and turns `Space`,
 /// `Return` and `Shift+Return` into the inserts that make room inside it,
 /// while every other key writes a node kind's name into `InsertPrompt`.
+/// EVALUATE is NORMAL with the edits taken away and a run put in their place:
+/// the caret walks as it does in NORMAL, and `Ctrl`, which shoves a node there,
+/// moves the run along here.
+///
+/// **The resource never holds `Evaluate`.** A run is `EvalPhase::Running`, and
+/// that phase is entered and left in a dozen places — the values modal, a
+/// failed step, the `■`, a run to the end. A second copy of the same fact kept
+/// beside it would have to be written at every one of them, and would drift
+/// at the first one forgotten. So EVALUATE is derived, the way `exploring` is:
+/// `mode_now` reads the phase and answers with it, and every reader that is
+/// about the *keys* or the *control* — the table's context, the bar, the
+/// control on the bottom edge — asks `mode_now` rather than the resource.
+/// What the resource keeps during a run is NORMAL, which is the mode a run
+/// ends in: `yield_insert_to_run` sees to it that a run started from INSERT
+/// leaves INSERT first.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 enum EditorMode {
     #[default]
     Normal,
     Insert,
+    Evaluate,
+}
+
+/// The mode the keyboard and the mode control answer to: EVALUATE while a run
+/// is on screen, the stored editing mode otherwise. See `EditorMode`.
+///
+/// Only `Running`, not every phase that is not `Idle`. The values modal and
+/// the error modal are on the way into a run or out of one, and while either
+/// stands it owns the keyboard outright (`keyboard_captured`) — there is no
+/// mode to be in until it is answered.
+fn mode_now(mode: EditorMode, eval: &EvalState) -> EditorMode {
+    if matches!(eval.phase, EvalPhase::Running { .. }) {
+        EditorMode::Evaluate
+    } else {
+        mode
+    }
 }
 
 /// Everything the editor draws about itself is off, and what is left standing
@@ -1526,20 +1557,19 @@ enum AddressLine {
     Absolute,
 }
 
-/// One half of the mode control on the bottom edge: the mode a click on it
-/// asks for. Which half is on is `EditorMode`'s answer, never the button's.
+/// One segment of the mode control on the bottom edge: the mode a click on it
+/// asks for. Which segment is on is `mode_now`'s answer, never the button's.
 #[derive(Component)]
 struct ModeToggle(EditorMode);
 
-/// What stands in the mode control's place while an evaluation runs, when the
-/// editing mode is nobody's to set.
+/// What stands in the mode control's place while the camera explores, when
+/// there is no mode to be in: the graph may only be read.
+///
+/// It used to stand there during a run as well, saying EVALUATE. A run is a
+/// mode of its own now and has its segment in the control, so this is left
+/// with the one case that really takes the control away.
 #[derive(Component)]
-struct EvalModeLabel;
-
-/// The word inside it. Two things can own the mode now — a run and the camera
-/// — and the word says which, so a sync writes it.
-#[derive(Component)]
-struct EvalModeText;
+struct ExploreModeLabel;
 
 /// Marker for the INSERT-mode caret faces, which blink instead of standing
 /// still like the NORMAL-mode outline.
@@ -1683,6 +1713,9 @@ struct ConfirmNewButton;
 #[derive(Component)]
 struct ModalInputValue {
     node_id: model::node::Id,
+    /// Where the field stands in the modal, top to bottom. `Tab` walks this
+    /// order; a query hands its entities back in an order of its own.
+    order: usize,
 }
 
 #[derive(Component)]
@@ -2565,7 +2598,9 @@ fn spawn_graph_nodes(
     // that is not wanted simply is not built.
     match *editor_mode {
         _ if screenshot.active() => {}
-        EditorMode::Normal => {
+        // `Evaluate` for the match's sake only: the resource never holds it
+        // (`mode_now`), and a run draws the caret NORMAL draws.
+        EditorMode::Normal | EditorMode::Evaluate => {
             for edge in render::cell_caret_edges(pick.selected_pos.as_vec3()) {
                 commands.spawn((
                     Mesh3d(meshes.add(edge.mesh)),
@@ -2821,6 +2856,10 @@ fn paint_hover(
 /// own nodes.
 #[derive(Component)]
 struct RunPanel;
+
+/// The box's frame at rest. Named because two places draw it: the spawn, and
+/// the alarm putting it back (`paint_diagnostics_alarm`).
+const RUN_PANEL_BORDER: Color = Color::srgb(0.25, 0.25, 0.4);
 
 /// The rule between the two zones. Shown only while there is a list above it.
 #[derive(Component)]
@@ -3737,7 +3776,7 @@ fn spawn_run_panel(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.10, 0.10, 0.16, 0.9)),
-            BorderColor::all(Color::srgb(0.25, 0.25, 0.4)),
+            BorderColor::all(RUN_PANEL_BORDER),
             // Carried with no handler of its own, so that a click landing on the
             // box does not fall through and move the caret to whatever cell is
             // behind it. The two standing panels do the same.
@@ -3752,6 +3791,9 @@ fn spawn_run_panel(mut commands: Commands) {
                     row_gap: Val::Px(4.0),
                     ..default()
                 },
+                // Clear at rest; the fill is the alarm's, which tints the list
+                // and only the list (`paint_diagnostics_alarm`).
+                BackgroundColor(Color::NONE),
                 DiagnosticsPanel,
             ));
             // The rule between the two zones. Drawn as a one-pixel box rather
@@ -4128,13 +4170,22 @@ fn apply_prompt_action(
     changed.then_some(Inserted::Done)
 }
 
-/// The mode control's two halves are the mouse's way between the modes, and
-/// each half is the key it stands for: entering is what `i` does, leaving is
-/// what `Escape` does, down to the placeholder a cancelled insert drops.
+/// The mode control's three segments are the mouse's way between the modes,
+/// and each is the key it stands for: INSERT is what `i` does, NORMAL is what
+/// `Escape` does — down to the placeholder a cancelled insert drops, and the
+/// run a left EVALUATE drops — and EVALUATE is what `e` does.
+///
+/// INSERT is not offered from EVALUATE, as `i` is not: the run would end by a
+/// press that says "edit", and a run is left by saying so. From INSERT the
+/// EVALUATE segment does start a run, as `▶` does there; `yield_insert_to_run`
+/// leaves INSERT on the way.
+#[allow(clippy::too_many_arguments)]
 fn handle_mode_toggle(
     interaction_q: Query<(&Interaction, &ModeToggle), Changed<Interaction>>,
-    eval: Res<EvalState>,
+    mut eval: ResMut<EvalState>,
     orbit: Res<camera::OrbitCamera>,
+    diagnostics: Res<Diagnostics>,
+    mut open: ResMut<DiagnosticsOpen>,
     mut state: ResMut<GraphState>,
     mut pick: ResMut<PickState>,
     mut prompt: ResMut<InsertPrompt>,
@@ -4143,23 +4194,29 @@ fn handle_mode_toggle(
     mut mode: ResMut<EditorMode>,
     mut rebuild: ResMut<NeedsRebuild>,
 ) {
-    if is_evaluating(&eval) || exploring(&orbit) {
+    if modal_is_open(&eval) || exploring(&orbit) {
         return;
     }
     for (interaction, toggle) in interaction_q.iter() {
-        // Guarded so a press on the half that is already on doesn't mark
+        let now = mode_now(*mode, &eval);
+        // Guarded so a press on the segment that is already on doesn't mark
         // `EditorMode` changed for nothing.
-        if *interaction != Interaction::Pressed || toggle.0 == *mode {
+        if *interaction != Interaction::Pressed || toggle.0 == now {
             continue;
         }
-        match toggle.0 {
-            EditorMode::Insert => {
+        match (now, toggle.0) {
+            (EditorMode::Evaluate, EditorMode::Normal) => leave_evaluation(&mut eval),
+            (EditorMode::Evaluate, _) => {}
+            (_, EditorMode::Evaluate) => {
+                begin_evaluation(&mut eval, &state, &diagnostics, &mut open);
+            }
+            (_, EditorMode::Insert) => {
                 prompt.clear();
                 *mode = EditorMode::Insert;
                 // The caret is drawn per mode, and it is a scene entity.
                 rebuild.0 = true;
             }
-            EditorMode::Normal => {
+            (_, EditorMode::Normal) => {
                 leave_insert_mode(
                     &mut state,
                     &mut pick,
@@ -5709,7 +5766,7 @@ fn spawn_input_modal(
                     },
                     ModalEntity,
                 ));
-                for (node_id, name) in rows {
+                for (order, (node_id, name)) in rows.into_iter().enumerate() {
                     panel
                         .spawn((
                             Node {
@@ -5751,10 +5808,13 @@ fn spawn_input_modal(
                                 TextInputBox,
                                 TextInput {
                                     value: String::new(),
-                                    focused: false,
+                                    // The first field opens focused, so the
+                                    // modal can be answered without the mouse:
+                                    // `e`, the values, `Return`.
+                                    focused: order == 0,
                                     cursor: 0,
                                 },
-                                ModalInputValue { node_id },
+                                ModalInputValue { node_id, order },
                                 ModalEntity,
                             ))
                             .with_children(|input| {
@@ -6066,42 +6126,133 @@ fn handle_modal_evaluate_button(
     state: Res<GraphState>,
     input_q: Query<(&ModalInputValue, &TextInput)>,
 ) {
-    for interaction in interaction_q.iter() {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
-        let graph = state.root_graph().flattened_graph();
-        let mut user_input_values: std::collections::HashMap<model::node::Id, eval::EValue> =
-            std::collections::HashMap::new();
-        let mut parse_errors: Vec<String> = Vec::new();
-        for (m, input) in input_q.iter() {
-            if let Some(model::node::ENode::Input { r#type, name, .. }) =
-                graph.nodes.get(&m.node_id)
-            {
-                // An Input that declares nothing has nothing to parse the
-                // answer as. Like a cast with no target, that is a half-built
-                // node and so an error of the graph, not a `none` travelling
-                // along an edge.
-                let Some(r#type) = r#type else {
-                    parse_errors.push(format!("{}: no type declared", name));
-                    continue;
-                };
-                match eval::EValue::parse(r#type, &input.value) {
-                    Ok(value) => {
-                        user_input_values.insert(m.node_id.clone(), value);
-                    }
-                    Err(error) => parse_errors.push(format!("{}: {}", name, error)),
+    if interaction_q.iter().any(|i| *i == Interaction::Pressed) {
+        submit_input_values(
+            &mut eval,
+            &state,
+            input_q.iter().map(|(m, input)| (&m.node_id, input.value.as_str())),
+        );
+    }
+}
+
+/// Answer the values modal: parse what was typed against each Input's declared
+/// type and begin the run on step 0, or name what did not parse. The
+/// `Evaluate` button and `Return` in the modal both come here.
+fn submit_input_values<'a>(
+    eval: &mut EvalState,
+    state: &GraphState,
+    values: impl Iterator<Item = (&'a model::node::Id, &'a str)>,
+) {
+    let graph = state.root_graph().flattened_graph();
+    let mut user_input_values: std::collections::HashMap<model::node::Id, eval::EValue> =
+        std::collections::HashMap::new();
+    let mut parse_errors: Vec<String> = Vec::new();
+    for (node_id, typed) in values {
+        if let Some(model::node::ENode::Input { r#type, name, .. }) = graph.nodes.get(node_id) {
+            // An Input that declares nothing has nothing to parse the
+            // answer as. Like a cast with no target, that is a half-built
+            // node and so an error of the graph, not a `none` travelling
+            // along an edge.
+            let Some(r#type) = r#type else {
+                parse_errors.push(format!("{}: no type declared", name));
+                continue;
+            };
+            match eval::EValue::parse(r#type, typed) {
+                Ok(value) => {
+                    user_input_values.insert(node_id.clone(), value);
                 }
+                Err(error) => parse_errors.push(format!("{}: {}", name, error)),
             }
         }
-        if !parse_errors.is_empty() {
-            eval.phase = EvalPhase::ErrorModal(parse_errors.join("\n"));
-        } else {
-            eval.phase = EvalPhase::Running {
-                states: vec![eval::State::nothing_yet()],
-                current: 0,
-                user_input_values,
-            };
+    }
+    if !parse_errors.is_empty() {
+        eval.phase = EvalPhase::ErrorModal(parse_errors.join("\n"));
+    } else {
+        eval.phase = EvalPhase::Running {
+            states: vec![eval::State::nothing_yet()],
+            current: 0,
+            user_input_values,
+        };
+    }
+}
+
+/// The keyboard's half of the two modals that stand on the way into a run and
+/// out of one — the values modal and the error modal. Without it, `e` on a
+/// program with Inputs opened a modal only the mouse could answer.
+///
+/// - values modal: `Tab`/`Shift+Tab` walk the fields, `Return` evaluates,
+///   `Escape` cancels;
+/// - error modal: `Return` or `Escape` closes it.
+///
+/// After `text_input_keyboard`, so that what was typed in the same batch as
+/// the `Return` is in the fields when they are read.
+///
+/// Not in `keymap::BINDINGS`: the table's `Context` is the editor's, and a
+/// modal is not a place in the graph. Which leaves these keys outside the
+/// single source the README is extracted from — see §24 in `todo.md`.
+fn handle_modal_keys(
+    mut key_events: MessageReader<KeyboardInput>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut eval: ResMut<EvalState>,
+    state: Res<GraphState>,
+    mut input_q: Query<(&ModalInputValue, &mut TextInput)>,
+) {
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    for ev in key_events.read() {
+        if ev.state != bevy::input::ButtonState::Pressed || ev.repeat {
+            continue;
+        }
+        match (&eval.phase, &ev.logical_key) {
+            (
+                EvalPhase::ErrorModal(_),
+                bevy::input::keyboard::Key::Enter | bevy::input::keyboard::Key::Escape,
+            ) => {
+                eval.phase = EvalPhase::Idle;
+            }
+            (EvalPhase::InputPrompt { .. }, bevy::input::keyboard::Key::Escape) => {
+                eval.phase = EvalPhase::Idle;
+            }
+            (EvalPhase::InputPrompt { .. }, bevy::input::keyboard::Key::Enter) => {
+                let mut fields: Vec<(usize, model::node::Id, String)> = input_q
+                    .iter()
+                    .map(|(m, input)| (m.order, m.node_id.clone(), input.value.clone()))
+                    .collect();
+                fields.sort_by_key(|(order, _, _)| *order);
+                submit_input_values(
+                    &mut eval,
+                    &state,
+                    fields.iter().map(|(_, id, typed)| (id, typed.as_str())),
+                );
+            }
+            (EvalPhase::InputPrompt { .. }, bevy::input::keyboard::Key::Tab) => {
+                let count = input_q.iter().count();
+                if count == 0 {
+                    continue;
+                }
+                // From the focused field, or from before the first one when
+                // none is — so `Tab` lands on the first and `Shift+Tab` on the
+                // last.
+                let from = input_q
+                    .iter()
+                    .find(|(_, input)| input.focused)
+                    .map(|(m, _)| m.order);
+                let to = match (from, shift) {
+                    (Some(at), false) => (at + 1) % count,
+                    (Some(at), true) => (at + count - 1) % count,
+                    (None, false) => 0,
+                    (None, true) => count - 1,
+                };
+                for (m, mut input) in input_q.iter_mut() {
+                    let focused = m.order == to;
+                    if input.focused != focused {
+                        input.focused = focused;
+                        if focused {
+                            input.cursor = input.value.len();
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -6223,63 +6374,89 @@ fn handle_eval_step_buttons(
     state: Res<GraphState>,
 ) {
     if exit_q.iter().any(|i| *i == Interaction::Pressed) {
-        eval.phase = EvalPhase::Idle;
+        leave_evaluation(&mut eval);
         return;
     }
     if prev_q.iter().any(|i| *i == Interaction::Pressed) {
-        if let EvalPhase::Running { current, .. } = &mut eval.phase {
-            if *current > 0 {
-                *current -= 1;
-            }
-        }
+        step_back(&mut eval);
     }
     if next_q.iter().any(|i| *i == Interaction::Pressed) {
-        let graph = state.root_graph().flattened_graph();
-        // Compute the next step first (immutable borrow of `eval.phase`), then
-        // apply it — `Err` reassigns `eval.phase`, which the borrow would block.
-        let step_result = if let EvalPhase::Running {
-            states,
-            current,
-            user_input_values,
-        } = &eval.phase
-        {
-            graph
-                .nodes
-                .get(&graph.output_node_id)
-                .cloned()
-                .map(|output_node| {
-                    states[*current].eval_next_step(
-                        &graph,
-                        user_input_values,
-                        (graph.output_node_id.clone(), output_node),
-                        &state.function_declarations,
-                    )
-                })
-        } else {
-            None
-        };
-        match step_result {
-            Some(Ok(next_state)) => {
-                if let EvalPhase::Running {
-                    states, current, ..
-                } = &mut eval.phase
+        step_next(&mut eval, &state);
+    }
+}
+
+/// `■`, and `Escape` in EVALUATE: the run is dropped, and with it the mode,
+/// since EVALUATE is nothing but a run being on screen (`mode_now`).
+fn leave_evaluation(eval: &mut EvalState) {
+    eval.phase = EvalPhase::Idle;
+}
+
+/// `◀`, and `Ctrl+h`. At step 0 there is nothing behind, and the press is
+/// simply not answered — the run stays where it is.
+fn step_back(eval: &mut EvalState) {
+    if let EvalPhase::Running { current, .. } = &mut eval.phase {
+        if *current > 0 {
+            *current -= 1;
+        }
+    }
+}
+
+/// `Ctrl+Shift+h`: back to the step a run opens on. The history is kept, so
+/// `Ctrl+l` walks forward through the same snapshots rather than computing
+/// them again — a rewind, not a restart.
+fn step_to_start(eval: &mut EvalState) {
+    if let EvalPhase::Running { current, .. } = &mut eval.phase {
+        *current = 0;
+    }
+}
+
+/// `▶` while running, and `Ctrl+l`: one more step past the one on screen.
+fn step_next(eval: &mut EvalState, state: &GraphState) {
+    let graph = state.root_graph().flattened_graph();
+    // Compute the next step first (immutable borrow of `eval.phase`), then
+    // apply it — `Err` reassigns `eval.phase`, which the borrow would block.
+    let step_result = if let EvalPhase::Running {
+        states,
+        current,
+        user_input_values,
+    } = &eval.phase
+    {
+        graph
+            .nodes
+            .get(&graph.output_node_id)
+            .cloned()
+            .map(|output_node| {
+                states[*current].eval_next_step(
+                    &graph,
+                    user_input_values,
+                    (graph.output_node_id.clone(), output_node),
+                    &state.function_declarations,
+                )
+            })
+    } else {
+        None
+    };
+    match step_result {
+        Some(Ok(next_state)) => {
+            if let EvalPhase::Running {
+                states, current, ..
+            } = &mut eval.phase
+            {
+                // Only record a new snapshot if the step actually resolved
+                // more nodes, so a dead `Next` press does not grow history.
+                if next_state.node_ids_to_values.len()
+                    > states[*current].node_ids_to_values.len()
                 {
-                    // Only record a new snapshot if the step actually resolved
-                    // more nodes, so a dead `Next` press does not grow history.
-                    if next_state.node_ids_to_values.len()
-                        > states[*current].node_ids_to_values.len()
-                    {
-                        states.truncate(*current + 1);
-                        states.push(next_state);
-                        *current += 1;
-                    }
+                    states.truncate(*current + 1);
+                    states.push(next_state);
+                    *current += 1;
                 }
             }
-            Some(Err(errors)) => {
-                eval.phase = EvalPhase::ErrorModal(errors.join("\n"));
-            }
-            None => {}
         }
+        Some(Err(errors)) => {
+            eval.phase = EvalPhase::ErrorModal(errors.join("\n"));
+        }
+        None => {}
     }
 }
 
@@ -6299,11 +6476,21 @@ fn handle_full_run_button(
     diagnostics: Res<Diagnostics>,
     mut open: ResMut<DiagnosticsOpen>,
 ) {
-    if !interaction_q.iter().any(|i| *i == Interaction::Pressed) {
-        return;
+    if interaction_q.iter().any(|i| *i == Interaction::Pressed) {
+        request_run_to_end(&mut eval, &state, &diagnostics, &mut open);
     }
+}
+
+/// What `▶▌` says, and `Shift+e` from NORMAL and `Ctrl+Shift+l` in EVALUATE
+/// with it: begin a run if none is going, and wish it to its end.
+fn request_run_to_end(
+    eval: &mut EvalState,
+    state: &GraphState,
+    diagnostics: &Diagnostics,
+    open: &mut DiagnosticsOpen,
+) {
     if matches!(eval.phase, EvalPhase::Idle) {
-        begin_evaluation(&mut eval, &state, &diagnostics, &mut open);
+        begin_evaluation(eval, state, diagnostics, open);
         // A graph that will not run must not be left with a standing wish to
         // run to its end: the wish would be granted the moment the last hole
         // was filled, by a press nobody made.
@@ -8470,6 +8657,75 @@ impl Default for DiagnosticsOpen {
 #[derive(Component)]
 struct DiagnosticsPanel;
 
+/// A start from the keyboard that the graph's errors refused, being said.
+///
+/// The mouse needs no such thing: the press lands on `▶`, a hand's width
+/// below the list, and the list unfolding is in plain sight of it. A key is
+/// struck with the eyes on the caret, anywhere on the screen, and a refusal
+/// that only unfolds a panel in the corner — or unfolds nothing, because it
+/// already was — is a key that seemed to do nothing. So the list blinks.
+///
+/// `None` while quiet; otherwise when the refusal was. A second refusal
+/// restarts it rather than being lost inside the first.
+#[derive(Resource, Default)]
+struct DiagnosticsAlarm {
+    since: Option<f32>,
+}
+
+/// How many times the list blinks, and how long one blink is, on and off.
+/// Three quick ones: enough to catch the eye from across the screen, over
+/// before it turns into a light that has to be waited out.
+const ALARM_BLINKS: u32 = 3;
+const ALARM_PERIOD_SECONDS: f32 = 0.3;
+
+/// Whether a start asked for now would be refused for the graph's errors.
+/// Asked *before* asking, because a refusal leaves no trace in the phase —
+/// `begin_evaluation` returns and the graph stays Idle, as it was.
+fn start_refused(eval: &EvalState, diagnostics: &Diagnostics) -> bool {
+    matches!(eval.phase, EvalPhase::Idle) && diagnostics.blocking()
+}
+
+/// The alarm's only writer of the box's border and the list's fill: lit in
+/// the error red for the first half of each period, back to rest after the
+/// last. Written only when the answer changes, so a quiet alarm costs a
+/// comparison a frame.
+fn paint_diagnostics_alarm(
+    time: Res<Time>,
+    mut alarm: ResMut<DiagnosticsAlarm>,
+    mut border_q: Query<&mut BorderColor, With<RunPanel>>,
+    mut fill_q: Query<&mut BackgroundColor, With<DiagnosticsPanel>>,
+) {
+    let now = time.elapsed_secs();
+    let lit = match alarm.since {
+        None => false,
+        Some(since) => {
+            let t = now - since;
+            if t >= ALARM_BLINKS as f32 * ALARM_PERIOD_SECONDS {
+                alarm.since = None;
+                false
+            } else {
+                (t % ALARM_PERIOD_SECONDS) < ALARM_PERIOD_SECONDS / 2.0
+            }
+        }
+    };
+    let red = severity_color(lint::Severity::Error);
+    let (border, fill) = if lit {
+        (BorderColor::all(red), red.with_alpha(0.22))
+    } else {
+        (BorderColor::all(RUN_PANEL_BORDER), Color::NONE)
+    };
+    for mut b in border_q.iter_mut() {
+        if *b != border {
+            *b = border;
+        }
+    }
+    for mut f in fill_q.iter_mut() {
+        if f.0 != fill {
+            f.0 = fill;
+        }
+    }
+}
+
 /// On every row and heading the panel rebuilds, so the sweep that clears them
 /// cannot reach the other panels' rows. Same reason `EditorPanelEntity` exists.
 #[derive(Component)]
@@ -8779,12 +9035,13 @@ const BOTTOM_CHROME_MARGIN: f32 = 12.0;
 /// folded is a control the user has to unfold something to reach.
 ///
 /// A row spanning the window with its content centred, so what stands in it
-/// can change width without anything being measured. The two halves sit flush
-/// and are rounded only on their outer edge, so the pair reads as one widget
-/// with two states rather than as two buttons. No rule between them: one half
-/// is always on, and the fill it carries draws the seam.
+/// can change width without anything being measured. The three segments sit
+/// flush and only the outer two are rounded, on their outer edge, so the row
+/// reads as one widget with three states rather than as three buttons. No rule
+/// between them: one segment is always on, and the fill it carries draws the
+/// seam.
 ///
-/// `EditorChrome` goes on the row and stays off the three inside it —
+/// `EditorChrome` goes on the row and stays off the four inside it —
 /// `sync_mode_toggles` is the only writer of their `display`, and two writers
 /// flicker on the frame they disagree.
 fn spawn_mode_display(mut commands: Commands, ui_font: Res<UiFont>) {
@@ -8811,7 +9068,8 @@ fn spawn_mode_display(mut commands: Commands, ui_font: Res<UiFont>) {
         .with_children(|row| {
             for (mode, label, radius) in [
                 (EditorMode::Normal, "NORMAL", BorderRadius::left(RADIUS)),
-                (EditorMode::Insert, "INSERT", BorderRadius::right(RADIUS)),
+                (EditorMode::Insert, "INSERT", BorderRadius::ZERO),
+                (EditorMode::Evaluate, "EVALUATE", BorderRadius::right(RADIUS)),
             ] {
                 row.spawn((
                     Button,
@@ -8827,7 +9085,7 @@ fn spawn_mode_display(mut commands: Commands, ui_font: Res<UiFont>) {
                     ));
                 });
             }
-            // What stands in the same place while an evaluation runs, alone
+            // What stands in the same place while the camera explores, alone
             // and rounded all round. A bare `Button` for the reason the panels
             // carry one: it is what `pick_cells`' `over_ui` test sees, so a
             // click that lands on it doesn't reach the cell behind it.
@@ -8835,14 +9093,13 @@ fn spawn_mode_display(mut commands: Commands, ui_font: Res<UiFont>) {
                 Button,
                 segment(BorderRadius::all(RADIUS), Display::None),
                 BackgroundColor(CONTROL_REST),
-                EvalModeLabel,
+                ExploreModeLabel,
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("EVALUATE"),
+                    Text::new("EXPLORE"),
                     text_font(&ui_font.0, 14.0),
                     TextColor(Color::srgb(0.85, 0.85, 0.9)),
-                    EvalModeText,
                 ));
             });
         });
@@ -9059,7 +9316,9 @@ fn handle_which_key_click(
 #[allow(clippy::too_many_arguments)]
 fn sync_which_key(
     mut commands: Commands,
-    mode: Res<EditorMode>,
+    // One parameter for the two, because a system takes sixteen and this one
+    // had them all already. They are one question anyway: `mode_now`'s.
+    (mode, eval): (Res<EditorMode>, Res<EvalState>),
     state: Res<GraphState>,
     pick: Res<PickState>,
     prompt: Res<InsertPrompt>,
@@ -9075,8 +9334,9 @@ fn sync_which_key(
     content_q: Query<Entity, With<WhichKeyEntity>>,
     mut cache: Local<WhichKeyFingerprint>,
 ) {
+    let mode = mode_now(*mode, &eval);
     let context = keymap::context(
-        *mode,
+        mode,
         &state,
         &pick,
         &prompt,
@@ -9084,9 +9344,10 @@ fn sync_which_key(
         alt_held(&keys),
         exploring(&orbit),
     );
-    let mode_word = match *mode {
+    let mode_word = match mode {
         EditorMode::Normal => "NORMAL",
         EditorMode::Insert => "INSERT",
+        EditorMode::Evaluate => "EVALUATE",
     };
     let place = keymap::place(&context);
 
@@ -9371,13 +9632,16 @@ fn paint_edge_hop(
     }
 }
 
-/// The mode control's only writer: which half is on, which one the mouse is
-/// over, and whether either is offered at all.
+/// The mode control's only writer: which segment is on, which one the mouse
+/// is over, and whether any is offered at all.
 ///
 /// Green stays the colour that means INSERT — it only moves from the word into
-/// the half the word stands in. The half that is already on does not answer to
-/// hover: a click on it does nothing, and a control that lights up under the
-/// cursor promises that it would.
+/// the segment the word stands in. EVALUATE is the yellow the run's values are
+/// written in (`VALUE_LABEL_COLOR`), so the segment and the labels in the scene
+/// say "this is the run" in one colour. The segment that is already on does
+/// not answer to hover: a click on it does nothing, and a control that lights
+/// up under the cursor promises that it would. Nor does INSERT while a run is
+/// on screen, for the same reason — `handle_mode_toggle` does not answer it.
 ///
 /// Nothing about the camera here any more. The free camera does suspend the
 /// guarantees the bound one gives, and this used to say so — but the view
@@ -9394,45 +9658,30 @@ fn sync_mode_toggles(
             &mut BackgroundColor,
             &Children,
         ),
-        Without<EvalModeLabel>,
+        Without<ExploreModeLabel>,
     >,
-    mut eval_label_q: Query<&mut Node, With<EvalModeLabel>>,
-    mut eval_text_q: Query<&mut Text, With<EvalModeText>>,
+    mut explore_label_q: Query<&mut Node, With<ExploreModeLabel>>,
     mut text_color_q: Query<&mut TextColor>,
     orbit: Res<camera::OrbitCamera>,
 ) {
-    // An evaluation owns the graph, so it owns the mode with it: neither half
-    // is offered, and the word that stands there instead says whose it is.
-    // Exploring owns it for the other reason — the graph is read-only, so
-    // there is no mode to be in — and says so in the same place.
-    let taken = if is_evaluating(&eval) {
-        Some("EVALUATE")
-    } else if exploring(&orbit) {
-        Some("EXPLORE")
-    } else {
-        None
-    };
-    let evaluating = taken.is_some();
-    let halves = if evaluating {
+    // Exploring takes the mode away — the graph is read-only, so there is no
+    // mode to be in — and says so in the control's place.
+    let explore = exploring(&orbit);
+    let segments = if explore {
         Display::None
     } else {
         Display::Flex
     };
-    if let Some(word) = taken {
-        for mut text in eval_text_q.iter_mut() {
-            if text.0 != word {
-                text.0 = word.to_string();
-            }
-        }
-    }
+    let now = mode_now(*mode, &eval);
     for (toggle, interaction, mut node, mut bg, children) in toggle_q.iter_mut() {
-        if node.display != halves {
-            node.display = halves;
+        if node.display != segments {
+            node.display = segments;
         }
         let Ok(mut text_color) = text_color_q.get_mut(children[0]) else {
             continue;
         };
-        let (fill, tint) = if toggle.0 == *mode {
+        let offered = !(now == EditorMode::Evaluate && toggle.0 == EditorMode::Insert);
+        let (fill, tint) = if toggle.0 == now {
             match toggle.0 {
                 EditorMode::Normal => (
                     Color::srgba(0.28, 0.28, 0.36, 0.95),
@@ -9444,7 +9693,10 @@ fn sync_mode_toggles(
                     Color::srgba(0.16, 0.34, 0.22, 0.95),
                     Color::srgb(0.35, 0.85, 0.55),
                 ),
+                EditorMode::Evaluate => (Color::srgba(0.34, 0.31, 0.10, 0.95), VALUE_LABEL_COLOR),
             }
+        } else if !offered {
+            (CONTROL_REST, INK_DIM.with_alpha(0.4))
         } else {
             match *interaction {
                 Interaction::Hovered | Interaction::Pressed => (CONTROL_HOT, INK_BRIGHT),
@@ -9454,14 +9706,14 @@ fn sync_mode_toggles(
         bg.0 = fill;
         *text_color = TextColor(tint);
     }
-    let desired = if evaluating {
+    let label = if explore {
         Display::Flex
     } else {
         Display::None
     };
-    for mut node in eval_label_q.iter_mut() {
-        if node.display != desired {
-            node.display = desired;
+    for mut node in explore_label_q.iter_mut() {
+        if node.display != label {
+            node.display = label;
         }
     }
 }
@@ -9867,8 +10119,8 @@ fn text_input_focus(
     //
     // Enter counts as well as Escape: both mean "done here", and a field that
     // keeps focus keeps `keyboard_captured` true, which would leave the graph
-    // deaf to `hjkl` until something was clicked. In a modal Enter stays
-    // inert — there the buttons commit.
+    // deaf to `hjkl` until something was clicked. In a modal Enter does not
+    // unfocus — it answers the modal, and that is `handle_modal_keys`'.
     let finished = key_events
         .read()
         .filter(|ev| ev.state == bevy::input::ButtonState::Pressed)
@@ -10148,15 +10400,19 @@ fn trigger_camera_focus_on_selection_change(
 }
 
 /// True while something other than the graph owns the keyboard: a modal's text
-/// field, a modal, or a running evaluation. Mode switching and the INSERT-mode
-/// inserts stay out of the way then — otherwise `i` would both type an `i` and
-/// change the mode.
+/// field, or a modal. Mode switching and the INSERT-mode inserts stay out of
+/// the way then — otherwise `i` would both type an `i` and change the mode.
+///
+/// A running evaluation is no longer in here. It used to be, and the keyboard
+/// went dead for as long as a run was on screen; a run is a mode now,
+/// EVALUATE, and what it lets through is the table's to say (`keymap`), the
+/// way it is for NORMAL and INSERT.
 ///
 /// The editor itself never appears here any more: its one text field was the
 /// Input's name, and that is typed into the prompt now, which is deliberately
 /// not a `TextInput` precisely so it does not capture.
 fn keyboard_captured(text_inputs: &Query<&TextInput>, eval: &EvalState) -> bool {
-    modal_is_open(eval) || is_evaluating(eval) || text_inputs.iter().any(|input| input.focused)
+    modal_is_open(eval) || text_inputs.iter().any(|input| input.focused)
 }
 
 /// Whether `Alt` is down, and with it whether the six navigation keys read the
@@ -10233,8 +10489,9 @@ fn apply_room_insert(
 /// rather than left standing: a message survives two updates, so keys struck
 /// under the guard would otherwise fire once it lifts — and a field's text
 /// would land in the prompt. There are no exceptions left: the editor's own
-/// text field is gone, so whatever owns the keyboard is a modal or an
-/// evaluation, and neither is a mode to leave.
+/// text field is gone, so whatever owns the keyboard is a modal, which is not
+/// a mode to leave. A run is not among them any more — it is EVALUATE, and the
+/// table answers for it like for any other mode.
 fn handle_editor_keys(
     mut key_events: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -10270,11 +10527,10 @@ fn handle_editor_keys(
         if captured || aiming {
             // Nothing in the editor takes the keyboard any more — every
             // property is typed into the prompt, which deliberately is not a
-            // text field — so what is left owning it is a modal and a running
-            // evaluation, neither of which belongs to the editor at all. The
-            // batch is walked rather than left standing, because a message
-            // survives two updates and would otherwise fire once the guard
-            // lifts.
+            // text field — so what is left owning it is a modal, which does
+            // not belong to the editor at all. The batch is walked rather than
+            // left standing, because a message survives two updates and would
+            // otherwise fire once the guard lifts.
             //
             // `Alt` is the second owner and the only one inside the editor: it
             // is reading the wiring, and this pass would answer the same keys
@@ -10289,7 +10545,7 @@ fn handle_editor_keys(
         // behind it in the same batch. A context hoisted out of this loop
         // would answer every key in a burst with the state the burst began in.
         let context = keymap::context(
-            *mode,
+            mode_now(*mode, &eval),
             &state,
             &pick,
             &prompt,
@@ -10571,8 +10827,143 @@ fn handle_editor_keys(
             // than breaking: nothing was touched, so the rest of the batch is
             // still about the graph it was struck against.
             keymap::Action::CaretStep | keymap::Action::ShoveNode | keymap::Action::Hop => {}
+            // EVALUATE's keys, and the two in NORMAL that lead into it. They
+            // are `handle_eval_keys`', which holds the run and runs after this;
+            // this system holds the editing, and borrowing the run here as well
+            // would give it more parameters than a system may take.
+            //
+            // The steps fall through, for the reason the row above does:
+            // nothing of the graph or the mode was touched. The three that
+            // change the mode break, because the rest of the batch was struck
+            // against the mode they leave — an `i` behind an `e` must not open
+            // INSERT under the run the `e` is about to begin.
+            keymap::Action::StepNext | keymap::Action::StepBack | keymap::Action::StepToStart => {}
+            keymap::Action::EnterEvaluate
+            | keymap::Action::RunToEnd
+            | keymap::Action::LeaveEvaluate => break,
         }
     }
+}
+
+/// EVALUATE's keys, and the two that lead into it from NORMAL — the run's half
+/// of the table, answered on a cursor of its own the way `handle_arrow_keys`
+/// answers the caret's.
+///
+/// Every arm calls what the matching button calls, so a key and the control
+/// beside it cannot come to mean two different things: `begin_evaluation` for
+/// `e` and `▶`, `request_run_to_end` for `Shift+e`, `Ctrl+Shift+l` and `▶▌`,
+/// and the step functions for `◀`, `▶` and `■`.
+///
+/// The context is asked afresh per message, as `handle_editor_keys` asks it:
+/// the `e` at the head of a burst turns the rest of it into EVALUATE's keys.
+///
+/// One thing the keys do that the buttons do not: a start the graph's errors
+/// refuse sets the list blinking (`DiagnosticsAlarm` says why only here).
+#[allow(clippy::too_many_arguments)]
+fn handle_eval_keys(
+    mut key_events: MessageReader<KeyboardInput>,
+    keys: Res<ButtonInput<KeyCode>>,
+    text_inputs: Query<&TextInput>,
+    mut eval: ResMut<EvalState>,
+    mode: Res<EditorMode>,
+    state: Res<GraphState>,
+    pick: Res<PickState>,
+    prompt: Res<InsertPrompt>,
+    draft: Res<DraftState>,
+    orbit: Res<camera::OrbitCamera>,
+    diagnostics: Res<Diagnostics>,
+    mut open: ResMut<DiagnosticsOpen>,
+    mut alarm: ResMut<DiagnosticsAlarm>,
+    time: Res<Time>,
+) {
+    let mods = keymap::Mods {
+        shift: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
+        ctrl: keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight),
+    };
+    let aiming = alt_held(&keys);
+    for ev in key_events.read() {
+        if ev.state != bevy::input::ButtonState::Pressed {
+            continue;
+        }
+        // Inside the loop, unlike `handle_editor_keys`' guard: a step that
+        // fails opens the error modal, and the keys behind it in the batch
+        // belong to that modal from then on.
+        if keyboard_captured(&text_inputs, &eval) {
+            continue;
+        }
+        let context = keymap::context(
+            mode_now(*mode, &eval),
+            &state,
+            &pick,
+            &prompt,
+            &draft,
+            aiming,
+            exploring(&orbit),
+        );
+        let Some((action, binding)) = keymap::resolve(&context, &ev.logical_key, mods) else {
+            continue;
+        };
+        if binding.once && ev.repeat {
+            continue;
+        }
+        match action {
+            keymap::Action::EnterEvaluate | keymap::Action::RunToEnd => {
+                if start_refused(&eval, &diagnostics) {
+                    alarm.since = Some(time.elapsed_secs());
+                }
+                if action == keymap::Action::EnterEvaluate {
+                    begin_evaluation(&mut eval, &state, &diagnostics, &mut open);
+                } else {
+                    request_run_to_end(&mut eval, &state, &diagnostics, &mut open);
+                }
+            }
+            keymap::Action::StepNext => step_next(&mut eval, &state),
+            keymap::Action::StepBack => step_back(&mut eval),
+            keymap::Action::StepToStart => step_to_start(&mut eval),
+            keymap::Action::LeaveEvaluate => leave_evaluation(&mut eval),
+            // Everything else is the editor's, the caret's or the wiring's.
+            _ => {}
+        }
+    }
+}
+
+/// A run started from INSERT leaves INSERT first — the same leaving `Escape`
+/// does, so a half-built node goes and an edge being aimed is let go.
+///
+/// Reactive rather than written into each way of starting a run, because there
+/// are five of them — `e`, `Shift+e`, `▶`, `▶▌` and the control's EVALUATE
+/// half — and the buttons are pressable in INSERT. It is what keeps
+/// `EditorMode`'s promise that the resource holds NORMAL while a run is on
+/// screen, which is the mode the run hands back.
+///
+/// The values modal counts as on the way: the graph has to stand still while
+/// its Inputs are being answered for, not change under the modal the moment
+/// it closes.
+#[allow(clippy::too_many_arguments)]
+fn yield_insert_to_run(
+    eval: Res<EvalState>,
+    mut state: ResMut<GraphState>,
+    mut pick: ResMut<PickState>,
+    mut prompt: ResMut<InsertPrompt>,
+    mut pending: ResMut<PendingNode>,
+    mut draft: ResMut<DraftState>,
+    mut mode: ResMut<EditorMode>,
+    mut rebuild: ResMut<NeedsRebuild>,
+) {
+    if *mode != EditorMode::Insert
+        || !matches!(eval.phase, EvalPhase::InputPrompt { .. } | EvalPhase::Running { .. })
+    {
+        return;
+    }
+    leave_insert_mode(
+        &mut state,
+        &mut pick,
+        &mut prompt,
+        &mut pending,
+        &mut draft,
+        &mut mode,
+        &mut rebuild,
+    );
 }
 
 /// What a keyboard draft opens on, and what it may reach.
@@ -10837,8 +11228,9 @@ fn handle_arrow_keys(
     draft: Res<DraftState>,
     orbit: Res<camera::OrbitCamera>,
 ) {
-    // INSERT mode freezes the caret: the keys belong to NORMAL, and moving
-    // a node (Ctrl+key) is a NORMAL operation too. The letters are dropped
+    // INSERT mode freezes the caret: the keys belong to NORMAL and EVALUATE,
+    // and moving a node (Ctrl+key) is a NORMAL operation — the table refuses
+    // it in EVALUATE, where `Ctrl` steps the run. The letters are dropped
     // along with the guard, so a key struck under it doesn't fire once it
     // lifts.
     //
@@ -10847,8 +11239,7 @@ fn handle_arrow_keys(
     // rather than from the message — walked straight past it: typing in a
     // field, Left and Right moved the text cursor *and* the caret, and the
     // travelling caret pulled the panel out from under the typist.
-    if is_evaluating(&eval) || *mode == EditorMode::Insert || keyboard_captured(&text_inputs, &eval)
-    {
+    if *mode == EditorMode::Insert || keyboard_captured(&text_inputs, &eval) {
         key_events.clear();
         return;
     }
@@ -10898,9 +11289,10 @@ fn handle_arrow_keys(
     let Some(struck) = arrow.or(letter) else {
         return;
     };
-    // `Alt` is off by the guard above, so the context is NORMAL's.
+    // `Alt` is off by the guard above, so the context is NORMAL's or
+    // EVALUATE's.
     let context = keymap::context(
-        *mode,
+        mode_now(*mode, &eval),
         &state,
         &pick,
         &prompt,
@@ -11316,16 +11708,13 @@ fn handle_edge_hop_keys(
     draft: Res<DraftState>,
     orbit: Res<camera::OrbitCamera>,
 ) {
-    // The gates the caret's own keys go through, and the key itself. A run
-    // owns the graph, INSERT owns the keyboard, a focused field owns the
-    // letters — and the grip goes with any of them, so nothing is left lit on
-    // a picture the user has moved on from.
+    // The gates the caret's own keys go through, and the key itself. INSERT
+    // owns the keyboard, a modal or a focused field owns the letters — and the
+    // grip goes with any of them, so nothing is left lit on a picture the user
+    // has moved on from. A run is not a gate any more: following an edge
+    // changes nothing, and following the data is what a run is looked at for.
     let held = alt_held(&keys);
-    if !held
-        || is_evaluating(&eval)
-        || *mode != EditorMode::Normal
-        || keyboard_captured(&text_inputs, &eval)
-    {
+    if !held || *mode != EditorMode::Normal || keyboard_captured(&text_inputs, &eval) {
         if hop.from.is_some() {
             hop.release();
         }
@@ -11371,7 +11760,7 @@ fn handle_edge_hop_keys(
     // the reach below reads it as the request for a preview that it is.
     let direction = arrow.or(letter).and_then(|struck| {
         let context = keymap::context(
-            *mode,
+            mode_now(*mode, &eval),
             &state,
             &pick,
             &prompt,
@@ -12352,6 +12741,7 @@ fn main() {
         .init_resource::<guide::Guides>()
         .init_resource::<Diagnostics>()
         .init_resource::<DiagnosticsOpen>()
+        .init_resource::<DiagnosticsAlarm>()
         .init_resource::<MenuOpen>()
         .init_resource::<WhichKeyOpen>()
         .add_systems(
@@ -12429,10 +12819,19 @@ fn main() {
                     // last: it re-seeds the prompt when the addressed property
                     // changes, and running it before the keys would wipe what
                     // was typed in the same frame the caret was moved.
+                    // `handle_eval_keys` right behind the editor's keys: the
+                    // two read one batch on two cursors, and the editor's
+                    // stops at a key that changes the mode, which only holds
+                    // if the run's half reads the batch after it. Then the
+                    // INSERT a run was started from is left, before the seed
+                    // projects the mode onto the prompt.
                     (
                         handle_editor_keys,
+                        handle_eval_keys,
+                        yield_insert_to_run,
                         text_input_focus,
                         text_input_keyboard,
+                        handle_modal_keys,
                         sync_prompt_seed,
                     )
                         .chain(),
@@ -12476,6 +12875,9 @@ fn main() {
                 paint_hover,
                 sync_mode_toggles,
                 blink_caret,
+                // Unordered for the caret's reason: a resource and the wall
+                // clock decide it, and a refusal set this frame lights next.
+                paint_diagnostics_alarm,
                 // On the same clock as the caret's own blink, and unordered
                 // beside it for the same reason `paint_hover` is: what it
                 // paints is decided by a resource and by the wall clock, not

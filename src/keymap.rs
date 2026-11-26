@@ -148,6 +148,10 @@ pub enum Group {
     Wire,
     Build,
     Text,
+    /// Moving a run along. After the editing groups and before `Mode`, so
+    /// that in EVALUATE the steps stand between the movement keys above them
+    /// and the `Escape` that ends the run below them.
+    Run,
     Mode,
     Pointer,
 }
@@ -214,6 +218,23 @@ pub enum Action {
     OpenRow,
     /// Build whatever the lit row of the suggestion list names.
     CommitRow,
+    /// Begin a run on step 0 — by way of the values modal, where there are
+    /// Inputs to answer for — and enter EVALUATE with it. `▶` on an idle graph.
+    EnterEvaluate,
+    /// Reach the end of the run, beginning one first if none is going. `▶▌`,
+    /// which means the same thing on both sides of the mode switch, and so
+    /// does this: `Shift+e` from NORMAL and `Ctrl+Shift+l` inside EVALUATE
+    /// resolve to it alike.
+    RunToEnd,
+    /// One step on. `▶` while running.
+    StepNext,
+    /// One step back. `◀`.
+    StepBack,
+    /// Back to step 0, the run kept: what `Ctrl+Shift+l` is to `Ctrl+l`, this
+    /// is to `Ctrl+h`. No button has it.
+    StepToStart,
+    /// End the run and go back to NORMAL. `■`.
+    LeaveEvaluate,
 }
 
 /// One key, what it does, and where it is alive.
@@ -250,16 +271,33 @@ pub struct Binding {
 // The predicates, named rather than written as closures at each row. A table
 // of thirty closures is a table nobody proof-reads.
 
+/// One of the two modes in which the caret walks the graph rather than writes
+/// into it: NORMAL, and EVALUATE, which is NORMAL with the edits taken away
+/// and a run put in their place.
+fn walks(c: &Context) -> bool {
+    matches!(c.mode, crate::EditorMode::Normal | crate::EditorMode::Evaluate)
+}
+
 fn normal(c: &Context) -> bool {
     c.mode == crate::EditorMode::Normal && !c.aiming
 }
 
+/// NORMAL or EVALUATE, with the keyboard on the grid rather than the wiring.
+///
+/// What the movement rows ask, so that a run can be looked at from wherever
+/// the caret is taken: the values stand on the nodes, and the keys that reach
+/// a node are the same keys whether the graph is being built or run.
+fn looking(c: &Context) -> bool {
+    walks(c) && !c.aiming
+}
+
 /// NORMAL, and the graph is there to be changed.
 ///
-/// The split is between walking and writing: `normal` keeps the four movement
-/// keys and `Tab`, which read the graph and move the caret; this carries the
-/// three that alter it — `i`, `Delete`, and the shove, which is a move of a
-/// node and not of the caret.
+/// The split is between walking and writing: `looking` keeps the four
+/// movement keys and `Tab`, which read the graph and move the caret; this
+/// carries the three that alter it — `i`, `Delete`, and the shove, which is a
+/// move of a node and not of the caret. EVALUATE has none of them, which is
+/// what frees `Ctrl` for the steps.
 fn editing(c: &Context) -> bool {
     normal(c) && !c.read_only
 }
@@ -269,9 +307,19 @@ fn force_armed(c: &Context) -> bool {
     editing(c) && c.force_armed
 }
 
-/// `Alt` is down and the caret is reading the wiring.
+/// EVALUATE, with the keyboard on the grid.
+///
+/// Not under `Alt`, for the reason every NORMAL row steps aside for it: the
+/// held key hands the six directions to the wiring, and the panel shows that
+/// layer alone. `Ctrl+Alt+h` hops, the way `Alt+h` does.
+fn evaluating(c: &Context) -> bool {
+    c.mode == crate::EditorMode::Evaluate && !c.aiming
+}
+
+/// `Alt` is down and the caret is reading the wiring — in either of the modes
+/// that walk, since following an edge changes nothing.
 fn walking(c: &Context) -> bool {
-    c.mode == crate::EditorMode::Normal && c.aiming
+    walks(c) && c.aiming
 }
 
 fn on_anchor(c: &Context) -> bool {
@@ -344,8 +392,11 @@ fn quoting(c: &Context) -> bool {
     insert_text(c) && !c.prompt_empty && c.in_quote
 }
 
-fn always(_: &Context) -> bool {
-    true
+/// Wherever the editor panel stands: NORMAL and INSERT, not EVALUATE. A run
+/// hides the panel (`sync_editor_panel`), and `Tab` walking rows nobody can
+/// see would move the caret by a rule nobody can see either.
+fn paneled(c: &Context) -> bool {
+    c.mode != crate::EditorMode::Evaluate
 }
 
 /// The pointer's own rows, wherever a drag is not already under way.
@@ -362,6 +413,13 @@ fn pointing(c: &Context) -> bool {
 /// The pointer, where it may also change something.
 fn pointing_editing(c: &Context) -> bool {
     pointing(c) && !c.read_only
+}
+
+/// The pointer, where it may draw an edge: not in EVALUATE, which takes the
+/// edits away from the mouse as it does from the keyboard. The wheel and the
+/// `Ctrl`-orbit stay, because neither changes the graph — they only look.
+fn pointing_wiring(c: &Context) -> bool {
+    pointing_editing(c) && c.mode != crate::EditorMode::Evaluate
 }
 
 /// The camera has the mouse outright, so the gestures need no modifier.
@@ -510,6 +568,49 @@ fn act_leave(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
     is(key, &bevy::input::keyboard::Key::Escape).then_some(Action::LeaveInsert)
 }
 
+/// `e`, and only the lowercase one: `Shift` is the next row's. Not under
+/// `Ctrl` either, so that a `Ctrl+e` the browser or the desktop wants for
+/// itself does not start a run on the way past.
+fn act_enter_evaluate(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    (!m.ctrl && character(key) == Some("e")).then_some(Action::EnterEvaluate)
+}
+
+/// `Shift+e`. Shift reports the uppercase letter, so that is what is asked
+/// for — and a Caps Lock `E` is therefore this row too, which is the same
+/// letter struck the same way.
+fn act_full_evaluate(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    (!m.ctrl && character(key) == Some("E")).then_some(Action::RunToEnd)
+}
+
+/// `Ctrl+h` and `Ctrl+l`, and the arrows that fold onto them: along the
+/// evaluation order, which is the axis `h` and `l` already walk in space.
+fn act_step(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    if !m.ctrl || m.shift {
+        return None;
+    }
+    match nav(key) {
+        Some('l') => Some(Action::StepNext),
+        Some('h') => Some(Action::StepBack),
+        _ => None,
+    }
+}
+
+/// `Ctrl+Shift+h` and `Ctrl+Shift+l`: all the way, either way.
+fn act_step_far(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    if !m.ctrl || !m.shift {
+        return None;
+    }
+    match nav(key) {
+        Some('l') => Some(Action::RunToEnd),
+        Some('h') => Some(Action::StepToStart),
+        _ => None,
+    }
+}
+
+fn act_leave_evaluate(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
+    is(key, &bevy::input::keyboard::Key::Escape).then_some(Action::LeaveEvaluate)
+}
+
 /// Everything the keyboard and the pointer mean, in the order the question is
 /// asked. See the module doc: the order is load-bearing.
 pub static BINDINGS: &[Binding] = &[
@@ -518,7 +619,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "h l  \u{2190}\u{2192}",
         says: "step along the evaluation",
         group: Group::Move,
-        when: normal,
+        when: looking,
         acts: act_caret_depth,
         once: true,
     },
@@ -526,7 +627,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "j k  \u{2191}\u{2193}",
         says: "step to the next column",
         group: Group::Move,
-        when: normal,
+        when: looking,
         acts: act_caret_column,
         once: true,
     },
@@ -534,7 +635,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Shift+jk \u{2191}\u{2193}",
         says: "step to the next row",
         group: Group::Move,
-        when: normal,
+        when: looking,
         acts: act_caret_row,
         once: true,
     },
@@ -562,7 +663,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Tab, Shift+Tab",
         says: "walk the panel's rows, caret too",
         group: Group::Move,
-        when: always,
+        when: paneled,
         acts: act_panel_step,
         once: true,
     },
@@ -571,7 +672,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Alt",
         says: "light the strand the next hop takes",
         group: Group::Wire,
-        when: normal,
+        when: looking,
         acts: act_none,
         once: false,
     },
@@ -761,7 +862,81 @@ pub static BINDINGS: &[Binding] = &[
         acts: act_forward_delete,
         once: false,
     },
+    // ── Evaluating ──
+    //
+    // `e` and `i` are the two ways out of NORMAL, and both are `Group::Mode`.
+    // Unlike `i`, these are `once`: the arm does not fall through into a
+    // context where a repeat would mean something else, it opens the values
+    // modal or begins the run, and a second run begun by a held key would be
+    // the first one thrown away.
+    //
+    // `normal` and not `editing`: a run reads the graph and does not change
+    // it, so the read-only camera may start one as well.
+    Binding {
+        keys: "e",
+        says: "evaluate, one step at a time",
+        group: Group::Mode,
+        when: normal,
+        acts: act_enter_evaluate,
+        once: true,
+    },
+    Binding {
+        keys: "Shift+e",
+        says: "evaluate, all the way to the end",
+        group: Group::Mode,
+        when: normal,
+        acts: act_full_evaluate,
+        once: true,
+    },
+    // `Ctrl` is the shove's in NORMAL and is free here, because EVALUATE has
+    // no shove. So the same key that moves a node in space moves the run in
+    // time, and the plain `h l` above keep walking the caret.
+    //
+    // The far rows above the near ones, most-specific first, though the
+    // matchers would tell them apart by `Shift` in either order.
+    Binding {
+        keys: "Ctrl+Shift+l \u{2192}",
+        says: "run to the end",
+        group: Group::Run,
+        when: evaluating,
+        acts: act_step_far,
+        once: true,
+    },
+    Binding {
+        keys: "Ctrl+Shift+h \u{2190}",
+        says: "back to step 0",
+        group: Group::Run,
+        when: evaluating,
+        acts: act_step_far,
+        once: true,
+    },
+    // Not `once`: holding the key scrubs through the run, the way holding `l`
+    // walks the caret.
+    Binding {
+        keys: "Ctrl+l \u{2192}",
+        says: "take the next step",
+        group: Group::Run,
+        when: evaluating,
+        acts: act_step,
+        once: false,
+    },
+    Binding {
+        keys: "Ctrl+h \u{2190}",
+        says: "take the last step back",
+        group: Group::Run,
+        when: evaluating,
+        acts: act_step,
+        once: false,
+    },
     // ── Leaving ──
+    Binding {
+        keys: "Escape",
+        says: "end the run, back to NORMAL",
+        group: Group::Mode,
+        when: evaluating,
+        acts: act_leave_evaluate,
+        once: true,
+    },
     Binding {
         keys: "Escape",
         says: "let the edge go, and leave INSERT",
@@ -826,7 +1001,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Drag anchor",
         says: "draw an edge to the nearest",
         group: Group::Pointer,
-        when: pointing_editing,
+        when: pointing_wiring,
         acts: act_none,
         once: false,
     },
@@ -905,13 +1080,13 @@ pub fn resolve(
 /// What to call this place, given that the mode is already named beside it.
 ///
 /// Only the qualifier, never the mode itself: the pill to the left of this
-/// says NORMAL or INSERT, and a heading that said it a second time would be
-/// the editor talking over itself. Blank where the mode alone is the whole
-/// answer.
+/// says NORMAL, INSERT or EVALUATE, and a heading that said it a second time
+/// would be the editor talking over itself. Blank where the mode alone is the
+/// whole answer.
 pub fn place(context: &Context) -> &'static str {
     match (context.mode, context.aiming, &context.here) {
-        (crate::EditorMode::Normal, true, _) => "walking the wiring",
-        (crate::EditorMode::Normal, false, _) => "",
+        (crate::EditorMode::Normal | crate::EditorMode::Evaluate, true, _) => "walking the wiring",
+        (crate::EditorMode::Normal | crate::EditorMode::Evaluate, false, _) => "",
         (crate::EditorMode::Insert, _, Where::Create) => "build",
         (crate::EditorMode::Insert, _, Where::Connect { .. }) => "wire",
         (crate::EditorMode::Insert, _, Where::Edit(property)) => match property {
