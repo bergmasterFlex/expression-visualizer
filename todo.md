@@ -1208,25 +1208,60 @@ Insert-Mode), das wird live ab H0/H1/H2 gefahren und nicht als Zustand hinterleg
 
 ### Zu tun
 
-- [ ] Button, Modal und Lade-Pfad wie oben. Der Reset teilt sich den Code mit „New".
-- [ ] `src/example.rs` mit dem Katalog (Label, Nummer, Titel, Builder).
-- [ ] **H0–H3** zuerst — sie tragen die meisten Abbildungen und sind der Anlass von §20.
-- [ ] **C**, weil 3.12 ohnehin neu aufgenommen werden muss und 3.14 an derselben Instanz hängt.
-- [ ] **F**, **G**, **B**, **D1/D2**, **E**, **A**.
-- [ ] Je Beispiel gegen die Arbeit prüfen: Knotenzahl (H0: 22, H1: 24, H2/H3: 25), Ausgangstyp,
-      Ergebnis der Läufe (H3: `"3", true, 2 → 228`; `"x", true, 2 → "not a number"`).
-- [ ] **Offen, vor D1/D2 klären:** wie die Kante `String | Integer | Char | Bool | None` im Editor
-      entsteht — ein `Input` deklariert einen Typ. Die Aufnahmen vom 16.09. zeigen, dass es ging;
-      herausfinden, mit welchem Programm, und dasselbe nachbauen.
-- [ ] **Offen, vor E und G klären:** das genaue Programm steht in den Köpfen nur als Muster- und
-      Ergebnisliste. Aus den vorhandenen Aufnahmen (`figures/screenshots/normalisation.png`,
-      `eval-match-*.png`) ablesen, welche Inputs und Zweiginhalte sie haben.
-- [ ] **Entscheiden:** ob 3.17–3.21 und 4.4 H3 verwenden. Empfehlung ja: 3.21 verlangt es
-      ausdrücklich (Hotelrechnung aus Kap. 5 mit verschachteltem Match), 3.19 verlangt Konjunktion
-      **und** einen Match, und ein eigens gebautes Beispiel wäre laut `contextual-clipping.tex`
-      „ein Ausdruck FÜR DIE VORFÜHRUNG". Dann sind es reine Listeneinträge auf H3.
-- [ ] **Entscheiden:** ob „Examples" wie „New" erst bestätigen lässt, dass der aktuelle Graph verloren
-      geht. Empfehlung nein: das Modal *ist* die Rückfrage, es hat einen Abbrechen-Button.
+- [x] Button, Modal und Lade-Pfad wie oben. Der Reset teilt sich den Code mit „New".
+- [x] `src/example.rs` mit dem Katalog (Label, Nummer, Titel, Builder).
+- [x] **H0–H3** zuerst — sie tragen die meisten Abbildungen und sind der Anlass von §20.
+      Dabei das Demoprogramm vereinfacht: der innere Match wählt nur den Preis (`70 | 50`),
+      `nights *` steht einmal dahinter — 22/24/25 statt 25/27/28 Knoten, `05-demo.tex` nachgezogen.
+- [x] **C**, **F**, **B**, **A** — gebaut, Tests grün, Layout am Bild abgenommen (2026-11-26).
+- [x] **G**, **E**, **D1/D2** — gebaut, Tests grün (2026-11-26).
+      D1/D2 teilen sich das Label `fig:notation-typefan`; die Nummer (3.15a/b) unterscheidet sie.
+- [x] Je Beispiel gegen die Arbeit prüfen: Knotenzahl (H0: 22, H1: 24, H2/H3: 25), Ausgangstyp,
+      Ergebnis der Läufe (H3: `"3", true, 2 → 228`; `"x", true, 2 → "not a number"`). Steht als
+      Test in `example.rs`, dazu je ein Lauf für A, C, E, F, G und die Erschöpfung von D1/D2.
+- [x] **Nummern abgeglichen** am 2026-11-26 gegen `main-thesis.aux` vom 23.11.: alle 24 Einträge
+      stimmen (3.5 bis 5.9).
+- [x] **Layout, am Bild abgestimmt (2026-11-24 bis 26).** Weiterhin nur über Editor-Operationen
+      gebaut — der Caret wird auf eine Zelle gesetzt und dort gebaut —, aber die Zelle ist nicht mehr
+      immer die, die `behind` vorschlägt. Regeln, die dabei herausgekommen sind:
+      - Leere Spalten zwischen Knoten, die sich am Schirm sonst überlappen (Inputs, Tunnel, B).
+      - Die Input-Reihenfolge einer Funktion folgt der Lage der Erzeuger, nicht der Schreibweise der
+        Arbeit: so kreuzt keine Kante am Knoten (`guests * nights` in F, `nights * 50`).
+      - Eine Konstante steht direkt vor dem Input, den sie speist, und eine Kette wie die Steuer
+        im Demoprogramm wird von hinten gelegt, damit sie am Ende nicht mit langen Kanten hängt.
+      - Abstand zwischen Arm-Volumina über eine leere Arm-Zeile (`plus_arm_row`, C).
+      Die Pseudo-Schreibweise der Arbeit ist dadurch nicht immer operandengleich — gewollt, sie ist
+      kein Serialisierungsformat.
+- [x] **G geklärt (2026-11-24, aus `eval-match-1.png`, `eval-match-integer.png` und
+      `example-eval-match.tex:10–25`):** unbenannter `Input` (`[0]`) `: String` → Cast `Integer` →
+      `Match` mit Armen `1`, `i`, `n`. Arm `1`: `Constant 70` → Output, der BranchInput liest
+      nichts. Arm `i`: BranchInput direkt → Output. Arm `n`: `Constant 0` → Output. Kein Tunnel.
+      Läufe: `"1"` → 70, `"3"` → 3, beide Panels bei Schritt 3. Das TikZ-Vorgängerprogramm
+      (`1 => 70; Integer => nights*50 + …; None => 0`) gilt NICHT — Kopf und `03:685–687` folgen
+      der Aufnahme.
+- [x] **E geklärt, nur zur Hälfte:** `normalisation.png` zeigt nur das Ende — drei Stränge
+      (Literal `3`, `Integer`, `None`), zwei Zellen heraus. Was der Match liest und was in den Armen
+      steht, zeigt nichts. Kleinstes passendes Programm, wie G: `Input : String` → Cast → `Match`
+      mit Armen `3`, `i`, `n`, jeder BranchInput direkt → Output (ein BranchInput trägt den Typ
+      seines Arms, `infer.rs:769–788`). Der „Reshoot-Vorschlag" im Kopf (`:18–21`) ist nur ein
+      Hinweis auf Duplikate; die einzige konkrete Vier-Arm-Fassung (`3, Integer, Integer, None`)
+      stand in einer verworfenen Caption (Commit `ef8a1b4`). Ein zweites `Integer` müsste
+      errechnet sein, z. B. `neg`.
+- [x] **D1/D2: nicht rekonstruierbar, entschieden am 2026-11-25 für (a).** Kein Commit zwischen 14.09. und den
+      Aufnahmen am 16.09., die PNGs sind eng um den Match geschnitten. Die Fünf-Fall-Kante kann
+      nur der Ausgang eines ersten Match M1 sein (keine Funktion liefert mehr als zwei Fälle, ein
+      Typ-Feld hält einen Typ; Literal-Konstanten zeichnen Linien, das Bild zeigt Bänder).
+      (a) M1 mit Armen `s, i, c, b, n`, je BranchInput → Output — baut heute, kein Lint meldet
+      die unerreichbaren Arme, aber das Programm ist semantisch schief.
+      (b) M1 mit Armen, die wirklich laufen (Tunnel `String`, `charAt`, `=`, …) — ehrlich, aber
+      grösser. Die Abbildung braucht nur, dass die Eingangskante von M2 stimmt.
+- [x] **Entscheiden:** ob 3.17–3.21 und 4.4 H3 verwenden. → Ja, sind Listeneinträge auf H3.
+      3.21 verlangt es ausdrücklich (Hotelrechnung aus Kap. 5 mit verschachteltem Match), 3.19
+      verlangt Konjunktion **und** einen Match, und ein eigens gebautes Beispiel wäre laut
+      `contextual-clipping.tex` „ein Ausdruck FÜR DIE VORFÜHRUNG".
+- [x] **Entscheiden:** ob „Examples" wie „New" erst bestätigen lässt, dass der aktuelle Graph verloren
+      geht. → Nein, so gebaut (`handle_example_option`): das Modal *ist* die Rückfrage, es hat
+      einen Abbrechen-Button.
 - [ ] Nicht Teil davon, aber der nächste Engpass derselben Sitzung: die Kamera. Gleicher Zoom und
       Winkel innerhalb einer Bildstrecke (Anforderung (b) in `05-demo.tex`) ist mit einem Beispiel
       für das Programm noch nicht gegeben. Erst ansehen, wenn es beim Aufnehmen stört.

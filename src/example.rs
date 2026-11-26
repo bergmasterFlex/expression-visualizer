@@ -48,6 +48,50 @@ pub(crate) struct Example {
 /// would be one built for the demonstration rather than for the program.
 pub(crate) const CATALOGUE: &[Example] = &[
     Example {
+        label: "fig:notation-frame",
+        number: "3.5",
+        title: "The three axes, and an expression drawn along them",
+        build: division,
+    },
+    Example {
+        label: "fig:notation-nodekinds",
+        number: "3.11",
+        title: "The five standalone node kinds in 3D",
+        build: standalone_kinds,
+    },
+    Example {
+        label: "fig:notation-nodekinds-match",
+        number: "3.12",
+        title: "A Match with its branches in 3D",
+        build: match_kinds,
+    },
+    Example {
+        label: "fig:walk-branch",
+        number: "3.14",
+        title: "What hands a value into a branch, and what consumes it",
+        build: match_kinds,
+    },
+    // One figure, two programs: the label is shared, the number tells the
+    // panels apart.
+    Example {
+        label: "fig:notation-typefan",
+        number: "3.15a",
+        title: "An exhaustive match",
+        build: typefan_exhaustive,
+    },
+    Example {
+        label: "fig:notation-typefan",
+        number: "3.15b",
+        title: "A match that is not exhaustive",
+        build: typefan_not_exhaustive,
+    },
+    Example {
+        label: "fig:notation-normalisation",
+        number: "3.16",
+        title: "Branch results merging into a normalized sum type",
+        build: normalisation,
+    },
+    Example {
         label: "fig:caret-modes",
         number: "3.17",
         title: "The caret in its two modes",
@@ -76,6 +120,24 @@ pub(crate) const CATALOGUE: &[Example] = &[
         number: "3.21",
         title: "Contextual clipping around the caret",
         build: demo_finished,
+    },
+    Example {
+        label: "fig:eval-before",
+        number: "3.22",
+        title: "The hotel bill before its evaluation",
+        build: hotel_bill,
+    },
+    Example {
+        label: "fig:example-eval-steps",
+        number: "3.23",
+        title: "The bill evaluated in five steps",
+        build: hotel_bill,
+    },
+    Example {
+        label: "fig:example-eval-match",
+        number: "3.24",
+        title: "One step of two runs of the same match",
+        build: eval_match,
     },
     Example {
         label: "fig:implementation-depthcue",
@@ -145,6 +207,10 @@ pub(crate) const CATALOGUE: &[Example] = &[
 //   H2  + the Constant "not a number", not wired yet — 25
 //   H3  + the edge from it to the branch's Output — 25, FINISHED
 
+/// How far behind its own cell a Constant's output anchor stands: the value,
+/// then the anchor (`layout::node_shape`).
+const CONSTANT_REACH: i32 = 1;
+
 /// What the three edits of Chapter 5 need to find again in H0.
 struct DemoStart {
     /// The outer Match's one Pattern, `Integer`. The `None` arm goes below it.
@@ -154,12 +220,15 @@ struct DemoStart {
 /// H0. Columns of the root scope: the three Inputs on the entry row; the cast
 /// and the outer Match behind `nights`.
 ///
-/// Columns of the outer `Integer` branch: `b1`, `guests` (`t2`), the
-/// Constant 3, `isPremium` (`t1`). The tax `nights * guests * 3` runs down the
-/// first two columns, the nested Match stands behind `t1` in the fourth with
-/// `nights * rate` behind it, and the `+` joining both comes behind the deeper
-/// of the two. Each inner branch holds only its rate, so the nested Match
-/// answers `70 | 50`.
+/// Columns of the outer `Integer` branch: `b1`, `guests` (`t2`), three empty
+/// ones, `isPremium` (`t1`). The nested Match stands behind `t1` in the sixth
+/// with `nights * rate` behind it, and the `+` right behind that. The tax
+/// `nights * guests * 3` runs down the first two columns and ends right in
+/// front of the `+`, the 3 in the second column just before `* 3`. Each inner
+/// branch holds only its rate, so the nested Match answers `70 | 50`.
+///
+/// The empty columns, on the entry row and in the branch, are there to keep
+/// the nodes from overlapping on screen.
 fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     let root: Vec<crate::model::node::Id> = vec![];
 
@@ -169,10 +238,15 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     //
     // `guests` stands left of `isPremium`, in the order their Tunnels take in
     // the branch (`t2` before `t1`), so the two edges into it do not cross.
+    // `nights` at x = 0, `guests` at 3, `isPremium` at 5.
     let n2 = s.input(&root, "isPremium", crate::TypeChoice::Bool)?;
-    s.open_column("column for guests", &root, 0)?;
+    for column in ["empty column", "column for guests"] {
+        s.open_column(column, &root, 0)?;
+    }
     let n3 = s.input(&root, "guests", crate::TypeChoice::Int)?;
-    s.open_column("column for nights", &root, 0)?;
+    for column in ["first empty column", "second empty column", "column for nights"] {
+        s.open_column(column, &root, 0)?;
+    }
     let n1 = s.input(&root, "nights", crate::TypeChoice::String)?;
 
     let at = s.behind("n4", &root, &[&n1])?;
@@ -189,23 +263,13 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     // ── The outer `Integer` branch ──
     let outer = vec![p_integer.clone()];
     let b1 = s.branch_input("b1", &outer)?;
-    for column in ["t2", "c3", "t1"] {
+    for column in ["t2", "gap 1 before t1", "gap 2 before t1", "gap 3 before t1", "t1"] {
         s.open_column(&format!("column for {column}"), &outer, 0)?;
     }
     let t2 = s.tunnel(&outer, 1, crate::TypeChoice::Int)?;
     s.wire("guests -> t2", &n3, &t2, 0)?;
-    let c3 = s.constant(&outer, IVec3::new(2, 0, 1), crate::TypeChoice::Int, "3")?;
-    let t1 = s.tunnel(&outer, 3, crate::TypeChoice::Bool)?;
+    let t1 = s.tunnel(&outer, 5, crate::TypeChoice::Bool)?;
     s.wire("isPremium -> t1", &n2, &t1, 0)?;
-
-    let at = s.behind("f3", &outer, &[&b1, &t2])?;
-    let f3 = s.call(&outer, at, "*")?;
-    s.wire("b1 -> f3", &b1, &f3, 0)?;
-    s.wire("t2 -> f3", &t2, &f3, 1)?;
-    let at = s.behind("f4", &outer, &[&f3, &c3])?;
-    let f4 = s.call(&outer, at, "*")?;
-    s.wire("f3 -> f4", &f3, &f4, 0)?;
-    s.wire("c3 -> f4", &c3, &f4, 1)?;
 
     // ── The nested Match on isPremium ──
     let at = s.behind("n6", &outer, &[&t1])?;
@@ -217,14 +281,45 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     for (arm, rate) in [(&p_true, "70"), (&p_false, "50")] {
         build_rate_branch(s, &outer, arm, rate)?;
     }
-    // `b1` stands left of `n6`, so `nights` takes the first input.
+    // `b1` stands left of `n6`, so `nights` takes the first input. One column
+    // left of `n6`, so the rate arrives straight down at the second input.
     let at = s.behind("f1", &outer, &[&n6, &b1])?;
-    let f1 = s.call(&outer, at, "*")?;
+    let f1 = s.call(&outer, IVec3::new(at.x - 1, 0, at.z), "*")?;
     s.wire("b1 -> f1", &b1, &f1, 0)?;
     s.wire("n6 -> f1", &n6, &f1, 1)?;
 
-    let at = s.behind("f5", &outer, &[&f4, &f1])?;
-    let f5 = s.call(&outer, at, "+")?;
+    // ── The tax, laid back to front from the `+` ──
+    //
+    // The `+` comes right behind `nights * rate`; `* 3` right in front of the
+    // `+`, the 3 right in front of the second input of `* 3`, and `f3` as far
+    // back as it goes, its output beside the 3. Each place follows from the
+    // one behind it and the depth of what stands there (`layout::node_shape`):
+    // a call reaches its body and then its output, a Constant its output one
+    // cell behind its value.
+    //
+    // The `+` goes deeper still if the nested Match is too shallow to leave
+    // `f3` behind `b1` and `t2`, where it has to stand for its edges to run
+    // forward.
+    let call_reach = crate::layout::name_body_cells("*") + 1;
+    let tax_chain = 2 * call_reach + 4;
+    let earliest_f3 = s.behind("f3", &outer, &[&b1, &t2])?.z;
+    let z5 = s
+        .behind("f5", &outer, &[&f1])?
+        .z
+        .max(earliest_f3 + tax_chain);
+    let z4 = z5 - 1 - call_reach;
+    let zc = z4 - 1 - CONSTANT_REACH;
+    let z3 = zc - 1 - call_reach;
+
+    let f3 = s.call(&outer, IVec3::new(0, 0, z3), "*")?;
+    s.wire("b1 -> f3", &b1, &f3, 0)?;
+    s.wire("t2 -> f3", &t2, &f3, 1)?;
+    let c3 = s.constant(&outer, IVec3::new(1, 0, zc), crate::TypeChoice::Int, "3")?;
+    let f4 = s.call(&outer, IVec3::new(0, 0, z4), "*")?;
+    s.wire("f3 -> f4", &f3, &f4, 0)?;
+    s.wire("c3 -> f4", &c3, &f4, 1)?;
+
+    let f5 = s.call(&outer, IVec3::new(0, 0, z5), "+")?;
     // The tax first: `f4` stands left of `f1`, so the two edges do not cross.
     s.wire("f4 -> f5", &f4, &f5, 0)?;
     s.wire("f1 -> f5", &f1, &f5, 1)?;
@@ -321,6 +416,338 @@ fn demo_finished(state: &mut crate::GraphState, pick: &mut crate::PickState) -> 
     let p_none = edit_pattern(&mut s, &start)?;
     let c4 = edit_constant(&mut s, &p_none)?;
     edit_edge(&mut s, &p_none, &c4)
+}
+
+// ── The small programs of Chapter 3 ─────────────────────────
+//
+// Each after the comment head of its figure's `.tex`, which names the program
+// and why that one.
+
+/// A, 3.5: `a / b`, two Integers divided. 3.2.1 reads all three axes off it:
+/// the division stands behind both operands in Z, the operands differ in X,
+/// and the two cases of `Integer | None` lie at different Y.
+fn division(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Result<(), String> {
+    let mut s = Session { state, pick };
+    let root: Vec<crate::model::node::Id> = vec![];
+    // Built last to first, as on the demo's entry row: `a` ends up at x = 0
+    // and `b` at x = 2, one empty column between the two Inputs.
+    let b = s.input(&root, "b", crate::TypeChoice::Int)?;
+    s.open_column("column between a and b", &root, 0)?;
+    s.open_column("column for a", &root, 0)?;
+    let a = s.input(&root, "a", crate::TypeChoice::Int)?;
+    let at = s.behind("/", &root, &[&a, &b])?;
+    let quotient = s.call(&root, at, "/")?;
+    s.wire("a -> /", &a, &quotient, 0)?;
+    s.wire("b -> /", &b, &quotient, 1)?;
+    let output = s.output_of("output", &root)?;
+    s.wire("/ -> output", &quotient, &output, 0)
+}
+
+/// B, 3.11: the five kinds that stand on their own, and deliberately the same
+/// five instances as `fig:example-nodekinds`: `Constant 50`, `Input (0)
+/// nights : String`, the Output, `charAt`, and `nights` cast to `Integer`.
+///
+/// Only the cast is wired — its panel is the one in which a band changes its
+/// type. The Output and `charAt` stay open, so their anchors show what they
+/// prescribe and nothing else.
+///
+/// Each kind is cropped on its own, so they stand two empty columns apart
+/// and no node reaches into another's panel: the Constant at x = 0, `charAt`
+/// at x = 3 and 4, `nights` and its cast at x = 9.
+fn standalone_kinds(
+    state: &mut crate::GraphState,
+    pick: &mut crate::PickState,
+) -> Result<(), String> {
+    let mut s = Session { state, pick };
+    let root: Vec<crate::model::node::Id> = vec![];
+    let nights = s.input(&root, "nights", crate::TypeChoice::String)?;
+    for column in 0..9 {
+        s.open_column(&format!("column {column} in front of nights"), &root, 0)?;
+    }
+    s.constant(&root, IVec3::new(0, 0, 1), crate::TypeChoice::Int, "50")?;
+    s.call(&root, IVec3::new(3, 0, 1), "charAt")?;
+    let at = s.behind("cast", &root, &[&nights])?;
+    let cast = s.cast(&root, at, crate::TypeChoice::Int)?;
+    s.wire("nights -> cast", &nights, &cast, 0)
+}
+
+/// C, 3.12 and 3.14: the running example at the rung where the terminal
+/// delivers text, the same instance as `fig:example-nodekinds-match`. `nights`
+/// is cast and matched; the `Integer` branch multiplies it by `guests`, which
+/// comes in through a Tunnel, and the `None` branch answers with the message —
+/// not with `0`, which would be a valid bill over nothing.
+fn match_kinds(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Result<(), String> {
+    let mut s = Session { state, pick };
+    let root: Vec<crate::model::node::Id> = vec![];
+    // `nights` at x = 0, `guests` at x = 3: two empty columns between them.
+    let guests = s.input(&root, "guests", crate::TypeChoice::Int)?;
+    for column in ["first column between", "second column between", "column for nights"] {
+        s.open_column(column, &root, 0)?;
+    }
+    let nights = s.input(&root, "nights", crate::TypeChoice::String)?;
+
+    let at = s.behind("cast", &root, &[&nights])?;
+    let cast = s.cast(&root, at, crate::TypeChoice::Int)?;
+    s.wire("nights -> cast", &nights, &cast, 0)?;
+    let at = s.behind("match", &root, &[&cast])?;
+    let (select, p_integer) = s.match_(&root, at)?;
+    s.ty("pattern Integer", &p_integer, crate::TypeChoice::Int, None)?;
+    s.wire("cast -> match", &cast, &select, 0)?;
+    let output = s.output_of("output", &root)?;
+    s.wire("match -> output", &select, &output, 0)?;
+
+    // `guests` comes in through a Tunnel one column right of the BranchInput,
+    // which is pinned at the branch's origin, so the product takes the
+    // BranchInput first and the two edges into it run side by side.
+    let integer = vec![p_integer.clone()];
+    let number = s.branch_input("Integer branch input", &integer)?;
+    s.open_column("column for the guests tunnel", &integer, 0)?;
+    let guests_in = s.tunnel(&integer, 1, crate::TypeChoice::Int)?;
+    s.wire("guests -> tunnel", &guests, &guests_in, 0)?;
+    let at = s.behind("*", &integer, &[&number, &guests_in])?;
+    let product = s.call(&integer, at, "*")?;
+    s.wire("branch input -> *", &number, &product, 0)?;
+    s.wire("tunnel -> *", &guests_in, &product, 1)?;
+    let integer_output = s.output_of("Integer branch output", &integer)?;
+    s.wire("* -> Integer branch output", &product, &integer_output, 0)?;
+
+    let p_none = s.pattern_below(&root, &p_integer)?;
+    s.ty("pattern None", &p_none, crate::TypeChoice::None, None)?;
+    // One empty row above the `None` arm, so its volume stands clear of the
+    // `Integer` branch and the Tunnel on that branch's wall does not cover it.
+    s.open_arm_row("row above the None arm", &root, &p_none)?;
+    let none = vec![p_none];
+    let message = s.constant(
+        &none,
+        IVec3::new(0, 0, 1),
+        crate::TypeChoice::String,
+        "not a number",
+    )?;
+    let none_output = s.output_of("None branch output", &none)?;
+    s.wire("message -> None branch output", &message, &none_output, 0)
+}
+
+/// F, 3.22 and 3.23: the simplest hotel bill, which 3.3.3 steps for four
+/// nights and two guests to 224 — `nights * 50` is 200, `guests * nights` 8,
+/// times 3 is 24, and the sum 224. No Match: the bill before any case
+/// distinction.
+///
+/// Columns: `guests` at x = 0, `nights` at 2, `nights * 50` at 4 and 5 with
+/// the 50 at 5; 1 and 3 stay empty so the nodes keep apart. Every edge runs
+/// in its own lane, none crosses another:
+/// - `guests * nights` stands behind both Inputs and takes them in the order
+///   they stand;
+/// - the 3 stands directly in front of the second input of `* 3`, which is
+///   two cells deeper than it would stand on its own to make room for it;
+/// - `nights * 50` takes `nights` from two columns over and the 50 straight
+///   down.
+fn hotel_bill(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Result<(), String> {
+    let mut s = Session { state, pick };
+    let root: Vec<crate::model::node::Id> = vec![];
+    // Last to first, every one built at x = 0 and pushed right by the
+    // columns opened after it: the 50, three columns (two for `nights * 50`
+    // to stand clear of `nights`, one for `nights`), `nights`, two columns
+    // (one empty, one for `guests`), `guests`.
+    let fifty = s.constant(&root, IVec3::new(0, 0, 1), crate::TypeChoice::Int, "50")?;
+    for column in ["column for nights * 50", "empty column", "column for nights"] {
+        s.open_column(column, &root, 0)?;
+    }
+    let nights = s.input(&root, "nights", crate::TypeChoice::Int)?;
+    for column in ["empty column", "column for guests"] {
+        s.open_column(column, &root, 0)?;
+    }
+    let guests = s.input(&root, "guests", crate::TypeChoice::Int)?;
+
+    let at = s.behind("guests * nights", &root, &[&guests, &nights])?;
+    let per_guest = s.call(&root, at, "*")?;
+    s.wire("guests -> guests * nights", &guests, &per_guest, 0)?;
+    s.wire("nights -> guests * nights", &nights, &per_guest, 1)?;
+    // Where `* 3` would stand behind the product, the 3 goes instead, in the
+    // product's second column; `* 3` two cells further back.
+    let next = s.behind("3", &root, &[&per_guest])?;
+    let three = s.constant(
+        &root,
+        IVec3::new(next.x + 1, 0, next.z),
+        crate::TypeChoice::Int,
+        "3",
+    )?;
+    let tax = s.call(&root, IVec3::new(next.x, 0, next.z + 2), "*")?;
+    s.wire("guests * nights -> * 3", &per_guest, &tax, 0)?;
+    s.wire("3 -> * 3", &three, &tax, 1)?;
+
+    // Behind `nights` and the 50, its second input in the 50's column.
+    let behind_both = s.behind("nights * 50", &root, &[&nights, &fifty])?;
+    let rate = s.call(&root, IVec3::new(4, 0, behind_both.z), "*")?;
+    s.wire("nights -> nights * 50", &nights, &rate, 0)?;
+    s.wire("50 -> nights * 50", &fifty, &rate, 1)?;
+
+    // The tax stands left of the rate, so it takes the first summand.
+    let at = s.behind("+", &root, &[&tax, &rate])?;
+    let total = s.call(&root, at, "+")?;
+    s.wire("tax -> +", &tax, &total, 0)?;
+    s.wire("rate -> +", &rate, &total, 1)?;
+    let output = s.output_of("output", &root)?;
+    s.wire("+ -> output", &total, &output, 0)
+}
+
+/// The front half G and E share: a nameless text Input, cast to `Integer`,
+/// matched, the Match wired to the program's Output. Answers the Match and its
+/// first, still untyped Pattern.
+fn cast_and_match(
+    s: &mut Session,
+) -> Result<(crate::model::node::Id, crate::model::node::Id), String> {
+    let root: Vec<crate::model::node::Id> = vec![];
+    let text = s.nameless_input(&root, crate::TypeChoice::String)?;
+    let at = s.behind("cast", &root, &[&text])?;
+    let cast = s.cast(&root, at, crate::TypeChoice::Int)?;
+    s.wire("input -> cast", &text, &cast, 0)?;
+    let at = s.behind("match", &root, &[&cast])?;
+    let (select, first) = s.match_(&root, at)?;
+    s.wire("cast -> match", &cast, &select, 0)?;
+    let output = s.output_of("output", &root)?;
+    s.wire("match -> output", &select, &output, 0)?;
+    Ok((select, first))
+}
+
+/// G, 3.24, read off `eval-match-1.png` and `eval-match-integer.png`: arms
+/// `1`, `Integer`, `None`. The `1` arm answers 70 and the `None` arm 0, each
+/// from a Constant, and their BranchInputs read nothing; the `Integer` arm
+/// hands its BranchInput straight to its Output. The two runs, `"1"` and
+/// `"3"`, show that the first arm that takes the value wins.
+///
+/// Not the program of the TikZ drawing this figure replaced, which had the
+/// hotel bill in the `Integer` arm; the capture, the figure's head and 3.3.3
+/// agree on this one.
+fn eval_match(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Result<(), String> {
+    let mut s = Session { state, pick };
+    let root: Vec<crate::model::node::Id> = vec![];
+    let (_, first) = cast_and_match(&mut s)?;
+    let arms = s.arms(
+        &root,
+        &first,
+        &[
+            (crate::TypeChoice::Int, Some("1")),
+            (crate::TypeChoice::Int, None),
+            (crate::TypeChoice::None, None),
+        ],
+    )?;
+    s.answer_with("arm 1", &arms[0], "70")?;
+    s.pass_through("arm Integer", &arms[1])?;
+    s.answer_with("arm None", &arms[2], "0")
+}
+
+/// E, 3.16: three arms whose Outputs produce `3`, `Integer` and `None`, and
+/// two cells leave the Match — the `3` is absorbed by its base type.
+///
+/// The capture shows only the far end; what the Match reads and what stands
+/// in the arms is not in the frame. This is the smallest program that ends
+/// that way, built like G: every arm hands its BranchInput, which carries its
+/// arm's declared type, straight to its Output.
+fn normalisation(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Result<(), String> {
+    let mut s = Session { state, pick };
+    let root: Vec<crate::model::node::Id> = vec![];
+    let (_, first) = cast_and_match(&mut s)?;
+    let arms = s.arms(
+        &root,
+        &first,
+        &[
+            (crate::TypeChoice::Int, Some("3")),
+            (crate::TypeChoice::Int, None),
+            (crate::TypeChoice::None, None),
+        ],
+    )?;
+    for arm in &arms {
+        s.pass_through("arm", arm)?;
+    }
+    Ok(())
+}
+
+/// D1/D2, 3.15: a Match on `String | Integer | Char | Bool | None`, with arms
+/// `s, 3, i, c, true, false, n` (a, exhaustive) or the same without `i` and
+/// `true` (b, not exhaustive).
+///
+/// The five-case edge cannot come from an Input, which declares one type, nor
+/// from a function, none of which answers more than two cases. It is the
+/// output of a first Match whose arms each declare one of the five and hand
+/// their BranchInput on — decided 2026-11-25 over a first Match whose arms all
+/// could run, because the figure is about the second Match only. Its arms
+/// other than `String` can never be taken; nothing reports that.
+fn typefan(
+    state: &mut crate::GraphState,
+    pick: &mut crate::PickState,
+    fan: &[(crate::TypeChoice, Option<&str>)],
+) -> Result<(), String> {
+    let mut s = Session { state, pick };
+    let root: Vec<crate::model::node::Id> = vec![];
+    let text = s.nameless_input(&root, crate::TypeChoice::String)?;
+
+    let at = s.behind("first match", &root, &[&text])?;
+    let (spread, first) = s.match_(&root, at)?;
+    s.wire("input -> first match", &text, &spread, 0)?;
+    let arms = s.arms(
+        &root,
+        &first,
+        &[
+            (crate::TypeChoice::String, None),
+            (crate::TypeChoice::Int, None),
+            (crate::TypeChoice::Char, None),
+            (crate::TypeChoice::Bool, None),
+            (crate::TypeChoice::None, None),
+        ],
+    )?;
+    for arm in &arms {
+        s.pass_through("first match arm", arm)?;
+    }
+
+    let at = s.behind("second match", &root, &[&spread])?;
+    let (fan_match, first) = s.match_(&root, at)?;
+    s.wire("first match -> second match", &spread, &fan_match, 0)?;
+    let output = s.output_of("output", &root)?;
+    s.wire("second match -> output", &fan_match, &output, 0)?;
+    let arms = s.arms(&root, &first, fan)?;
+    for arm in &arms {
+        s.pass_through("second match arm", arm)?;
+    }
+    Ok(())
+}
+
+/// D1, 3.15 (a).
+fn typefan_exhaustive(
+    state: &mut crate::GraphState,
+    pick: &mut crate::PickState,
+) -> Result<(), String> {
+    typefan(
+        state,
+        pick,
+        &[
+            (crate::TypeChoice::String, None),
+            (crate::TypeChoice::Int, Some("3")),
+            (crate::TypeChoice::Int, None),
+            (crate::TypeChoice::Char, None),
+            (crate::TypeChoice::Bool, Some("true")),
+            (crate::TypeChoice::Bool, Some("false")),
+            (crate::TypeChoice::None, None),
+        ],
+    )
+}
+
+/// D2, 3.15 (b): D1 without `i` and `true`, so `Integer` but 3 and `true`
+/// find no arm.
+fn typefan_not_exhaustive(
+    state: &mut crate::GraphState,
+    pick: &mut crate::PickState,
+) -> Result<(), String> {
+    typefan(
+        state,
+        pick,
+        &[
+            (crate::TypeChoice::String, None),
+            (crate::TypeChoice::Int, Some("3")),
+            (crate::TypeChoice::Char, None),
+            (crate::TypeChoice::Bool, Some("false")),
+            (crate::TypeChoice::None, None),
+        ],
+    )
 }
 
 // ── The session: a user at the keyboard, in code ────────────
@@ -568,6 +995,22 @@ impl Session<'_> {
         Ok(id)
     }
 
+    /// An Input left without a name, drawn as its index, as the captures of
+    /// G and E have it.
+    fn nameless_input(
+        &mut self,
+        root: &[crate::model::node::Id],
+        r#type: crate::TypeChoice,
+    ) -> Result<crate::model::node::Id, String> {
+        let what = "nameless input";
+        let created = self.create(what, root, IVec3::ZERO, crate::AddKind::Input)?;
+        let id = self.the_one(what, &created, |node| {
+            matches!(node, crate::model::node::ENode::Input { .. })
+        })?;
+        self.ty(what, &id, r#type, None)?;
+        Ok(id)
+    }
+
     /// A Tunnel on the entry row, in `column`, declaring `r#type`.
     fn tunnel(
         &mut self,
@@ -676,6 +1119,84 @@ impl Session<'_> {
         })
     }
 
+    /// One empty row above `pattern`'s arm, inside its Match: that arm and
+    /// every arm below it step down, and the Match's footprint grows to keep
+    /// the row. INSERT mode's `Shift+Return` on the Pattern.
+    fn open_arm_row(
+        &mut self,
+        what: &str,
+        scope: &[crate::model::node::Id],
+        pattern: &crate::model::node::Id,
+    ) -> Result<(), String> {
+        let at = self
+            .scope_graph(scope)
+            .layout_nodes
+            .get(pattern)
+            .map(|layout_node| layout_node.pos)
+            .ok_or_else(|| format!("{what}: {pattern} does not stand in this scope"))?;
+        self.caret(what, scope, at)?;
+        crate::apply_room_insert(
+            self.state,
+            self.pick,
+            |graph, at| {
+                let match_id = graph.match_containing(at.local)?;
+                graph.plus_arm_row(&match_id, at.local.y)
+            },
+            IVec3::Y,
+        )
+        .then_some(())
+        .ok_or_else(|| format!("{what}: no row could be opened"))
+    }
+
+    /// A Match's arms, top to bottom: `first` is typed as the first of them,
+    /// and each further arm is added below the one before once that one has
+    /// its type — the order a user types them in. Answers the Patterns in the
+    /// same order.
+    fn arms(
+        &mut self,
+        scope: &[crate::model::node::Id],
+        first: &crate::model::node::Id,
+        arms: &[(crate::TypeChoice, Option<&str>)],
+    ) -> Result<Vec<crate::model::node::Id>, String> {
+        let mut patterns: Vec<crate::model::node::Id> = Vec::new();
+        let mut current = first.clone();
+        for (index, (r#type, literal)) in arms.iter().enumerate() {
+            let what = format!("arm {index}");
+            self.ty(&what, &current, *r#type, *literal)?;
+            patterns.push(current.clone());
+            if index + 1 < arms.len() {
+                current = self.pattern_below(scope, &current)?;
+            }
+        }
+        Ok(patterns)
+    }
+
+    // The two arm bodies below take the arm of a Match that stands in the
+    // program's own scope, which is where every example that uses them has it.
+
+    /// The arm hands its BranchInput straight to its Output: it answers with
+    /// the value it was given, of its declared type.
+    fn pass_through(&mut self, what: &str, arm: &crate::model::node::Id) -> Result<(), String> {
+        let branch = vec![arm.clone()];
+        let given = self.branch_input(what, &branch)?;
+        let output = self.output_of(what, &branch)?;
+        self.wire(what, &given, &output, 0)
+    }
+
+    /// The arm answers with the Integer `literal`, from a Constant directly
+    /// behind its BranchInput, which reads nothing.
+    fn answer_with(
+        &mut self,
+        what: &str,
+        arm: &crate::model::node::Id,
+        literal: &str,
+    ) -> Result<(), String> {
+        let branch = vec![arm.clone()];
+        let answer = self.constant(&branch, IVec3::new(0, 0, 1), crate::TypeChoice::Int, literal)?;
+        let output = self.output_of(what, &branch)?;
+        self.wire(what, &answer, &output, 0)
+    }
+
     // ── Answering ──
 
     fn name(&mut self, what: &str, id: &crate::model::node::Id, name: &str) -> Result<(), String> {
@@ -715,16 +1236,29 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     /// Build an example on a fresh graph, the way the Examples list does after
-    /// its New.
+    /// its New. By label; where a figure has two programs, the first.
     fn built(example: &str) -> crate::GraphState {
         let entry = super::CATALOGUE
             .iter()
             .find(|entry| entry.label == example)
             .unwrap();
+        built_entry(entry)
+    }
+
+    /// By the number shown, for the panels of a figure that share its label.
+    fn built_number(number: &str) -> crate::GraphState {
+        let entry = super::CATALOGUE
+            .iter()
+            .find(|entry| entry.number == number)
+            .unwrap();
+        built_entry(entry)
+    }
+
+    fn built_entry(entry: &super::Example) -> crate::GraphState {
         let mut state = crate::GraphState::default();
         let mut pick = crate::PickState::default();
         if let Err(step) = (entry.build)(&mut state, &mut pick) {
-            panic!("{example} stopped: {step}");
+            panic!("{} ({}) stopped: {step}", entry.label, entry.number);
         }
         state
     }
@@ -796,7 +1330,7 @@ mod tests {
     #[test]
     fn every_example_builds() {
         for entry in super::CATALOGUE {
-            built(entry.label);
+            built_entry(entry);
         }
     }
 
@@ -836,5 +1370,121 @@ mod tests {
             premium("x"),
             crate::eval::EValue::String(text) if text == "not a number"
         ));
+    }
+
+    #[test]
+    fn division_runs_and_fails_on_zero() {
+        let state = built("fig:notation-frame");
+        assert_eq!(errors(&state), Vec::<String>::new());
+        let divide = |b: i32| {
+            run(
+                &state,
+                &[
+                    ("a", crate::eval::EValue::Int(7)),
+                    ("b", crate::eval::EValue::Int(b)),
+                ],
+            )
+        };
+        assert!(matches!(divide(2), crate::eval::EValue::Int(3)));
+        assert!(matches!(divide(0), crate::eval::EValue::None));
+    }
+
+    #[test]
+    fn match_kinds_runs_both_ways() {
+        let state = built("fig:notation-nodekinds-match");
+        assert_eq!(errors(&state), Vec::<String>::new());
+        let bill = |nights: &str| {
+            run(
+                &state,
+                &[
+                    ("nights", crate::eval::EValue::String(nights.to_string())),
+                    ("guests", crate::eval::EValue::Int(2)),
+                ],
+            )
+        };
+        assert!(matches!(bill("3"), crate::eval::EValue::Int(6)));
+        assert!(matches!(
+            bill("x"),
+            crate::eval::EValue::String(text) if text == "not a number"
+        ));
+    }
+
+    /// The nameless Input of G and E, by index rather than by name.
+    fn run_text(state: &crate::GraphState, text: &str) -> crate::eval::EValue {
+        let graph = state.root_graph().flattened_graph();
+        let input = graph
+            .nodes
+            .iter()
+            .find(|(_, node)| matches!(node, crate::model::node::ENode::Input { .. }))
+            .map(|(id, _)| id.clone())
+            .expect("no Input");
+        let values = std::collections::HashMap::from([(
+            input,
+            crate::eval::EValue::String(text.to_string()),
+        )]);
+        let output = graph.nodes.get(&graph.output_node_id).cloned().unwrap();
+        let mut current = crate::eval::State::nothing_yet();
+        for _ in 0..256 {
+            if current.is_evaluated(&graph) {
+                break;
+            }
+            current = current
+                .eval_next_step(
+                    &graph,
+                    &values,
+                    (graph.output_node_id.clone(), output.clone()),
+                    &state.function_declarations,
+                )
+                .unwrap_or_else(|errors| panic!("the run failed: {}", errors.join("; ")));
+        }
+        current
+            .node_ids_to_values
+            .get(&graph.output_node_id)
+            .cloned()
+            .expect("the run never reached the Output")
+    }
+
+    /// 3.24's two runs, and the third arm besides.
+    #[test]
+    fn eval_match_takes_the_first_arm_that_fits() {
+        let state = built("fig:example-eval-match");
+        assert_eq!(errors(&state), Vec::<String>::new());
+        assert!(matches!(run_text(&state, "1"), crate::eval::EValue::Int(70)));
+        assert!(matches!(run_text(&state, "3"), crate::eval::EValue::Int(3)));
+        assert!(matches!(run_text(&state, "x"), crate::eval::EValue::Int(0)));
+    }
+
+    #[test]
+    fn normalisation_runs() {
+        let state = built("fig:notation-normalisation");
+        assert_eq!(errors(&state), Vec::<String>::new());
+        assert!(matches!(run_text(&state, "3"), crate::eval::EValue::Int(3)));
+        assert!(matches!(run_text(&state, "5"), crate::eval::EValue::Int(5)));
+        assert!(matches!(run_text(&state, "x"), crate::eval::EValue::None));
+    }
+
+    /// The point of 3.15: (a) covers its input, (b) does not.
+    #[test]
+    fn typefan_is_exhaustive_only_in_a() {
+        assert_eq!(errors(&built_number("3.15a")), Vec::<String>::new());
+        assert!(
+            !errors(&built_number("3.15b")).is_empty(),
+            "3.15b is meant not to be exhaustive"
+        );
+    }
+
+    /// 3.3.3's run: four nights, two guests, 224.
+    #[test]
+    fn hotel_bill_is_224() {
+        let state = built("fig:eval-before");
+        assert_eq!(errors(&state), Vec::<String>::new());
+        let total = run(
+            &state,
+            &[
+                ("nights", crate::eval::EValue::Int(4)),
+                ("guests", crate::eval::EValue::Int(2)),
+            ],
+        );
+        assert!(matches!(total, crate::eval::EValue::Int(224)));
     }
 }
