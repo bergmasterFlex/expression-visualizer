@@ -95,7 +95,22 @@ pub struct OrbitCamera {
     /// The free camera's field of view. Fixed when the free mode takes over,
     /// at whatever makes the caret's plane the size it already was — after
     /// that it belongs to the free camera and nothing recomputes it.
+    ///
+    /// Every free picture is sized by it, the oblique ones included. Sizing
+    /// them by the scale setting instead is what turned the free zoom into a
+    /// dolly zoom: the camera moved in, the field of view opened to keep the
+    /// caret's plane the same size, and all that changed was the distortion.
     pub free_fov: f32,
+    /// Where the framing stands between the bound camera's (0) and the free
+    /// camera's (1), on the same clock as everything else.
+    ///
+    /// Two things follow it. The size of the caret's plane comes from the scale
+    /// setting at one end and from `free_fov` and the distance at the other.
+    /// And the oblique shear fades out, because it is only true for the one
+    /// orientation the bound mode guarantees: tilt a sheared camera and every
+    /// depth slice slides sideways by a different amount, which leans vertical
+    /// lines over and skews the other two axes with every turn.
+    pub free_blend: f32,
 }
 
 impl Default for OrbitCamera {
@@ -111,6 +126,7 @@ impl Default for OrbitCamera {
             view: ViewProjection::Default,
             semi_blend: 1.0,
             free_fov: FREE_FOV,
+            free_blend: 0.0,
         }
     }
 }
@@ -297,6 +313,7 @@ fn orbit_input(
     mut orbit: ResMut<OrbitCamera>,
     mut tween: ResMut<CameraTween>,
     draft: Res<crate::DraftState>,
+    windows: Query<&Window>,
 ) {
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
 
@@ -348,7 +365,8 @@ fn orbit_input(
     }
 
     // Ctrl + scroll → zoom. Bound mode zooms the scale setting, free mode the
-    // distance, because that is what apparent size follows in each projection.
+    // distance: every free picture is sized by a fixed field of view, so the
+    // distance is what apparent size follows there, in all three views.
     if scroll_delta != 0.0 {
         if free {
             // Multiplicative here too: the free camera can stand a hundred times
@@ -360,6 +378,16 @@ fn orbit_input(
             // Multiplicative, so a step feels the same size at every zoom.
             orbit.cell_pixels = (orbit.cell_pixels * 1.1_f32.powf(scroll_delta))
                 .clamp(MIN_CELL_PIXELS, MAX_CELL_PIXELS);
+            // The bound perspective is drawn with `free_fov`, which knows
+            // nothing of the scale setting — so the setting has to be carried
+            // over into it, or the wheel does nothing at all in that view.
+            // Through the lens rather than the distance: magnifying keeps the
+            // convergence the view was entered with, where moving in would not.
+            if orbit.view == ViewProjection::Perspective {
+                if let Ok(window) = windows.single() {
+                    orbit.free_fov = matched_fov(orbit.cell_pixels, orbit.radius, window.height());
+                }
+            }
         }
     }
 }
@@ -407,6 +435,21 @@ fn camera_tween_apply(
             (orbit.semi_blend + step).min(semi_target)
         } else {
             (orbit.semi_blend - step).max(semi_target)
+        };
+    }
+    // The framing follows who steers. The orientation travels on the tween the
+    // mode switch starts, over the same duration and the same curve, so the
+    // shear fades out exactly as fast as the camera turns to where the shear
+    // was pretending to stand.
+    let free_target = match orbit.mode {
+        CameraMode::Free => 1.0,
+        CameraMode::Bound => 0.0,
+    };
+    if orbit.free_blend != free_target {
+        orbit.free_blend = if free_target > orbit.free_blend {
+            (orbit.free_blend + step).min(free_target)
+        } else {
+            (orbit.free_blend - step).max(free_target)
         };
     }
 
@@ -524,26 +567,32 @@ fn unshear_corners(
 /// axis, which leaves Y exactly vertical and Z exactly horizontal, and draws X
 /// off at an angle. Two axes true, the third oblique: the reason cabinet
 /// drawings are built this way.
+///
+/// The free camera draws the same two projections without the shear, since a
+/// camera that can be turned has no single orientation the shear would be true
+/// for — see `Framing`.
 #[derive(Debug, Clone)]
 pub struct ObliqueOrthographic {
     pub ortho: OrthographicProjection,
-    /// Screen displacement per world unit along the depth axis.
-    pub depth: Vec2,
+    pub framing: Framing,
     /// Distance to the plane the caret is on.
     pub focal_distance: f32,
 }
 
 impl bevy::camera::CameraProjection for ObliqueOrthographic {
     fn get_clip_from_view(&self) -> Mat4 {
-        self.ortho.get_clip_from_view() * shear_matrix(self.depth, self.focal_distance)
+        self.ortho.get_clip_from_view() * shear_matrix(self.framing.depth(), self.focal_distance)
     }
 
     fn get_clip_from_view_for_sub(&self, sub_view: &bevy::camera::SubCameraView) -> Mat4 {
         self.ortho.get_clip_from_view_for_sub(sub_view)
-            * shear_matrix(self.depth, self.focal_distance)
+            * shear_matrix(self.framing.depth(), self.focal_distance)
     }
 
     fn update(&mut self, width: f32, height: f32) {
+        // World units per pixel, so the caret's plane is as tall as the framing
+        // says. Under the bound framing that is exactly `1 / cell_pixels`.
+        self.ortho.scale = self.framing.world_height(height, self.focal_distance) / height;
         self.ortho.update(width, height);
     }
 
@@ -554,7 +603,7 @@ impl bevy::camera::CameraProjection for ObliqueOrthographic {
     fn get_frustum_corners(&self, z_near: f32, z_far: f32) -> [bevy::math::Vec3A; 8] {
         unshear_corners(
             self.ortho.get_frustum_corners(z_near, z_far),
-            self.depth,
+            self.framing.depth(),
             self.focal_distance,
         )
     }
@@ -569,27 +618,31 @@ impl bevy::camera::CameraProjection for ObliqueOrthographic {
 /// That is what carries "scale is a setting" over into the perspective: a cell
 /// on that plane is `cell_pixels` pixels tall whatever the window does, and
 /// only cells in front of or behind it are drawn bigger or smaller.
+///
+/// Under the free framing the derivation lands on `free_fov` exactly, whatever
+/// the distance, so there the camera behaves like any real one: moving in makes
+/// things bigger.
 #[derive(Debug, Clone)]
 pub struct ObliquePerspective {
     pub perspective: PerspectiveProjection,
-    pub depth: Vec2,
+    pub framing: Framing,
     pub focal_distance: f32,
-    pub cell_pixels: f32,
 }
 
 impl bevy::camera::CameraProjection for ObliquePerspective {
     fn get_clip_from_view(&self) -> Mat4 {
-        self.perspective.get_clip_from_view() * shear_matrix(self.depth, self.focal_distance)
+        self.perspective.get_clip_from_view()
+            * shear_matrix(self.framing.depth(), self.focal_distance)
     }
 
     fn get_clip_from_view_for_sub(&self, sub_view: &bevy::camera::SubCameraView) -> Mat4 {
         self.perspective.get_clip_from_view_for_sub(sub_view)
-            * shear_matrix(self.depth, self.focal_distance)
+            * shear_matrix(self.framing.depth(), self.focal_distance)
     }
 
     fn update(&mut self, width: f32, height: f32) {
         self.perspective.aspect_ratio = width / height;
-        let visible_world_height = height / self.cell_pixels;
+        let visible_world_height = self.framing.world_height(height, self.focal_distance);
         self.perspective.fov = 2.0 * (visible_world_height * 0.5 / self.focal_distance).atan();
     }
 
@@ -600,10 +653,67 @@ impl bevy::camera::CameraProjection for ObliquePerspective {
     fn get_frustum_corners(&self, z_near: f32, z_far: f32) -> [bevy::math::Vec3A; 8] {
         unshear_corners(
             self.perspective.get_frustum_corners(z_near, z_far),
-            self.depth,
+            self.framing.depth(),
             self.focal_distance,
         )
     }
+}
+
+/// How large the caret's plane is drawn, and how much of the shear is drawn —
+/// the two questions the bound and the free camera answer differently.
+///
+/// The bound camera sizes the picture by the scale setting and shears it, and
+/// both answers lean on its fixed orientation. The free camera turns, so it
+/// sizes the picture by a lens and a distance and draws it unsheared. `free`
+/// stands between the two answers, so handing the camera over is a movement
+/// rather than a cut.
+#[derive(Debug, Clone, Copy)]
+pub struct Framing {
+    /// The bound answer: pixels per cell.
+    pub cell_pixels: f32,
+    /// The free answer: a field of view, fixed at handover.
+    pub free_fov: f32,
+    /// 0 is the bound framing, 1 the free one.
+    pub free: f32,
+}
+
+impl Framing {
+    /// The bound camera's framing, whole.
+    pub fn bound(cell_pixels: f32) -> Self {
+        Self {
+            cell_pixels,
+            free_fov: FREE_FOV,
+            free: 0.0,
+        }
+    }
+
+    /// World height shown at the caret's plane.
+    ///
+    /// The two answers are mixed as heights, not as fields of view, because a
+    /// height is what the orthographic half needs as well and the two halves
+    /// must agree on how large the caret's plane is at every point of the
+    /// transition.
+    fn world_height(&self, viewport_height: f32, focal_distance: f32) -> f32 {
+        let bound = viewport_height / self.cell_pixels;
+        let free = 2.0 * focal_distance * (self.free_fov * 0.5).tan();
+        lerp(bound, free, self.free)
+    }
+
+    /// The shear actually drawn: whole for the bound camera, gone for the
+    /// free one.
+    fn depth(&self) -> Vec2 {
+        depth_shear() * (1.0 - self.free)
+    }
+}
+
+/// The field of view that shows `cell_pixels`-sized cells at the caret's plane
+/// from `focal_distance` away, in a window `viewport_height` pixels tall.
+///
+/// Whenever a lens is fixed from the scale setting this is the formula, so the
+/// picture stays the size it was at the moment the lens takes over.
+pub fn matched_fov(cell_pixels: f32, focal_distance: f32, viewport_height: f32) -> f32 {
+    let visible_world = viewport_height / cell_pixels;
+    2.0 * (visible_world * 0.5 / focal_distance).atan()
 }
 
 /// Two projections and a position between them, so a mode switch is a
@@ -698,24 +808,25 @@ impl bevy::camera::CameraProjection for BlendedProjection {
     }
 }
 
-/// The bound mode's projection at the given scale and standoff.
+/// The `Default` and `Orthographic` views' projection at the given framing and
+/// standoff.
 ///
 /// `semi` slides between the parallel picture and the shallow-perspective one.
 /// Both are built from the *current* standoff, so the caret's plane keeps its
 /// size all the way through and the only thing that changes on screen is how
 /// much the depth converges.
-pub fn bound_projection(cell_pixels: f32, focal_distance: f32, semi: f32) -> Projection {
+pub fn oblique_projection(framing: Framing, focal_distance: f32, semi: f32) -> Projection {
     let parallel = || {
         Projection::custom(ObliqueOrthographic {
             ortho: OrthographicProjection {
-                // World units per pixel: one cell is `cell_pixels` pixels wide,
-                // whatever the window does.
-                scale: 1.0 / cell_pixels,
+                // World units per pixel. `update` derives the real value from
+                // the framing; under the bound one this is already it.
+                scale: 1.0 / framing.cell_pixels,
                 near: focal_distance - VIEW_HALF_DEPTH,
                 far: focal_distance + VIEW_HALF_DEPTH,
                 ..OrthographicProjection::default_3d()
             },
-            depth: depth_shear(),
+            framing,
             focal_distance,
         })
     };
@@ -729,9 +840,8 @@ pub fn bound_projection(cell_pixels: f32, focal_distance: f32, semi: f32) -> Pro
                 far: focal_distance + VIEW_HALF_DEPTH,
                 ..default()
             },
-            depth: depth_shear(),
+            framing,
             focal_distance,
-            cell_pixels,
         })
     };
     if semi <= 0.0 {
@@ -748,9 +858,17 @@ pub fn bound_projection(cell_pixels: f32, focal_distance: f32, semi: f32) -> Pro
     }
 }
 
-/// The free mode's projection.
-pub fn free_projection(fov: f32) -> Projection {
-    Projection::Perspective(PerspectiveProjection { fov, ..default() })
+/// The `Perspective` view's projection.
+///
+/// The far plane follows the standoff, like the oblique ones do. Bevy's fixed
+/// thousand units would cut the whole graph away once the free camera has
+/// zoomed out past them, and it can stand ten times further back than that.
+pub fn free_projection(fov: f32, focal_distance: f32) -> Projection {
+    Projection::Perspective(PerspectiveProjection {
+        fov,
+        far: focal_distance + VIEW_HALF_DEPTH,
+        ..default()
+    })
 }
 
 /// Where the bound camera looks for a given view.
@@ -813,8 +931,10 @@ fn sync_bound_radius(mut orbit: ResMut<OrbitCamera>, windows: Query<&Window>) {
     // Only once the mode change has finished arriving. While it is still
     // blending, the free half of the picture is built from this same distance,
     // so moving it here would zoom the scene in the middle of the transition —
-    // the tween that started the switch owns it until then.
-    if orbit.mode != CameraMode::Bound || orbit.blend > 0.0 {
+    // the tween that started the switch owns it until then. The same holds on
+    // the way back from the free mode: the free framing's share of the picture
+    // is sized by this distance, so the tween owns it until that share is gone.
+    if orbit.mode != CameraMode::Bound || orbit.blend > 0.0 || orbit.free_blend > 0.0 {
         return;
     }
     let Ok(window) = windows.single() else {
@@ -840,15 +960,20 @@ fn apply_projection(
     }
     let blend = smoothstep(orbit.blend);
     let semi = smoothstep(orbit.semi_blend);
+    let framing = Framing {
+        cell_pixels: orbit.cell_pixels,
+        free_fov: orbit.free_fov,
+        free: smoothstep(orbit.free_blend),
+    };
     for mut projection in query.iter_mut() {
         *projection = if blend <= 0.0 {
-            bound_projection(orbit.cell_pixels, orbit.radius, semi)
+            oblique_projection(framing, orbit.radius, semi)
         } else if blend >= 1.0 {
-            free_projection(orbit.free_fov)
+            free_projection(orbit.free_fov, orbit.radius)
         } else {
             Projection::custom(BlendedProjection {
-                from: bound_projection(orbit.cell_pixels, orbit.radius, semi),
-                to: free_projection(orbit.free_fov),
+                from: oblique_projection(framing, orbit.radius, semi),
+                to: free_projection(orbit.free_fov, orbit.radius),
                 t: blend,
                 focal_distance: orbit.radius,
             })

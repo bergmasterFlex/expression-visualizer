@@ -1939,7 +1939,11 @@ fn setup_scene(
         bevy::render::view::Hdr,
         // The bound mode is the default, so the camera starts orthographic. The
         // mode switch replaces this component; nothing else touches it.
-        camera::bound_projection(camera::DEFAULT_CELL_PIXELS, camera::RESET_RADIUS, 0.0),
+        camera::oblique_projection(
+            camera::Framing::bound(camera::DEFAULT_CELL_PIXELS),
+            camera::RESET_RADIUS,
+            0.0,
+        ),
         Transform::from_xyz(0.0, 5.0, 12.0).looking_at(Vec3::ZERO, Vec3::Y),
         // `layer_count` stays at Bevy's eight, and not because eight is
         // comfortable. The layer buffer is one `vec2<u32>` per pixel per layer
@@ -3080,10 +3084,15 @@ fn apply_view_entry(
     // The field of view that keeps the picture the size it already is, worked
     // out before the view changes and from the standoff that is still in
     // force. It belongs to the perspective from then on and nothing recomputes
-    // it — the same handover the free camera used to get.
-    if projection == camera::ViewProjection::Perspective {
-        let visible_world = height / orbit.cell_pixels;
-        orbit.free_fov = 2.0 * (visible_world * 0.5 / orbit.radius).atan();
+    // it — the same handover the free camera gets.
+    //
+    // Only from the bound camera. The free one already draws every view with
+    // `free_fov`, so its lens is the one in force and re-deriving it from the
+    // scale setting would throw away whatever the wheel has done since.
+    if projection == camera::ViewProjection::Perspective
+        && orbit.mode == camera::CameraMode::Bound
+    {
+        orbit.free_fov = camera::matched_fov(orbit.cell_pixels, orbit.radius, height);
     }
     orbit.view = projection;
     if orbit.mode != camera::CameraMode::Bound {
@@ -3103,10 +3112,16 @@ fn apply_view_entry(
 
 /// Hand the camera over, or take it back.
 ///
-/// Going free keeps the picture exactly as it stands and only stops following
-/// the caret — there is nothing to travel to, because the view is already the
-/// view. Coming back is a journey to where the current view says the camera
-/// belongs, and it leaves the scale setting alone.
+/// Going free keeps the picture the size it is and stops following the caret.
+/// It cannot keep it *exactly*: the oblique views fake their viewpoint with a
+/// shear that is only true for the bound orientation, and a camera that can be
+/// turned has to drop it. So the shear fades out while the camera turns to
+/// where the shear was pretending to stand — on the same clock and the same
+/// curve, so the two very nearly cancel. The perspective view already stands
+/// there unsheared and has nothing to travel to.
+///
+/// Coming back is a journey to where the current view says the camera belongs,
+/// and it leaves the scale setting alone.
 ///
 /// The read-only half of `Explore` is not here: it is a question asked of the
 /// mode by `exploring`, so there is one answer and not a second flag to keep
@@ -3124,8 +3139,22 @@ fn apply_camera_entry(
     }
     orbit.mode = wanted;
     match wanted {
-        // The camera stays where the hand found it; only the leash is off.
-        camera::CameraMode::Free => tween.cancel(),
+        // The perspective view is already a free camera's picture; only the
+        // leash is off.
+        camera::CameraMode::Free if orbit.view == camera::ViewProjection::Perspective => {
+            tween.cancel()
+        }
+        camera::CameraMode::Free => {
+            // The lens that keeps the caret's plane the size it is, fixed at
+            // handover. Not while the way back is still fading out: the free
+            // share of the picture is still drawn with the old lens then, and
+            // keeping it is what keeps the turnaround smooth.
+            if orbit.free_blend <= 0.0 {
+                orbit.free_fov = camera::matched_fov(orbit.cell_pixels, orbit.radius, height);
+            }
+            let (theta, phi) = camera::oblique_view_angles();
+            tween.to_view(&*orbit, theta, phi, orbit.radius, orbit.target);
+        }
         camera::CameraMode::Bound => {
             let (theta, phi) = camera::view_angles(orbit.view);
             let radius = match orbit.view {
@@ -8596,7 +8625,7 @@ fn update_world_labels(
 
     for (label, mut node, mut vis, computed) in label_q.iter_mut() {
         // The orthographic view box reaches behind the camera on purpose (see
-        // `camera::bound_projection`), so a point behind it still projects to a
+        // `camera::oblique_projection`), so a point behind it still projects to a
         // perfectly plausible screen position instead of being rejected. Ask
         // which side of the camera it is on directly.
         let offset = label.world_pos - cam_gt.translation();
