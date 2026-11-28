@@ -52,10 +52,29 @@ pub const SHELL_RAMP: [f32; 6] = [0.0, 0.0, 0.25, 0.5, 0.75, 1.0];
 /// closed one.
 pub const SOLID_DEPTH: usize = SHELL_RAMP.len() - 1;
 
-/// The colour a sealed volume reads as: a node-sized grey body, the same
-/// substance an unresolved anchor is drawn in, saying only that something is
-/// there.
-pub const SHELL_COLOR: Srgba = Srgba::new(0.30, 0.30, 0.34, 1.0);
+/// The grey a volume's shell is drawn in, by how many walls deep inside the
+/// caret's own it sits — indexed like `SHELL_RAMP`, and neutral on purpose:
+/// a tint would read as a type.
+///
+/// It climbs as the shell does. With one grey for every depth, the shells of a
+/// straight descent stacked into one undifferentiated haze, and nothing said
+/// where one sub-volume ended and the next began. Lighter the deeper it goes,
+/// each level stands off the one around it, and the sealed box at the bottom
+/// is the lightest of all — a body that plainly is something, saying only that
+/// something is there.
+pub const SHELL_GREY: [f32; 6] = [0.30, 0.30, 0.30, 0.45, 0.60, 0.78];
+
+/// How bright a volume's own surfaces stay, by how many walls the caret climbed
+/// out to reach it.
+///
+/// The outward mirror of `SHELL_GREY`: where the volumes inside the caret's
+/// lighten, the ones around it darken, so the caret's own volume is always the
+/// brightest room in sight. Unlike `CONTENT_RAMP` this starts on the first step
+/// out — the contents of the volume just outside are still the work and stay
+/// whole, but its floor and walls are only the frame, and a darker frame is
+/// what makes the inner room stand off it. Past the end it holds at the last
+/// entry; by then the contents are gone anyway.
+pub const OUTER_TONE: [f32; 5] = [1.0, 0.6, 0.4, 0.25, 0.15];
 
 /// What a rebuild pass reads to grade one scope against another. Fixed for the
 /// whole pass: the caret cannot move inside one.
@@ -105,6 +124,32 @@ impl Lod {
         match self.split(context) {
             Some((_, into)) => SHELL_RAMP.get(into).copied().unwrap_or(1.0),
             None => 0.0,
+        }
+    }
+
+    /// The colour of the box drawn around this scope, alpha included.
+    /// `SHELL_GREY` at its depth; off the grading the shell is not drawn at
+    /// all, and the shallowest grey stands in.
+    pub fn shell_color(&self, context: &[crate::model::node::Id]) -> Srgba {
+        let grey = match self.split(context) {
+            Some((_, into)) => SHELL_GREY
+                .get(into)
+                .copied()
+                .unwrap_or(SHELL_GREY[SOLID_DEPTH]),
+            None => SHELL_GREY[0],
+        };
+        Srgba::new(grey, grey, grey, self.shell(context))
+    }
+
+    /// The factor a scope's floor and walls are darkened by, from `OUTER_TONE`
+    /// at the walls climbed out to reach it. `1.0` off the grading.
+    pub fn tone(&self, context: &[crate::model::node::Id]) -> f32 {
+        match self.split(context) {
+            Some((out, _)) => OUTER_TONE
+                .get(out)
+                .copied()
+                .unwrap_or(OUTER_TONE[OUTER_TONE.len() - 1]),
+            None => 1.0,
         }
     }
 

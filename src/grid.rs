@@ -104,6 +104,11 @@ impl GridMaterial {
     /// colours and leaves the hues alone: a volume further off is the same
     /// surface seen through more walls, not a differently coloured one.
     ///
+    /// `tone` is the outward half of the grading, `lod::Lod::tone`: it scales
+    /// both colours toward black, so the volumes the caret has climbed out of
+    /// darken around the one it is in. Brightness only — the hue stays put for
+    /// the same reason `fade` leaves it alone.
+    ///
     /// `fog_origin` is where the *other* fade hangs from — the smooth one the
     /// shader runs on distance, as against the stepped one `fade` carries. It
     /// is the caret's cell centre, and passing it rather than assuming the
@@ -113,10 +118,17 @@ impl GridMaterial {
     ///
     /// Border and footprints start off — only a scope's own floor fills them
     /// in, per frame.
-    pub fn scope_surface(axis_u: Vec3, axis_v: Vec3, fade: f32, fog_origin: Vec3) -> Self {
+    pub fn scope_surface(
+        axis_u: Vec3,
+        axis_v: Vec3,
+        fade: f32,
+        tone: f32,
+        fog_origin: Vec3,
+    ) -> Self {
         Self {
-            plane_color: LinearRgba::new(0.07, 0.07, 0.1, 0.55 * fade),
-            line_color: LinearRgba::new(0.2, 0.2, 0.5, 0.4 * fade),
+            // Neutral, like the background it is laid over.
+            plane_color: LinearRgba::new(0.075 * tone, 0.075 * tone, 0.075 * tone, 0.55 * fade),
+            line_color: LinearRgba::new(0.2 * tone, 0.2 * tone, 0.5 * tone, 0.4 * fade),
             spacing: crate::render::CELL,
             fade_start: crate::render::CELL * 5.0,
             fade_end: crate::render::CELL * 34.0,

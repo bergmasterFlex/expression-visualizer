@@ -1929,7 +1929,7 @@ fn setup_scene(
     commands.spawn((
         Camera3d::default(),
         Camera {
-            clear_color: ClearColorConfig::Custom(Color::srgb(0.031, 0.031, 0.102)),
+            clear_color: ClearColorConfig::Custom(Color::srgb(0.05, 0.05, 0.05)),
             ..default()
         },
         // Render through an HDR texture so colours brighter than white survive
@@ -2575,7 +2575,8 @@ fn spawn_graph_nodes(
             bounds.max,
             offset,
             grading.content(&walked_graph.context),
-            grading.shell(&walked_graph.context),
+            grading.tone(&walked_graph.context),
+            grading.shell_color(&walked_graph.context),
             fog_origin,
             InteractiveFloor {
                 scope: ScopeGridEntity {
@@ -7487,9 +7488,12 @@ struct InteractiveFloor {
 /// tells them apart is `fade`, which says how much of this volume survives at
 /// the distance it stands from the one the caret is in.
 ///
-/// `shell` is the other direction: the alpha of a closed grey body drawn around
-/// the whole volume, filling in the deeper inside the caret's own the volume
-/// sits. At `1.0` it is all there is — `spawn_graph_nodes` builds nothing
+/// `tone` darkens the four surfaces the further out of the caret's volume this
+/// one stands (`lod::Lod::tone`), so the rooms around the work recede.
+///
+/// `shell` is the other direction: a closed grey body drawn around the whole
+/// volume, filling in and lightening the deeper inside the caret's own the
+/// volume sits (`lod::Lod::shell_color`). At alpha `1.0` it is all there is — `spawn_graph_nodes` builds nothing
 /// inside a sealed volume, so the sub-graph reads as the one node-sized box it
 /// has become. `0.0` spawns none.
 ///
@@ -7517,7 +7521,8 @@ fn spawn_volume_surfaces(
     max: IVec3,
     offset: IVec3,
     fade: f32,
-    shell: f32,
+    tone: f32,
+    shell: Srgba,
     fog_origin: Vec3,
     floor: InteractiveFloor,
     index: &mut PickIndex,
@@ -7542,17 +7547,17 @@ fn spawn_volume_surfaces(
     // Drawn first so what follows can simply leave: by the step where the shell
     // is whole the volume itself has nothing left, and the four surfaces would
     // be four blended planes inside a closed box.
-    if shell > 0.0 {
+    if shell.alpha > 0.0 {
         let shell_center = centre(mid_x, mid_y, mid_z);
         commands.spawn((
             Mesh3d(meshes.add(Cuboid::new(size_x, size_y, size_z).mesh().build())),
             MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: lod::SHELL_COLOR.with_alpha(shell).into(),
+                base_color: shell.into(),
                 unlit: true,
                 // Opaque once it is whole: a sealed volume has to occlude, and a
                 // blended fragment at alpha 1 still spends an OIT slot to say
                 // the same thing.
-                alpha_mode: if shell >= 1.0 {
+                alpha_mode: if shell.alpha >= 1.0 {
                     AlphaMode::Opaque
                 } else {
                     AlphaMode::Blend
@@ -7597,7 +7602,7 @@ fn spawn_volume_surfaces(
             border_max: floor.border_max,
             footprint_count: floor.footprint_count,
             footprints: floor.footprints,
-            ..grid::GridMaterial::scope_surface(Vec3::X, Vec3::Z, fade, fog_origin)
+            ..grid::GridMaterial::scope_surface(Vec3::X, Vec3::Z, fade, tone, fog_origin)
         })),
         Transform::from_translation(floor_center),
         floor.scope,
@@ -7626,6 +7631,7 @@ fn spawn_volume_surfaces(
             Vec3::Z,
             Vec3::Y,
             fade,
+            tone,
             fog_origin,
         ))),
         Transform::from_xyz(wall_center.x, wall_center.y, wall_center.z),
@@ -7651,6 +7657,7 @@ fn spawn_volume_surfaces(
                 Vec3::X,
                 Vec3::Y,
                 fade,
+                tone,
                 fog_origin,
             ))),
             Transform::from_xyz(face_center.x, face_center.y, face_z),
