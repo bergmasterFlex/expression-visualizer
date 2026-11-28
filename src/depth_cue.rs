@@ -3,20 +3,31 @@
 //! The scene is drawn unlit on purpose — colour carries the type, and lighting
 //! would make one type read differently depending on which way a face happens
 //! to point. The cost of that choice is that the picture holds no shading
-//! gradient at all, and a parallel projection takes away the last geometric
-//! cue on top: a still frame flattens, and how the nodes stand relative to one
-//! another stops being readable. What is left to recover the depth from is the
-//! depth buffer itself, in image space, where it touches neither the materials
-//! nor the colours.
+//! gradient at all. The default projection does converge, but only slightly
+//! and on purpose (`SEMI_ORTHO_DEPTH_RATIO` in `camera.rs`): it orders a long
+//! run of edges, but it does not separate two surfaces that overlap at one
+//! point on screen — and in the orthographic option there is no convergence
+//! at all. What is left to recover that from is the depth buffer itself, in
+//! image space, where it touches neither the materials nor the colours. The
+//! pass is added on top of the convergence, not in its place.
 //!
 //! What the shader makes of it is depth darkening (Luft/Colditz/Deussen,
 //! SIGGRAPH 2006) at two scales: a broad reach for the shadow a nearer thing
 //! casts across whatever lies behind it, and a tight one for the dark rim at
 //! its edge, which is what gives an unlit box a readable outline. One mask,
 //! two radii — so both fall away outward on their own and both land outside
-//! the silhouette rather than on the nearer thing. It comes out as a
-//! multiplier on the painted colour, so a type's colour still means exactly
-//! what it meant.
+//! the silhouette rather than on the nearer thing.
+//!
+//! Both of those are deliberately blind to a slope, and that leaves one kind
+//! of edge they cannot see: the crease where two faces of the *same* body
+//! meet. Depth runs on across it without a step — only its slope turns — so a
+//! cube read as one flat patch of colour bounded by its outline. A third term
+//! picks those up: it recovers each pixel's surface orientation from the depth
+//! it already reads and draws a faint line where the orientation turns. Where
+//! the depth actually steps it stands aside, because that edge is the rim's.
+//!
+//! All three come out as a multiplier on the painted colour, so a type's
+//! colour still means exactly what it meant.
 //!
 //! Two things about the depth it reads are worth keeping in mind:
 //!
@@ -99,18 +110,31 @@ pub struct DepthCue {
     pub edge_strength: f32,
     /// Separation, in cells, at which a single neighbour counts as fully nearer.
     pub edge_depth: f32,
-    /// Which of [`MODE_OFF`], [`MODE_CUE`] the pass draws.
+    /// Width of the crease line, in cells — the fold between two faces of one
+    /// body, which the halo and the rim cannot see because the depth does not
+    /// step there.
+    pub crease_width: f32,
+    /// How dark the crease goes at a full bend, `0.0..=1.0`.
+    pub crease_strength: f32,
+    /// Bend, in radians, at which a crease reaches `crease_strength`. It starts
+    /// at half of this, so the slight drift of a plane's orientation under the
+    /// converging projection never draws a line of its own.
+    pub crease_angle: f32,
+    /// Which of [`MODE_CREASE`], [`MODE_DARKENING`] the pass draws.
     pub mode: u32,
 }
 
-/// Pass the frame through untouched.
+/// The crease line alone, without the darkening.
 ///
-/// The pass still runs and still blits in this mode, which is deliberate: both
-/// modes travel the same ping-pong path, so anything that changes in the
-/// picture when the cue is switched off is the cue and never the plumbing.
-pub const MODE_OFF: u32 = 0;
-/// Depth darkening at both scales — the cue proper.
-pub const MODE_CUE: u32 = 1;
+/// The crease is not part of what the switch controls: it is the shape of a
+/// body, not a hint about depth, and with it gone a box falls back to a flat
+/// patch of colour. So there is no mode that passes the frame through
+/// untouched any more — both travel the same ping-pong path and both draw the
+/// folds, and what changes between them is the halo and the rim and nothing
+/// else.
+pub const MODE_CREASE: u32 = 0;
+/// Depth darkening at both scales on top of the crease line — the cue proper.
+pub const MODE_DARKENING: u32 = 1;
 // A third mode drew the linearised depth itself, as one contour band per cell
 // — not a cue but a way to see what the cue was reading. It was scaffolding
 // for building this pass and had no reader left once the pass was right, so it
@@ -140,6 +164,18 @@ const EDGE_STRENGTH: f32 = 0.45;
 /// halo needs. The rim says *there is an edge here*; how deep the step goes is
 /// the halo's job to say.
 const EDGE_DEPTH: f32 = 0.5;
+/// Two pixels at the default zoom, which is what the shader draws a crease at:
+/// one pixel on either face. Any wider is not possible without blurring, so
+/// this sets where it starts to fade as the camera pulls back.
+const CREASE_WIDTH: f32 = 0.05;
+/// Lighter than the rim on purpose. The rim separates two things; a crease
+/// only says where one thing turns a corner, and it lands on the node's own
+/// colour rather than beside it.
+const CREASE_STRENGTH: f32 = 0.22;
+/// About twenty degrees. A box's corners are ninety and read at full strength;
+/// a frustum's gentler fold still reads, while anything under ten degrees —
+/// which a flat face never comes near — draws nothing.
+const CREASE_ANGLE: f32 = 0.35;
 
 impl Default for DepthCue {
     /// On, and with a projection that will be overwritten on the first update.
@@ -166,7 +202,10 @@ impl Default for DepthCue {
             edge_radius: EDGE_RADIUS,
             edge_strength: EDGE_STRENGTH,
             edge_depth: EDGE_DEPTH,
-            mode: MODE_CUE,
+            crease_width: CREASE_WIDTH,
+            crease_strength: CREASE_STRENGTH,
+            crease_angle: CREASE_ANGLE,
+            mode: MODE_DARKENING,
         }
     }
 }

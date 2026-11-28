@@ -11,8 +11,12 @@
 // - **A silhouette line** off the same distances. Flat unlit boxes have no
 //   shading to read a shape from, and a hard contour at a depth step is worth
 //   more on them than any amount of soft halo.
+// - **A crease line** where two faces of one body meet. Both effects above are
+//   slope-blind by design, and across a crease the depth does not step — only
+//   its slope turns — so they leave a cube as one flat patch inside its
+//   outline. This term reads the slope itself and marks where it turns.
 //
-// Neither touches hue: both come out as a multiplier on whatever the main pass
+// None of them touches hue: all three come out as a multiplier on whatever the main pass
 // painted, so a type's colour still means exactly what it meant. That is the
 // reason the cue lives here at all rather than in the lighting — lighting would
 // have made the same colour read differently per face orientation.
@@ -54,11 +58,20 @@ struct DepthCue {
     // Separation, in cells, at which the edge reaches `edge_strength`. Small,
     // so that even a shallow step still gets a readable rim.
     edge_depth: f32,
+    // Width of the crease line, in cells. Only sets the fade: the line itself
+    // is always one pixel on either face.
+    crease_width: f32,
+    // How dark the crease goes at a full bend, 0..1.
+    crease_strength: f32,
+    // Bend, in radians, at which the crease reaches `crease_strength`; it
+    // starts at half of it.
+    crease_angle: f32,
     mode: u32,
 }
 
-const MODE_OFF: u32 = 0u;
-const MODE_CUE: u32 = 1u;
+// The crease alone; the folds are always drawn, the darkening is the switch.
+const MODE_CREASE: u32 = 0u;
+const MODE_DARKENING: u32 = 1u;
 
 // Sample pattern for the blur: rings of spokes around the centre. A separable
 // two-pass Gaussian would be cheaper per unit of radius, but it needs an
@@ -78,6 +91,13 @@ const TAU: f32 = 6.283185307;
 // Golden angle, used to twist each ring against the last so the spokes don't
 // line up into a star.
 const GOLDEN_ANGLE: f32 = 2.399963;
+// Pixels a crease is drawn across: one on each of the two faces.
+const CREASE_PIXELS: f32 = 2.0;
+// Steepest slope, in cells of depth per cell across the screen, still taken
+// for a surface rather than a step. Eight is a face within about seven degrees
+// of edge-on; anything steeper between two neighbouring pixels is a gap
+// between two things, which the rim already marks.
+const CREASE_MAX_SLOPE: f32 = 8.0;
 
 @group(0) @binding(0) var screen_texture: texture_2d<f32>;
 @group(0) @binding(1) var screen_sampler: sampler;
@@ -203,14 +223,94 @@ fn darkening(
     return fade * strength * occlusion;
 }
 
+/// The surface slope at a pixel, in cells of depth per cell across the screen,
+/// with `z` set to 1.0 where it could be read and 0.0 where it could not.
+///
+/// Each axis takes **whichever of its two one-sided differences is smaller**.
+/// A pixel right at a crease has one neighbour on its own face and one on the
+/// other; the one on its own face is the one that continues the line, so the
+/// smaller step is the right one. That is what keeps the slope sharp up to the
+/// fold rather than smearing it across both pixels, and it does the same at a
+/// silhouette, where the far neighbour lies behind a gap.
+///
+/// Where both differences on an axis are too steep to be a surface — a sliver
+/// one or two pixels wide, or a pixel between two gaps — there is no face to
+/// read and the slope is marked unreadable rather than guessed.
+fn slope_at(coord: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
+    let c = distance_at(coord, size);
+    let left = c - distance_at(coord - vec2<i32>(1, 0), size);
+    let right = distance_at(coord + vec2<i32>(1, 0), size) - c;
+    let up = c - distance_at(coord - vec2<i32>(0, 1), size);
+    let down = distance_at(coord + vec2<i32>(0, 1), size) - c;
+    let gx = select(right, left, abs(left) < abs(right)) * cue.cell_pixels;
+    let gy = select(down, up, abs(up) < abs(down)) * cue.cell_pixels;
+    let readable = max(abs(gx), abs(gy)) <= CREASE_MAX_SLOPE;
+    return vec3<f32>(gx, gy, select(0.0, 1.0, readable));
+}
+
+/// How far this pixel should be darkened for lying on a crease, 0..1.
+///
+/// The slope is turned into a surface normal — in cells on every axis, so the
+/// angle between two of them is the real fold and not one stretched by the
+/// zoom — and compared against the four neighbours'. The widest bend wins.
+///
+/// On a plane every pixel's slope is the same, so the bend is nothing however
+/// steeply the plane leans; that is why this can sit on every face without
+/// tinting any of them. A neighbour across a depth step is left out of the
+/// comparison: the step is the rim's edge, and a line on both sides of it
+/// would only thicken the outline the rim already draws.
+fn crease(coord: vec2<i32>, size: vec2<i32>, centre: f32) -> f32 {
+    // Both differences need a neighbour; at the frame border one of them is
+    // clamped onto the pixel itself, reads as flat, and would draw a line
+    // along the border on any leaning face.
+    if any(coord < vec2<i32>(2, 2)) || any(coord >= size - vec2<i32>(2, 2)) {
+        return 0.0;
+    }
+
+    // In cells, faded below the two pixels it is drawn across, for the same
+    // reason the rim fades: a line that holds its width while the picture
+    // shrinks under it reads heavier the further out the camera goes.
+    let fade = saturate(cue.crease_width * cue.cell_pixels / CREASE_PIXELS);
+    if fade <= 0.0 {
+        return 0.0;
+    }
+
+    let own = slope_at(coord, size);
+    if own.z == 0.0 {
+        return 0.0;
+    }
+    let normal = normalize(vec3<f32>(-own.x, -own.y, 1.0));
+
+    // A `var`, not a `let`: indexing a value array by a loop counter is
+    // refused by some naga versions, a variable one is not.
+    var offsets = array<vec2<i32>, 4>(
+        vec2<i32>(1, 0),
+        vec2<i32>(-1, 0),
+        vec2<i32>(0, 1),
+        vec2<i32>(0, -1),
+    );
+
+    var bend = 0.0;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let at = coord + offsets[i];
+        if abs(distance_at(at, size) - centre) * cue.cell_pixels > CREASE_MAX_SLOPE {
+            continue;
+        }
+        let other = slope_at(at, size);
+        if other.z == 0.0 {
+            continue;
+        }
+        let towards = normalize(vec3<f32>(-other.x, -other.y, 1.0));
+        bend = max(bend, acos(clamp(dot(normal, towards), -1.0, 1.0)));
+    }
+
+    let amount = smoothstep(0.5 * cue.crease_angle, cue.crease_angle, bend);
+    return fade * cue.crease_strength * amount;
+}
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let color = textureSample(screen_texture, screen_sampler, in.uv);
-
-    if cue.mode == MODE_OFF {
-        return color;
-    }
-
     let size = vec2<i32>(textureDimensions(depth_texture));
     let coord = vec2<i32>(in.position.xy);
     let dist = distance_at(coord, size);
@@ -220,19 +320,28 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // rim, which is what gives an unlit box a readable outline. Both fall away
     // outward on their own, and both land outside the silhouette rather than
     // on the nearer thing.
-    let halo = darkening(
-        coord, size, dist,
-        cue.halo_radius, cue.halo_strength, cue.halo_depth, HALO_RINGS,
-    );
-    let edge = darkening(
-        coord, size, dist,
-        cue.edge_radius, cue.edge_strength, cue.edge_depth, EDGE_RINGS,
-    );
+    // The `Depth` checkbox switches these two and only these two.
+    var halo = 0.0;
+    var edge = 0.0;
+    if cue.mode == MODE_DARKENING {
+        halo = darkening(
+            coord, size, dist,
+            cue.halo_radius, cue.halo_strength, cue.halo_depth, HALO_RINGS,
+        );
+        edge = darkening(
+            coord, size, dist,
+            cue.edge_radius, cue.edge_strength, cue.edge_depth, EDGE_RINGS,
+        );
+    }
+    // The folds inside a silhouette, which neither of the two above can see.
+    // Unlike them it lands on the body itself — that is where a fold is. Drawn
+    // in every mode: it is the body's shape, not a cue about depth.
+    let fold = crease(coord, size, dist);
 
-    // Multiplied rather than added, so the two compound where they overlap and
+    // Multiplied rather than added, so the three compound where they overlap and
     // neither can drive the colour negative. In linear HDR, because the pass
     // sits before the tonemapper: the same factor darkens a bright node and a
     // dim one by the same proportion. Alpha is passed through untouched — this
     // writes to the view target, not into a blend.
-    return vec4<f32>(color.rgb * (1.0 - halo) * (1.0 - edge), color.a);
+    return vec4<f32>(color.rgb * (1.0 - halo) * (1.0 - edge) * (1.0 - fold), color.a);
 }

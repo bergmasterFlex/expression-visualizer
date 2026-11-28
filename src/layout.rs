@@ -405,6 +405,28 @@ pub enum Flow<'a> {
     Unkept,
 }
 
+/// Why the volume put a move back, under `Widening::Refused`.
+///
+/// Returned rather than only logged, because on screen a refusal is nothing
+/// happening, and so is a move nobody asked for: the user is owed the reason,
+/// and only the layout knows it. `move_node_delta` can tell which face of the
+/// volume it ran into, and `blocked` which of the two checks a settle failed —
+/// a caller reading an unchanged layout could only guess.
+///
+/// Two answers and not one, because they ask different things of the user.
+/// An edge wants room opened in that direction; no room wants room somewhere
+/// behind what the move pushes, which may be nowhere near the node moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocked {
+    /// Some cell of what moves would stand outside the volume — the move
+    /// itself, the cascade it set off, or an arm stack or Output the settle
+    /// moved after it.
+    Volume,
+    /// Something the settle had to push out of a footprint had nowhere inside
+    /// the volume to go, and two nodes on one cell is not a layout to keep.
+    Room,
+}
+
 /// Inclusive 3D bounding box in grid cells. Used for match footprint math.
 #[derive(Debug, Clone, Copy)]
 pub struct AABB {
@@ -731,21 +753,21 @@ impl LayoutGraph {
     /// Multi-cell nodes (matches implicitly, function calls with the
     /// minimum-extent rule) are selectable from any cell inside their
     /// `node_footprint`.
+    ///
+    /// Where several footprints share `pos`, `claim_precedence` picks the one,
+    /// the same rule `occupancy_map` holds cells by. Taking the first claim
+    /// the hash map yields instead would put a click or the caret on a shared
+    /// cell on one node in one run and on the other in the next.
     pub fn node_at(&self, pos: IVec3) -> Option<crate::model::node::Id> {
-        self.layout_nodes.keys().find_map(|id| {
-            if matches!(
-                self.graph.nodes.get(id),
-                Some(crate::model::node::ENode::Match { .. })
-            ) {
-                return None;
-            }
-            let bbox = self.node_footprint(id)?;
-            if bbox.contains(pos) {
-                Some(id.clone())
-            } else {
-                None
-            }
-        })
+        self.layout_nodes
+            .keys()
+            .filter(|id| !self.is_match(id))
+            .filter(|id| {
+                self.node_footprint(id)
+                    .is_some_and(|bbox| bbox.contains(pos))
+            })
+            .max_by_key(|id| self.claim_precedence(id, pos))
+            .cloned()
     }
 
     /// AABB (in this LayoutGraph's local grid coords) that a node claims: the
@@ -853,25 +875,44 @@ impl LayoutGraph {
     ///   reaching in. A settled layout keeps the second kind of overlap, so
     ///   the case is real.
     /// - **The smaller id.** Only a tie-break, so that the answer is one.
+    ///
+    /// The rule itself lives in `claim_precedence`, which `node_at` shares.
     fn occupancy_map(&self) -> std::collections::HashMap<IVec3, crate::model::node::Id> {
-        let mut claims: std::collections::HashMap<IVec3, ((bool, bool), crate::model::node::Id)> =
-            std::collections::HashMap::new();
-        for (id, ln) in &self.layout_nodes {
+        let mut claims = std::collections::HashMap::new();
+        for id in self.layout_nodes.keys() {
             let Some(bbox) = self.node_footprint(id) else {
                 continue;
             };
-            let not_match = !self.is_match(id);
             for cell in bbox.cells() {
-                let rank = (not_match, cell == ln.pos);
-                let wins = claims.get(&cell).is_none_or(|(held_rank, held_id)| {
-                    rank > *held_rank || (rank == *held_rank && id < held_id)
-                });
-                if wins {
-                    claims.insert(cell, (rank, id.clone()));
+                let precedence = self.claim_precedence(id, cell);
+                if claims.get(&cell).is_none_or(|held| precedence > *held) {
+                    claims.insert(cell, precedence);
                 }
             }
         }
-        claims.into_iter().map(|(cell, (_, id))| (cell, id)).collect()
+        claims
+            .into_iter()
+            .map(|(cell, (_, std::cmp::Reverse(id)))| (cell, id.clone()))
+            .collect()
+    }
+
+    /// How strongly `id` claims `cell`, as a key whose greater value holds the
+    /// cell: the precedence `occupancy_map` spells out — non-Match before
+    /// Match, standing before reaching in, then the smaller id.
+    ///
+    /// One key rather than a comparison written out at each caller, because
+    /// `occupancy_map` and `node_at` have to agree on who holds a shared cell:
+    /// otherwise the caret would stand on one node while a move swaps another.
+    /// The id goes in last, so that it only breaks ties, and reversed, so that
+    /// the smaller one compares greater. Ids are unique, so no two claims on
+    /// one cell compare equal and the answer is one.
+    fn claim_precedence<'a>(
+        &self,
+        id: &'a crate::model::node::Id,
+        cell: IVec3,
+    ) -> ((bool, bool), std::cmp::Reverse<&'a crate::model::node::Id>) {
+        let standing = self.layout_nodes.get(id).is_some_and(|ln| ln.pos == cell);
+        ((!self.is_match(id), standing), std::cmp::Reverse(id))
     }
 
     fn is_pattern(&self, id: &crate::model::node::Id) -> bool {
@@ -1439,14 +1480,22 @@ impl LayoutGraph {
     /// Returns the updated layout and the effective grid position of the
     /// primary node (which differs from `origin + delta` when the move
     /// jumped over a match).
+    ///
+    /// And `Blocked::Volume` where a face of the volume took the move away, in
+    /// whole or on one axis of it — the origin, the far corner, or the entry
+    /// and Output rows that bound everyone else in Z. Not where a node's own
+    /// pin did: an Input that keeps its row is keeping a rule of its kind, and
+    /// telling the user about the volume then would be telling them the wrong
+    /// thing. Nor where the cascade gave up (`warn!`), which is an anomaly and
+    /// not a refusal.
     pub fn move_node_delta(
         &self,
         node_id: crate::model::node::Id,
         delta_pos: IVec3,
         widening: Widening,
-    ) -> (Self, IVec3) {
+    ) -> (Self, IVec3, Option<Blocked>) {
         let Some(primary_ln) = self.layout_nodes.get(&node_id) else {
-            return (self.clone_shape(), IVec3::ZERO);
+            return (self.clone_shape(), IVec3::ZERO, None);
         };
         let primary_origin = primary_ln.pos;
         // How far the node reaches past the cell it is addressed by. What
@@ -1473,28 +1522,42 @@ impl LayoutGraph {
         // that is purely vertical: an arm travelling in X or Z is moving the
         // whole stack (see `move_group`) and has nothing to do with spacing.
         if self.is_pattern(&node_id) && delta_pos.x == 0 && delta_pos.z == 0 {
-            return self.with_arm_gap_delta(&node_id, delta_pos.y);
+            let (layout, row) = self.with_arm_gap_delta(&node_id, delta_pos.y);
+            return (layout, row, None);
         }
         // Inputs are pinned to the entry row (Y=0, Z=0) and may only be
         // reordered along X; a Tunnel is the same thing one scope in, so it
         // takes the same pin. A BranchInput is pinned outright: it must stay
-        // at branch-local (0,0,0). Every other node type has to stay beyond
-        // the entry row (Z >= 1). Layout space is non-negative, so X and Y
-        // are clamped at 0 as well.
+        // at branch-local (0,0,0). The Output is pinned to X=0 and Y=0 (Kap.
+        // 3.2.4, Anhang A.2) and keeps only the Z rule below; where it ends up
+        // in Z is `settle_output`'s to say. Every other node type has to stay
+        // beyond the entry row (Z >= 1). Layout space is non-negative, so X and
+        // Y are clamped at 0 as well.
+        //
+        // `at_face` keeps apart the two kinds of no below: the pins by node
+        // type are the node's own rule, the Z rule and the clamp after it are
+        // the volume's, and only the second is `Blocked::Volume`.
+        let mut at_face = false;
         let delta_pos = match self.graph.nodes.get(&node_id) {
             Some(
                 crate::model::node::ENode::Input { .. } | crate::model::node::ENode::Tunnel { .. },
             ) => IVec3::new(delta_pos.x, 0, 0),
             Some(crate::model::node::ENode::BranchInput { .. }) => IVec3::ZERO,
-            _ => {
+            node => {
                 // Z=0 is the entry row and the Output's Z is the Output's alone,
                 // so everything else lives strictly between them.
                 let target_z = primary_origin.z + delta_pos.z;
                 let output_z = self.output_z();
-                if target_z <= 0 || output_z.is_some_and(|s| target_z + span.z >= s) {
-                    IVec3::new(delta_pos.x, delta_pos.y, 0)
+                let z = if target_z <= 0 || output_z.is_some_and(|s| target_z + span.z >= s) {
+                    0
                 } else {
-                    delta_pos
+                    delta_pos.z
+                };
+                at_face = z != delta_pos.z;
+                if matches!(node, Some(crate::model::node::ENode::Output { .. })) {
+                    IVec3::new(0, 0, z)
+                } else {
+                    IVec3::new(delta_pos.x, delta_pos.y, z)
                 }
             }
         };
@@ -1514,11 +1577,14 @@ impl LayoutGraph {
                 delta
             }
         };
-        let delta_pos = IVec3::new(
+        let clamped = IVec3::new(
             clamp_axis(primary_origin.x, span.x, far.map(|f| f.x), delta_pos.x),
             clamp_axis(primary_origin.y, span.y, far.map(|f| f.y), delta_pos.y),
             delta_pos.z,
         );
+        at_face |= clamped != delta_pos;
+        let delta_pos = clamped;
+        let blocked = at_face.then_some(Blocked::Volume);
         let occupancy = self.occupancy_map();
 
         let primary_delta = self.jump_delta(&occupancy, &node_id, primary_origin, delta_pos);
@@ -1530,9 +1596,10 @@ impl LayoutGraph {
         // cell in the mover's direction — and nothing clamps those. A target
         // where any cell of a node would stand outside is a move that cannot be
         // placed, and no half of it is worth keeping: it is dropped whole, the
-        // way a plan conflict is. Silently, because it is a refusal and not an
-        // anomaly, and `settle_footprints` already reads an unchanged position
-        // as "refused" and stops asking.
+        // way a plan conflict is. Without a `warn!`, because it is a refusal
+        // and not an anomaly, and `settle_footprints` already reads an
+        // unchanged position as "refused" and stops asking — but with the
+        // reason, which a shove hands on to the key bar.
         //
         // Cells and not addresses, for the reason `span` gives above. Read from
         // the pre-move footprint and stepped by the move, because that is the
@@ -1563,7 +1630,7 @@ impl LayoutGraph {
                 .unwrap_or(IVec3::ZERO);
             let target = origin + d;
             if outside_volume(&id, target) {
-                return (self.clone_shape(), primary_origin);
+                return (self.clone_shape(), primary_origin, Some(Blocked::Volume));
             }
             plan.insert(id.clone(), target);
             worklist.push_back(id);
@@ -1574,7 +1641,7 @@ impl LayoutGraph {
             iterations += 1;
             if iterations > 128 {
                 warn!("move_node_delta: aborted after 128 iterations");
-                return (self.clone_shape(), primary_origin);
+                return (self.clone_shape(), primary_origin, None);
             }
             let Some(new_pos) = plan.get(&cur).copied() else {
                 continue;
@@ -1610,7 +1677,7 @@ impl LayoutGraph {
             for (id, d) in self.move_group(occ, swap_delta) {
                 if plan.contains_key(&id) {
                     warn!("move_node_delta: plan conflict, aborted");
-                    return (self.clone_shape(), primary_origin);
+                    return (self.clone_shape(), primary_origin, None);
                 }
                 let origin = self
                     .layout_nodes
@@ -1619,7 +1686,7 @@ impl LayoutGraph {
                     .unwrap_or(IVec3::ZERO);
                 let target = origin + d;
                 if outside_volume(&id, target) {
-                    return (self.clone_shape(), primary_origin);
+                    return (self.clone_shape(), primary_origin, Some(Blocked::Volume));
                 }
                 plan.insert(id.clone(), target);
                 worklist.push_back(id);
@@ -1665,7 +1732,7 @@ impl LayoutGraph {
             .fold(moved, |acc, mid| acc.recompute_match_pos(mid));
 
         let effective_primary = plan.get(&node_id).copied().unwrap_or(primary_origin);
-        (after_recompute, effective_primary)
+        (after_recompute, effective_primary, blocked)
     }
 
     fn clone_shape(&self) -> Self {
@@ -1951,7 +2018,13 @@ impl LayoutGraph {
                     let offset = ipos - owner_pos;
                     [Axis::Z, Axis::X, Axis::Y]
                         .into_iter()
-                        .reduce(|best, a| if a.of(offset) > best.of(offset) { a } else { best })
+                        .reduce(|best, a| {
+                            if a.of(offset) > best.of(offset) {
+                                a
+                            } else {
+                                best
+                            }
+                        })
                         .unwrap_or(Axis::Z)
                 };
                 // Out past the owner's far face on that axis. Never zero: what
@@ -1982,7 +2055,12 @@ impl LayoutGraph {
     /// `Refused` it stays, the push is refused, and so is the edit. A refused
     /// push leaves no step back of the Output behind either: it was room for a
     /// push that did not happen.
-    fn pushed(&self, id: &crate::model::node::Id, delta: IVec3, widening: Widening) -> Option<Self> {
+    fn pushed(
+        &self,
+        id: &crate::model::node::Id,
+        delta: IVec3,
+        widening: Widening,
+    ) -> Option<Self> {
         let origin = self.layout_nodes.get(id)?.pos;
         let staged = match self.node_footprint(id) {
             Some(fp) if delta.z > 0 && widening == Widening::Allowed => {
@@ -1990,7 +2068,7 @@ impl LayoutGraph {
             }
             _ => self.clone_shape(),
         };
-        let (moved, _) = staged.move_node_delta(id.clone(), delta, widening);
+        let (moved, _, _) = staged.move_node_delta(id.clone(), delta, widening);
         (moved.layout_nodes.get(id).map(|ln| ln.pos) != Some(origin)).then_some(moved)
     }
 
@@ -2126,6 +2204,7 @@ impl LayoutGraph {
         let mut layout = self.clone_shape();
         if let Some(ln) = layout.layout_nodes.get_mut(&output_id) {
             ln.pos.x = 0;
+            ln.pos.y = 0;
             ln.pos.z = new_output_z;
         }
         // The extent is deliberately *not* written here. The Output stands on the
@@ -2382,9 +2461,7 @@ impl LayoutGraph {
             ),
             "plus_edge: edges are stored output -> input"
         );
-        if self.flattened_graph().closes_cycle(&from, &to)
-            || !self.edge_runs_forward(&from, &to)
-        {
+        if self.flattened_graph().closes_cycle(&from, &to) || !self.edge_runs_forward(&from, &to) {
             return None;
         }
         Some(Self {
@@ -3202,6 +3279,22 @@ impl LayoutGraph {
             && self.sub_layouts.values().all(|sub| sub.within_extent())
     }
 
+    /// Which of the two checks an edit that may not widen fails, if either:
+    /// `within_extent` first, then `footprints_settled`.
+    ///
+    /// Where both fail the volume is named, because it is the nearer cause: an
+    /// intruder is left standing when every way out of its owner's footprint
+    /// lies past a face, so room opened at the face answers both.
+    pub fn blocked(&self) -> Option<Blocked> {
+        if !self.within_extent() {
+            Some(Blocked::Volume)
+        } else if !self.footprints_settled() {
+            Some(Blocked::Room)
+        } else {
+            None
+        }
+    }
+
     /// Grow this scope's extent — and every nested scope's — to hold what
     /// stands in it.
     ///
@@ -3452,10 +3545,14 @@ impl LayoutGraph {
         None
     }
 
-    /// Read-only twin of `find_node_graph_mut`, for the callers that only want
-    /// to look a node's property up — the prompt opens on what is already
-    /// there, and asking for a `&mut` to read it would make every such caller
-    /// need a `ResMut` it has no use for.
+    /// Return the LayoutGraph that holds `target` in its `graph.nodes` map, for
+    /// the callers that want a node's property without knowing which
+    /// sub-layout the node lives in — the prompt opens on what is already
+    /// there.
+    ///
+    /// There is deliberately no `_mut` twin. One existed, and two edits wrote
+    /// through it into the stored node; writes now go through
+    /// `with_node_replaced_anywhere`, so a node is never changed in place.
     pub fn find_node_graph(&self, target: &crate::model::node::Id) -> Option<&LayoutGraph> {
         if self.graph.nodes.contains_key(target) {
             return Some(self);
@@ -3465,22 +3562,119 @@ impl LayoutGraph {
             .find_map(|sub| sub.find_node_graph(target))
     }
 
-    /// Return the LayoutGraph that holds `target` in its `graph.nodes` map.
-    /// Used by editor handlers to mutate node fields without needing to
-    /// know which sub-layout the node lives in.
-    pub fn find_node_graph_mut(
-        &mut self,
+    /// A copy of the tree with `target`'s node replaced by `new_node`, in
+    /// whichever sub-layout it lives — the immutable counterpart of reaching
+    /// down to it and writing a field.
+    ///
+    /// Every graph in the tree is handed the replacement, not just the one that
+    /// holds the node: node ids are unique across the whole tree (the id domains
+    /// are shared), and `ExprGraph::with_node_replaced` leaves a graph without
+    /// `target` as it was, so the others come back as plain copies and the write
+    /// needs no search of its own. The layout itself is untouched; what a
+    /// changed node claims is the settle's business, which the caller runs next.
+    fn with_node_replaced_anywhere(
+        &self,
         target: &crate::model::node::Id,
-    ) -> Option<&mut LayoutGraph> {
-        if self.graph.nodes.contains_key(target) {
-            return Some(self);
+        new_node: &crate::model::node::ENode,
+    ) -> Self {
+        Self {
+            graph: self.graph.with_node_replaced(target, new_node.clone()),
+            layout_nodes: self.layout_nodes.clone(),
+            extent: self.extent,
+            sub_layouts: self
+                .sub_layouts
+                .iter()
+                .map(|(id, sub)| {
+                    (
+                        id.clone(),
+                        sub.with_node_replaced_anywhere(target, new_node),
+                    )
+                })
+                .collect(),
         }
-        for sub in self.sub_layouts.values_mut() {
-            if let Some(found) = sub.find_node_graph_mut(target) {
-                return Some(found);
+    }
+
+    /// Declare `r#type` on `target`, wherever in the tree it lives. `None` when
+    /// there is no such node, or when it is one that declares no type.
+    ///
+    /// Two shapes of the same field: a Constant always carries a type, because
+    /// the literal that built it *is* one, while an Input, a TypeCast, a
+    /// Pattern and a Tunnel carry one only once it has been chosen. Declaring
+    /// one is exactly the act that makes the second into the first.
+    ///
+    /// The node is built anew from the old one's other fields and swapped in,
+    /// rather than written into, for the reason every `plus_*` builder clones:
+    /// the state is a value, and an edit is a new one.
+    pub fn with_node_type(
+        &self,
+        target: &crate::model::node::Id,
+        r#type: crate::model::r#type::EType,
+    ) -> Option<Self> {
+        let retyped = match self.find_node_graph(target)?.graph.nodes.get(target)? {
+            crate::model::node::ENode::Constant { output_anchor, .. } => {
+                crate::model::node::ENode::Constant {
+                    r#type,
+                    output_anchor: output_anchor.clone(),
+                }
             }
-        }
-        None
+            crate::model::node::ENode::Input {
+                name,
+                output_anchor,
+                ..
+            } => crate::model::node::ENode::Input {
+                name: name.clone(),
+                r#type: Some(r#type),
+                output_anchor: output_anchor.clone(),
+            },
+            crate::model::node::ENode::TypeCast {
+                input_anchor,
+                output_anchor,
+                ..
+            } => crate::model::node::ENode::TypeCast {
+                r#type: Some(r#type),
+                input_anchor: input_anchor.clone(),
+                output_anchor: output_anchor.clone(),
+            },
+            crate::model::node::ENode::Pattern {
+                parent_match,
+                output_node_id,
+                ..
+            } => crate::model::node::ENode::Pattern {
+                parent_match: parent_match.clone(),
+                r#type: Some(r#type),
+                output_node_id: output_node_id.clone(),
+            },
+            crate::model::node::ENode::Tunnel {
+                input_anchor,
+                output_anchor,
+                ..
+            } => crate::model::node::ENode::Tunnel {
+                r#type: Some(r#type),
+                input_anchor: input_anchor.clone(),
+                output_anchor: output_anchor.clone(),
+            },
+            _ => return None,
+        };
+        Some(self.with_node_replaced_anywhere(target, &retyped))
+    }
+
+    /// Rename the Input `target`, wherever in the tree it lives. `None` when
+    /// there is no such node or it is not an Input — the one node that has a
+    /// name. Built anew and swapped in, as `with_node_type` does.
+    pub fn with_input_name(&self, target: &crate::model::node::Id, name: &str) -> Option<Self> {
+        let renamed = match self.find_node_graph(target)?.graph.nodes.get(target)? {
+            crate::model::node::ENode::Input {
+                r#type,
+                output_anchor,
+                ..
+            } => crate::model::node::ENode::Input {
+                name: name.to_string(),
+                r#type: r#type.clone(),
+                output_anchor: output_anchor.clone(),
+            },
+            _ => return None,
+        };
+        Some(self.with_node_replaced_anywhere(target, &renamed))
     }
 
     /// Resolve an owner path (as produced by `context_of_node`) to the
@@ -3627,12 +3821,8 @@ mod tests {
         let plus_id = crate::model::function_declaration::FunctionDeclarationId(0);
         let plus = declarations.get(&plus_id).unwrap();
         let root = outer.sub_layouts.get(&root_id).unwrap().clone();
-        let (root, node_ids, anchor_ids) = root.plus_function_call(
-            (plus_id, plus),
-            IVec3::new(0, 0, 1),
-            node_ids,
-            anchor_ids,
-        );
+        let (root, node_ids, anchor_ids) =
+            root.plus_function_call((plus_id, plus), IVec3::new(0, 0, 1), node_ids, anchor_ids);
         let (root, node_ids, anchor_ids) =
             root.plus_match(IVec3::new(0, 1, 1), node_ids, anchor_ids);
         let (root, _, _) = [
@@ -3645,16 +3835,19 @@ mod tests {
         ]
         .into_iter()
         .enumerate()
-        .fold((root, node_ids, anchor_ids), |(root, node_ids, anchor_ids), (i, pos)| {
-            root.plus_constant(
-                crate::model::r#type::EType::Int {
-                    value: Some(i.to_string()),
-                },
-                pos,
-                node_ids,
-                anchor_ids,
-            )
-        });
+        .fold(
+            (root, node_ids, anchor_ids),
+            |(root, node_ids, anchor_ids), (i, pos)| {
+                root.plus_constant(
+                    crate::model::r#type::EType::Int {
+                        value: Some(i.to_string()),
+                    },
+                    pos,
+                    node_ids,
+                    anchor_ids,
+                )
+            },
+        );
         let mut outer = outer;
         let flat = root.flattened_graph();
         outer.sub_layouts.insert(root_id, root);
@@ -3685,6 +3878,207 @@ mod tests {
             let actual = sorted_positions(&settle(crowded_program()));
             assert_eq!(actual, expected, "run {run} settled differently");
         }
+    }
+
+    /// §22 of `todo.md`: on a cell several footprints share, `node_at` picks
+    /// by the rule `occupancy_map` holds cells by, never by hash order.
+    ///
+    /// A `+` at the front reaches into the cell one column over and one layer
+    /// back, and two constants stand on that cell. The call has the smallest
+    /// id and loses anyway, because it only reaches in; of the two that stand,
+    /// the smaller id holds the cell. Every build draws new hash seeds, so a
+    /// pick that followed the map's order would miss in some run.
+    #[test]
+    fn node_at_does_not_depend_on_hash_order() {
+        let shared = IVec3::new(1, 0, 2);
+        let build = || {
+            let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
+            let declarations = crate::model::function_declaration::catalogue();
+            let plus_id = crate::model::function_declaration::FunctionDeclarationId(0);
+            let plus = declarations.get(&plus_id).unwrap();
+            let root = outer.sub_layouts.get(&root_id).unwrap().clone();
+            let (root, node_ids, anchor_ids) =
+                root.plus_function_call((plus_id, plus), IVec3::new(0, 0, 1), node_ids, anchor_ids);
+            let (root, _, _) = ["1", "2"].into_iter().fold(
+                (root, node_ids, anchor_ids),
+                |(root, node_ids, anchor_ids), value| {
+                    root.plus_constant(
+                        crate::model::r#type::EType::Int {
+                            value: Some(value.to_string()),
+                        },
+                        shared,
+                        node_ids,
+                        anchor_ids,
+                    )
+                },
+            );
+            let mut outer = outer;
+            let flat = root.flattened_graph();
+            outer.sub_layouts.insert(root_id.clone(), root);
+            outer
+                .with_shapes(&flat, &declarations)
+                .sub_layouts
+                .remove(&root_id)
+                .unwrap()
+        };
+        let ids_of = |layout: &super::LayoutGraph, constant: bool| {
+            let mut ids: Vec<crate::model::node::Id> = layout
+                .graph
+                .nodes
+                .iter()
+                .filter(|(_, node)| match node {
+                    crate::model::node::ENode::Constant { .. } => constant,
+                    crate::model::node::ENode::FunctionCall { .. } => !constant,
+                    _ => false,
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        let first = build();
+        let call = ids_of(&first, false).remove(0);
+        let expected = ids_of(&first, true).remove(0);
+        assert!(
+            first
+                .node_footprint(&call)
+                .is_some_and(|bbox| bbox.contains(shared)),
+            "the call is meant to reach into the shared cell"
+        );
+        assert!(
+            call < expected,
+            "the call is meant to have the smaller id, or standing never has to beat it"
+        );
+        for run in 0..32 {
+            let layout = build();
+            assert_eq!(
+                layout.node_at(shared),
+                Some(expected.clone()),
+                "run {run} picked another node"
+            );
+            assert_eq!(
+                layout.occupancy_map().get(&shared),
+                Some(&expected),
+                "run {run}: node_at and occupancy_map disagree"
+            );
+        }
+    }
+
+    /// §17 of `todo.md`: the Output sits at X=0 and Y=0. A shove sideways or
+    /// down does not take it there, and one that stands off that row anyway is
+    /// put back by the settle.
+    #[test]
+    fn output_holds_x0_y0() {
+        let (outer, root_id, _, _) = super::LayoutGraph::empty_with_root();
+        let root = outer.sub_layouts.get(&root_id).unwrap().clone();
+        let output_id = root.output_id().unwrap();
+        let origin = root.layout_nodes.get(&output_id).unwrap().pos;
+        for delta in [IVec3::X, IVec3::Y] {
+            let (moved, _, _) =
+                root.move_node_delta(output_id.clone(), delta, super::Widening::Allowed);
+            assert_eq!(
+                moved.layout_nodes.get(&output_id).unwrap().pos,
+                origin,
+                "a shove by {delta} moved the Output"
+            );
+        }
+        let mut stray = root.clone();
+        stray.layout_nodes.get_mut(&output_id).unwrap().pos.y = 2;
+        let settled = stray.settle_footprints(super::Widening::Allowed, super::Flow::Unkept);
+        let pos = settled.layout_nodes.get(&output_id).unwrap().pos;
+        assert_eq!(
+            (pos.x, pos.y),
+            (0, 0),
+            "the settle left the Output at {pos}"
+        );
+    }
+
+    /// §3 of `todo.md`, the last box: a shove the volume puts back says so,
+    /// and a shove a node's own pin puts back does not.
+    ///
+    /// A constant one layer in from the entry row of a fresh root scope, which
+    /// is one column wide and one row high: every way out sideways or down is
+    /// a face, and so is the entry row in front of it. One layer back it fits,
+    /// and nothing is reported; one more and it would reach the Output's row,
+    /// which bounds it in Z. The Output shoved sideways keeps its own column
+    /// (§17), and that is its rule rather than the volume's.
+    #[test]
+    fn move_reports_the_volume() {
+        let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
+        let declarations = crate::model::function_declaration::catalogue();
+        let root = outer.sub_layouts.get(&root_id).unwrap().clone();
+        let (root, _, _) = root.plus_constant(
+            crate::model::r#type::EType::Int {
+                value: Some("1".to_string()),
+            },
+            IVec3::new(0, 0, 1),
+            node_ids,
+            anchor_ids,
+        );
+        let mut outer = outer;
+        let flat = root.flattened_graph();
+        outer.sub_layouts.insert(root_id.clone(), root);
+        let shaped = outer.with_shapes(&flat, &declarations);
+        let root = shaped.sub_layouts.get(&root_id).unwrap();
+        let constant = root
+            .layout_nodes
+            .values()
+            .find(|ln| {
+                matches!(
+                    root.graph.nodes.get(&ln.node_id),
+                    Some(crate::model::node::ENode::Constant { .. })
+                )
+            })
+            .map(|ln| ln.node_id.clone())
+            .unwrap();
+        let origin = root.layout_nodes.get(&constant).unwrap().pos;
+        for delta in [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::NEG_Z] {
+            let (moved, at, blocked) =
+                root.move_node_delta(constant.clone(), delta, super::Widening::Refused);
+            assert_eq!(
+                blocked,
+                Some(super::Blocked::Volume),
+                "a shove by {delta} was not reported as the volume's"
+            );
+            assert_eq!(at, origin, "a refused shove by {delta} moved the caret");
+            assert_eq!(
+                moved.layout_nodes.get(&constant).unwrap().pos,
+                origin,
+                "a refused shove by {delta} moved the node"
+            );
+        }
+        let (back, at, blocked) =
+            root.move_node_delta(constant.clone(), IVec3::Z, super::Widening::Refused);
+        assert_eq!(blocked, None, "a shove with room was reported as blocked");
+        assert_eq!(at, origin + IVec3::Z);
+        let (_, _, blocked) =
+            back.move_node_delta(constant.clone(), IVec3::Z, super::Widening::Refused);
+        assert_eq!(
+            blocked,
+            Some(super::Blocked::Volume),
+            "a shove into the Output's row was not reported as the volume's"
+        );
+        let output_id = root.output_id().unwrap();
+        let (_, _, blocked) = root.move_node_delta(output_id, IVec3::X, super::Widening::Refused);
+        assert_eq!(
+            blocked, None,
+            "the Output's own pin was reported as the volume"
+        );
+    }
+
+    /// The two checks a bounded settle is held to, told apart: the crowded
+    /// program stands past its scope's one column, then — its extent claimed —
+    /// still has intruders, and settled has neither.
+    #[test]
+    fn blocked_tells_the_volume_from_room() {
+        let crowded = crowded_program();
+        assert_eq!(crowded.blocked(), Some(super::Blocked::Volume));
+        let claimed = crowded.claiming_extent();
+        assert_eq!(claimed.blocked(), Some(super::Blocked::Room));
+        let settled = crowded
+            .settle_footprints(super::Widening::Allowed, super::Flow::Unkept)
+            .claiming_extent();
+        assert_eq!(settled.blocked(), None);
     }
 
     /// §3 of `todo.md`: a node the settle pushes back takes its consumers back
@@ -3770,6 +4164,58 @@ mod tests {
             backward(&kept).is_empty(),
             "an edge runs backwards after the settle: {:?}",
             backward(&kept)
+        );
+    }
+
+    /// §14 of `todo.md`: declaring a type is an edit like any other — it
+    /// reaches a node one scope down from where it is asked, and it leaves the
+    /// tree it was asked of as it was.
+    ///
+    /// A Pattern is asked for from the outermost tree, which holds it only
+    /// through the root scope, so the write has to descend to it.
+    #[test]
+    fn retyping_returns_a_new_tree() {
+        let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
+        let root = outer.sub_layouts.get(&root_id).unwrap().clone();
+        let (root, _, _) = root.plus_match(IVec3::new(0, 0, 1), node_ids, anchor_ids);
+        let find = |kind: fn(&crate::model::node::ENode) -> bool| {
+            root.graph
+                .nodes
+                .iter()
+                .find(|(_, node)| kind(node))
+                .map(|(id, _)| id.clone())
+                .unwrap()
+        };
+        let pattern_id = find(|node| matches!(node, crate::model::node::ENode::Pattern { .. }));
+        let match_id = find(|node| matches!(node, crate::model::node::ENode::Match { .. }));
+        let mut before = outer;
+        before.sub_layouts.insert(root_id.clone(), root);
+        let declared = |layout: &super::LayoutGraph| match layout
+            .find_node_graph(&pattern_id)
+            .and_then(|scope| scope.graph.nodes.get(&pattern_id))
+        {
+            Some(crate::model::node::ENode::Pattern { r#type, .. }) => r#type.clone(),
+            _ => panic!("the Pattern is gone"),
+        };
+        let after = before
+            .with_node_type(
+                &pattern_id,
+                crate::model::r#type::EType::Int { value: None },
+            )
+            .expect("a Pattern declares a type");
+        assert!(matches!(
+            declared(&after),
+            Some(crate::model::r#type::EType::Int { value: None })
+        ));
+        assert!(
+            declared(&before).is_none(),
+            "the tree the edit was asked of changed with it"
+        );
+        assert!(
+            before
+                .with_node_type(&match_id, crate::model::r#type::EType::None {})
+                .is_none(),
+            "a Match declares no type of its own"
         );
     }
 }

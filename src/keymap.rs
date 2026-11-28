@@ -47,6 +47,20 @@
 #[derive(Clone, PartialEq, Eq)]
 pub struct Context {
     pub mode: crate::EditorMode,
+    /// The dialog standing over the editor, if one is.
+    ///
+    /// A modal is not a place in the graph, and that is why it once stood
+    /// outside this table: its keys were matched beside it, and the README
+    /// listed them in a table of its own, written by hand — the drift the
+    /// table is built against. In here it is one more fact about where the
+    /// keyboard stands, and a strong one: every editor row asks for `None`, so
+    /// a dialog's rows are the only ones alive while it is open, in the panel
+    /// as in the dispatch.
+    ///
+    /// `ModalKind` rather than the phase itself, for the reason `Where` has no
+    /// ids: no predicate wants the values typed so far or which row is lit,
+    /// only which dialog this is.
+    pub modal: crate::ModalKind,
     /// What kind of place the caret addresses.
     pub here: Where,
     /// `Alt` is down, so the six navigation keys read the wiring rather than
@@ -99,9 +113,12 @@ pub enum Where {
 /// `aiming` and `drafting` come from the caller rather than from a resource of
 /// their own, because the two systems that own them read them from
 /// `ButtonInput` and from `DraftState` respectively, and asking twice is how
-/// the two answers start to differ.
+/// the two answers start to differ. `modal` likewise: every caller already
+/// holds the `EvalState` it is read from, for `mode_now`.
+#[allow(clippy::too_many_arguments)]
 pub fn context(
     mode: crate::EditorMode,
+    modal: crate::ModalKind,
     state: &crate::GraphState,
     pick: &crate::PickState,
     prompt: &crate::InsertPrompt,
@@ -126,6 +143,7 @@ pub fn context(
     };
     Context {
         mode,
+        modal,
         here,
         aiming,
         prompt_empty: prompt.text.is_empty(),
@@ -148,6 +166,14 @@ pub enum Group {
     Wire,
     Build,
     Text,
+    /// Moving a run along. After the editing groups and before `Mode`, so
+    /// that in EVALUATE the steps stand between the movement keys above them
+    /// and the `Escape` that ends the run below them.
+    Run,
+    /// Answering a modal. Never beside another group — a dialog's rows are the
+    /// only ones alive while it stands — so its place in the order only says
+    /// where the README lists it.
+    Dialog,
     Mode,
     Pointer,
 }
@@ -214,6 +240,36 @@ pub enum Action {
     OpenRow,
     /// Build whatever the lit row of the suggestion list names.
     CommitRow,
+    /// Begin a run on step 0 — by way of the values modal, where there are
+    /// Inputs to answer for — and enter EVALUATE with it. `▶` on an idle graph.
+    EnterEvaluate,
+    /// Reach the end of the run, beginning one first if none is going. `▶▌`,
+    /// which means the same thing on both sides of the mode switch, and so
+    /// does this: `Shift+e` from NORMAL and `Ctrl+Shift+l` inside EVALUATE
+    /// resolve to it alike.
+    RunToEnd,
+    /// One step on. `▶` while running.
+    StepNext,
+    /// One step back. `◀`.
+    StepBack,
+    /// Back to step 0, the run kept: what `Ctrl+Shift+l` is to `Ctrl+l`, this
+    /// is to `Ctrl+h`. No button has it.
+    StepToStart,
+    /// End the run and go back to NORMAL. `■`.
+    LeaveEvaluate,
+    /// Walk the values modal's fields; `Shift` says which way, as it does for
+    /// `PanelStep`.
+    FieldStep,
+    /// Answer the values modal with what is typed. Its `Evaluate` button.
+    SubmitValues,
+    /// Close the dialog and change nothing: `Cancel`, or the error's `OK`.
+    CloseModal,
+    /// Throw the graph away and start over. The New question's `Discard`.
+    DiscardGraph,
+    /// Light the next row of the Examples list, down for `1` and up for `-1`.
+    ExampleStep(isize),
+    /// Load the example whose row is lit — what clicking that row does.
+    LoadExample,
 }
 
 /// One key, what it does, and where it is alive.
@@ -250,16 +306,49 @@ pub struct Binding {
 // The predicates, named rather than written as closures at each row. A table
 // of thirty closures is a table nobody proof-reads.
 
+/// No dialog stands over the editor, so the keys are the editor's.
+///
+/// Every editor predicate below is built on one that asks this — `walks`,
+/// `normal`, `evaluating`, `insert`, `paneled`, and the pointer's three roots,
+/// with `orbiting` the one exception and saying why — so that while a modal is
+/// open its rows are the only keys alive. That is
+/// what lets the dialog rows reuse `Return`, `Escape`, `Tab` and `j k` without
+/// a word about the order they stand in.
+fn editor(c: &Context) -> bool {
+    c.modal == crate::ModalKind::None
+}
+
+/// One of the two modes in which the caret walks the graph rather than writes
+/// into it: NORMAL, and EVALUATE, which is NORMAL with the edits taken away
+/// and a run put in their place.
+fn walks(c: &Context) -> bool {
+    editor(c)
+        && matches!(
+            c.mode,
+            crate::EditorMode::Normal | crate::EditorMode::Evaluate
+        )
+}
+
 fn normal(c: &Context) -> bool {
-    c.mode == crate::EditorMode::Normal && !c.aiming
+    editor(c) && c.mode == crate::EditorMode::Normal && !c.aiming
+}
+
+/// NORMAL or EVALUATE, with the keyboard on the grid rather than the wiring.
+///
+/// What the movement rows ask, so that a run can be looked at from wherever
+/// the caret is taken: the values stand on the nodes, and the keys that reach
+/// a node are the same keys whether the graph is being built or run.
+fn looking(c: &Context) -> bool {
+    walks(c) && !c.aiming
 }
 
 /// NORMAL, and the graph is there to be changed.
 ///
-/// The split is between walking and writing: `normal` keeps the four movement
-/// keys and `Tab`, which read the graph and move the caret; this carries the
-/// three that alter it — `i`, `Delete`, and the shove, which is a move of a
-/// node and not of the caret.
+/// The split is between walking and writing: `looking` keeps the four
+/// movement keys and `Tab`, which read the graph and move the caret; this
+/// carries the three that alter it — `i`, `Delete`, and the shove, which is a
+/// move of a node and not of the caret. EVALUATE has none of them, which is
+/// what frees `Ctrl` for the steps.
 fn editing(c: &Context) -> bool {
     normal(c) && !c.read_only
 }
@@ -269,9 +358,19 @@ fn force_armed(c: &Context) -> bool {
     editing(c) && c.force_armed
 }
 
-/// `Alt` is down and the caret is reading the wiring.
+/// EVALUATE, with the keyboard on the grid.
+///
+/// Not under `Alt`, for the reason every NORMAL row steps aside for it: the
+/// held key hands the six directions to the wiring, and the panel shows that
+/// layer alone. `Ctrl+Alt+h` hops, the way `Alt+h` does.
+fn evaluating(c: &Context) -> bool {
+    editor(c) && c.mode == crate::EditorMode::Evaluate && !c.aiming
+}
+
+/// `Alt` is down and the caret is reading the wiring — in either of the modes
+/// that walk, since following an edge changes nothing.
 fn walking(c: &Context) -> bool {
-    c.mode == crate::EditorMode::Normal && c.aiming
+    walks(c) && c.aiming
 }
 
 fn on_anchor(c: &Context) -> bool {
@@ -299,7 +398,7 @@ fn walking_open(c: &Context) -> bool {
 /// INSERT row at once, and a mode that cannot be entered is cheaper to state
 /// than to rely on.
 fn insert(c: &Context) -> bool {
-    c.mode == crate::EditorMode::Insert && !c.read_only
+    editor(c) && c.mode == crate::EditorMode::Insert && !c.read_only
 }
 
 /// INSERT on an anchor: the prompt offers nothing and the keys aim an edge.
@@ -344,8 +443,11 @@ fn quoting(c: &Context) -> bool {
     insert_text(c) && !c.prompt_empty && c.in_quote
 }
 
-fn always(_: &Context) -> bool {
-    true
+/// Wherever the editor panel stands: NORMAL and INSERT, not EVALUATE. A run
+/// hides the panel (`sync_editor_panel`), and `Tab` walking rows nobody can
+/// see would move the caret by a rule nobody can see either.
+fn paneled(c: &Context) -> bool {
+    editor(c) && c.mode != crate::EditorMode::Evaluate
 }
 
 /// The pointer's own rows, wherever a drag is not already under way.
@@ -356,7 +458,7 @@ fn always(_: &Context) -> bool {
 /// key row. The panel has a column of its own for them, so the condition can
 /// go back to being about the pointer.
 fn pointing(c: &Context) -> bool {
-    !c.drafting
+    editor(c) && !c.drafting
 }
 
 /// The pointer, where it may also change something.
@@ -364,13 +466,57 @@ fn pointing_editing(c: &Context) -> bool {
     pointing(c) && !c.read_only
 }
 
+/// The pointer, where it may draw an edge: not in EVALUATE, which takes the
+/// edits away from the mouse as it does from the keyboard. The wheel and the
+/// `Ctrl`-orbit stay, because neither changes the graph — they only look.
+fn pointing_wiring(c: &Context) -> bool {
+    pointing_editing(c) && c.mode != crate::EditorMode::Evaluate
+}
+
+/// `Ctrl` lends the mouse to the camera — and that holds under a dialog too:
+/// `camera::orbit_input` does not step aside for one, so this row is the one
+/// pointer row in the editor's half that does not ask `editor`. A row that went
+/// away while the gesture kept working would be the panel saying less than the
+/// truth.
+fn orbiting(c: &Context) -> bool {
+    !c.drafting && !c.read_only
+}
+
 /// The camera has the mouse outright, so the gestures need no modifier.
 fn steering(c: &Context) -> bool {
-    c.read_only
+    editor(c) && c.read_only
 }
 
 fn dragging(c: &Context) -> bool {
-    c.drafting
+    editor(c) && c.drafting
+}
+
+/// The values modal, on the way into a run.
+fn in_values(c: &Context) -> bool {
+    c.modal == crate::ModalKind::InputPrompt
+}
+
+/// The error modal, on the way out of one.
+fn in_error(c: &Context) -> bool {
+    c.modal == crate::ModalKind::Error
+}
+
+/// The New question, either answer — in `Explore` as well. Read-only is about
+/// edits made under a flying camera; throwing the graph away for another is
+/// not an edit of it, and it is asked about first.
+fn asking_new(c: &Context) -> bool {
+    c.modal == crate::ModalKind::ConfirmNew
+}
+
+/// The Examples list, under the same answer as `asking_new`: loading replaces
+/// the graph rather than editing it.
+fn in_examples(c: &Context) -> bool {
+    c.modal == crate::ModalKind::Examples
+}
+
+/// Any dialog at all, for the pointer's one row there.
+fn in_dialog(c: &Context) -> bool {
+    !editor(c)
 }
 
 // The key matchers. Each says which action *its own row's* keys resolve to,
@@ -510,6 +656,92 @@ fn act_leave(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
     is(key, &bevy::input::keyboard::Key::Escape).then_some(Action::LeaveInsert)
 }
 
+/// `e`, and only the lowercase one: `Shift` is the next row's. Not under
+/// `Ctrl` either, so that a `Ctrl+e` the browser or the desktop wants for
+/// itself does not start a run on the way past.
+fn act_enter_evaluate(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    (!m.ctrl && character(key) == Some("e")).then_some(Action::EnterEvaluate)
+}
+
+/// `Shift+e`. Shift reports the uppercase letter, so that is what is asked
+/// for — and a Caps Lock `E` is therefore this row too, which is the same
+/// letter struck the same way.
+fn act_full_evaluate(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    (!m.ctrl && character(key) == Some("E")).then_some(Action::RunToEnd)
+}
+
+/// `Ctrl+h` and `Ctrl+l`, and the arrows that fold onto them: along the
+/// evaluation order, which is the axis `h` and `l` already walk in space.
+fn act_step(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    if !m.ctrl || m.shift {
+        return None;
+    }
+    match nav(key) {
+        Some('l') => Some(Action::StepNext),
+        Some('h') => Some(Action::StepBack),
+        _ => None,
+    }
+}
+
+/// `Ctrl+Shift+h` and `Ctrl+Shift+l`: all the way, either way.
+fn act_step_far(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    if !m.ctrl || !m.shift {
+        return None;
+    }
+    match nav(key) {
+        Some('l') => Some(Action::RunToEnd),
+        Some('h') => Some(Action::StepToStart),
+        _ => None,
+    }
+}
+
+fn act_leave_evaluate(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
+    is(key, &bevy::input::keyboard::Key::Escape).then_some(Action::LeaveEvaluate)
+}
+
+fn act_field_step(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
+    is(key, &bevy::input::keyboard::Key::Tab).then_some(Action::FieldStep)
+}
+
+fn act_submit_values(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
+    is(key, &bevy::input::keyboard::Key::Enter).then_some(Action::SubmitValues)
+}
+
+fn act_close(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
+    is(key, &bevy::input::keyboard::Key::Escape).then_some(Action::CloseModal)
+}
+
+/// The error modal has one button and so one answer, and both keys give it.
+fn act_close_either(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
+    matches!(
+        key,
+        bevy::input::keyboard::Key::Enter | bevy::input::keyboard::Key::Escape
+    )
+    .then_some(Action::CloseModal)
+}
+
+fn act_discard(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
+    is(key, &bevy::input::keyboard::Key::Enter).then_some(Action::DiscardGraph)
+}
+
+/// `j` and `k`, and the arrows that fold onto them, down and up the list the
+/// way they step a column down and up the grid. Not under `Ctrl`, which means
+/// a shove everywhere else and has nothing to shove here.
+fn act_example_step(key: &bevy::input::keyboard::Key, m: Mods) -> Option<Action> {
+    if m.ctrl {
+        return None;
+    }
+    match nav(key) {
+        Some('j') => Some(Action::ExampleStep(1)),
+        Some('k') => Some(Action::ExampleStep(-1)),
+        _ => None,
+    }
+}
+
+fn act_load_example(key: &bevy::input::keyboard::Key, _: Mods) -> Option<Action> {
+    is(key, &bevy::input::keyboard::Key::Enter).then_some(Action::LoadExample)
+}
+
 /// Everything the keyboard and the pointer mean, in the order the question is
 /// asked. See the module doc: the order is load-bearing.
 pub static BINDINGS: &[Binding] = &[
@@ -518,7 +750,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "h l  \u{2190}\u{2192}",
         says: "step along the evaluation",
         group: Group::Move,
-        when: normal,
+        when: looking,
         acts: act_caret_depth,
         once: true,
     },
@@ -526,7 +758,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "j k  \u{2191}\u{2193}",
         says: "step to the next column",
         group: Group::Move,
-        when: normal,
+        when: looking,
         acts: act_caret_column,
         once: true,
     },
@@ -534,7 +766,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Shift+jk \u{2191}\u{2193}",
         says: "step to the next row",
         group: Group::Move,
-        when: normal,
+        when: looking,
         acts: act_caret_row,
         once: true,
     },
@@ -558,11 +790,14 @@ pub static BINDINGS: &[Binding] = &[
         acts: act_none,
         once: true,
     },
+    // The two refusals no press gets past are not here: the table lists keys,
+    // and there is no key to list for them. They are said as notices above the
+    // run panel instead (`crate::Notices`).
     Binding {
         keys: "Tab, Shift+Tab",
         says: "walk the panel's rows, caret too",
         group: Group::Move,
-        when: always,
+        when: paneled,
         acts: act_panel_step,
         once: true,
     },
@@ -571,7 +806,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Alt",
         says: "light the strand the next hop takes",
         group: Group::Wire,
-        when: normal,
+        when: looking,
         acts: act_none,
         once: false,
     },
@@ -761,7 +996,81 @@ pub static BINDINGS: &[Binding] = &[
         acts: act_forward_delete,
         once: false,
     },
+    // ── Evaluating ──
+    //
+    // `e` and `i` are the two ways out of NORMAL, and both are `Group::Mode`.
+    // Unlike `i`, these are `once`: the arm does not fall through into a
+    // context where a repeat would mean something else, it opens the values
+    // modal or begins the run, and a second run begun by a held key would be
+    // the first one thrown away.
+    //
+    // `normal` and not `editing`: a run reads the graph and does not change
+    // it, so the read-only camera may start one as well.
+    Binding {
+        keys: "e",
+        says: "evaluate, one step at a time",
+        group: Group::Mode,
+        when: normal,
+        acts: act_enter_evaluate,
+        once: true,
+    },
+    Binding {
+        keys: "Shift+e",
+        says: "evaluate, all the way to the end",
+        group: Group::Mode,
+        when: normal,
+        acts: act_full_evaluate,
+        once: true,
+    },
+    // `Ctrl` is the shove's in NORMAL and is free here, because EVALUATE has
+    // no shove. So the same key that moves a node in space moves the run in
+    // time, and the plain `h l` above keep walking the caret.
+    //
+    // The far rows above the near ones, most-specific first, though the
+    // matchers would tell them apart by `Shift` in either order.
+    Binding {
+        keys: "Ctrl+Shift+l \u{2192}",
+        says: "run to the end",
+        group: Group::Run,
+        when: evaluating,
+        acts: act_step_far,
+        once: true,
+    },
+    Binding {
+        keys: "Ctrl+Shift+h \u{2190}",
+        says: "back to step 0",
+        group: Group::Run,
+        when: evaluating,
+        acts: act_step_far,
+        once: true,
+    },
+    // Not `once`: holding the key scrubs through the run, the way holding `l`
+    // walks the caret.
+    Binding {
+        keys: "Ctrl+l \u{2192}",
+        says: "take the next step",
+        group: Group::Run,
+        when: evaluating,
+        acts: act_step,
+        once: false,
+    },
+    Binding {
+        keys: "Ctrl+h \u{2190}",
+        says: "take the last step back",
+        group: Group::Run,
+        when: evaluating,
+        acts: act_step,
+        once: false,
+    },
     // ── Leaving ──
+    Binding {
+        keys: "Escape",
+        says: "end the run, back to NORMAL",
+        group: Group::Mode,
+        when: evaluating,
+        acts: act_leave_evaluate,
+        once: true,
+    },
     Binding {
         keys: "Escape",
         says: "let the edge go, and leave INSERT",
@@ -790,6 +1099,90 @@ pub static BINDINGS: &[Binding] = &[
         when: dragging,
         acts: act_leave,
         once: false,
+    },
+    // ── The dialogs ──
+    //
+    // `handle_modal_keys`' rows, and alive only while their dialog stands —
+    // every row above asks `editor`, so none of them is. Which is what makes
+    // the order here free: no row above can take a key from one below.
+    //
+    // Every one but the list's step is `once`. A held `Return` that answered
+    // the values modal would answer the error modal behind it as well, and a
+    // held `Return` on New would discard the graph and then open nothing — the
+    // repeat would be a second answer to a question asked once.
+    Binding {
+        keys: "Tab, Shift+Tab",
+        says: "go to the next field, or the one before",
+        group: Group::Dialog,
+        when: in_values,
+        acts: act_field_step,
+        once: true,
+    },
+    Binding {
+        keys: "Return",
+        says: "evaluate with these values",
+        group: Group::Dialog,
+        when: in_values,
+        acts: act_submit_values,
+        once: true,
+    },
+    Binding {
+        keys: "Escape",
+        says: "cancel the run",
+        group: Group::Dialog,
+        when: in_values,
+        acts: act_close,
+        once: true,
+    },
+    Binding {
+        keys: "Return, Escape",
+        says: "close it",
+        group: Group::Dialog,
+        when: in_error,
+        acts: act_close_either,
+        once: true,
+    },
+    Binding {
+        keys: "Return",
+        says: "discard the graph and start over",
+        group: Group::Dialog,
+        when: asking_new,
+        acts: act_discard,
+        once: true,
+    },
+    Binding {
+        keys: "Escape",
+        says: "keep the graph",
+        group: Group::Dialog,
+        when: asking_new,
+        acts: act_close,
+        once: true,
+    },
+    // Not `once`: a held `j` runs down the list, the way a held `↓` runs down
+    // the suggestion list.
+    Binding {
+        keys: "j k  \u{2191}\u{2193}",
+        says: "light the next example, or the one before",
+        group: Group::Dialog,
+        when: in_examples,
+        acts: act_example_step,
+        once: false,
+    },
+    Binding {
+        keys: "Return",
+        says: "load it, in place of the graph",
+        group: Group::Dialog,
+        when: in_examples,
+        acts: act_load_example,
+        once: true,
+    },
+    Binding {
+        keys: "Escape",
+        says: "close the list, keep the graph",
+        group: Group::Dialog,
+        when: in_examples,
+        acts: act_close,
+        once: true,
     },
     // ── The pointer ──
     //
@@ -826,7 +1219,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Drag anchor",
         says: "draw an edge to the nearest",
         group: Group::Pointer,
-        when: pointing_editing,
+        when: pointing_wiring,
         acts: act_none,
         once: false,
     },
@@ -860,7 +1253,19 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Ctrl+drag",
         says: "orbit \u{2014} right pans, wheel zooms",
         group: Group::Pointer,
-        when: pointing_editing,
+        when: orbiting,
+        acts: act_none,
+        once: false,
+    },
+    // The pointer's half of every dialog, and one row for all four: each is a
+    // set of buttons, a field or a list of rows, and a click on any of them
+    // does what it says on it. Without it the column would stand empty under
+    // a dialog, which reads as "the mouse does nothing here".
+    Binding {
+        keys: "Click",
+        says: "press the button, field or row",
+        group: Group::Pointer,
+        when: in_dialog,
         acts: act_none,
         once: false,
     },
@@ -905,13 +1310,23 @@ pub fn resolve(
 /// What to call this place, given that the mode is already named beside it.
 ///
 /// Only the qualifier, never the mode itself: the pill to the left of this
-/// says NORMAL or INSERT, and a heading that said it a second time would be
-/// the editor talking over itself. Blank where the mode alone is the whole
-/// answer.
+/// says NORMAL, INSERT or EVALUATE, and a heading that said it a second time
+/// would be the editor talking over itself. Blank where the mode alone is the
+/// whole answer.
+///
+/// A dialog comes first, and outranks the caret: while one stands, none of
+/// the rows under the heading are about the place the caret is on.
 pub fn place(context: &Context) -> &'static str {
+    match context.modal {
+        crate::ModalKind::None => {}
+        crate::ModalKind::InputPrompt => return "give the inputs values",
+        crate::ModalKind::Error => return "read what went wrong",
+        crate::ModalKind::ConfirmNew => return "start over?",
+        crate::ModalKind::Examples => return "choose an example",
+    }
     match (context.mode, context.aiming, &context.here) {
-        (crate::EditorMode::Normal, true, _) => "walking the wiring",
-        (crate::EditorMode::Normal, false, _) => "",
+        (crate::EditorMode::Normal | crate::EditorMode::Evaluate, true, _) => "walking the wiring",
+        (crate::EditorMode::Normal | crate::EditorMode::Evaluate, false, _) => "",
         (crate::EditorMode::Insert, _, Where::Create) => "build",
         (crate::EditorMode::Insert, _, Where::Connect { .. }) => "wire",
         (crate::EditorMode::Insert, _, Where::Edit(property)) => match property {

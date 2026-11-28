@@ -24,7 +24,6 @@ pub enum EType {
     /// The single symbol of the sad path. It carries no payload: `none` says
     /// only *that* no value was produced, never *why* — a readable message
     /// would make one `none` distinguishable from another and break equality.
-    /// The *why* is recorded in the evaluator's trace instead.
     None {},
 }
 

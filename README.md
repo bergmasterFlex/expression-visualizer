@@ -23,8 +23,8 @@ catalogue of predefined functions.
   possible at all
 - **types drawn as bands** on anchors and edges: one cell per case of a sum type, a line for a
   single value, a solid band for a base type
-- **a caret with two modes**, NORMAL and INSERT, and editing that behaves as it does in a text
-  document
+- **a caret with three modes**, NORMAL, INSERT and EVALUATE, and editing that behaves as it does
+  in a text document
 - **demand-driven, stepwise evaluation**: a node runs only when a downstream node asks for its
   result, and a run can be stepped forwards and backwards
 - native and browser builds from one code base
@@ -32,18 +32,20 @@ catalogue of predefined functions.
 ## Keybindings and Mouse
 
 Generated from `BINDINGS` in [`src/keymap.rs`](src/keymap.rs), which is the source of truth — if
-this table and the code disagree, the code is right. The editor has two modes, **NORMAL** and
-**INSERT**; `i` enters INSERT and `Escape` leaves it.
+this table and the code disagree, the code is right. The editor has three modes, **NORMAL**,
+**INSERT** and **EVALUATE**; `i` enters INSERT, `e` enters EVALUATE, and `Escape` leaves either.
+EVALUATE is NORMAL without the edits: the caret walks the graph as it does in NORMAL, and `Ctrl`,
+which shoves a node there, moves the run along instead.
 
 ### Moving the caret
 
 | Keys | When | What it does |
 |---|---|---|
-| `h` `l` `←` `→` | NORMAL | step along the evaluation order |
-| `j` `k` `↑` `↓` | NORMAL | step to the next column |
-| `Shift`+`j`/`k` `↑` `↓` | NORMAL | step to the next row |
+| `h` `l` `←` `→` | NORMAL, EVALUATE | step along the evaluation order |
+| `j` `k` `↑` `↓` | NORMAL, EVALUATE | step to the next column |
+| `Shift`+`j`/`k` `↑` `↓` | NORMAL, EVALUATE | step to the next row |
 | `Ctrl`+`hjkl` `←→↑↓` | NORMAL, on a node | shove the node the caret is on |
-| `Tab`, `Shift`+`Tab` | any | walk the panel's rows, caret too |
+| `Tab`, `Shift`+`Tab` | NORMAL, INSERT | walk the panel's rows, caret too |
 
 ### Following edges
 
@@ -51,7 +53,7 @@ Holding `Alt` lights the strand the next hop would take, so the jump is visible 
 
 | Keys | When | What it does |
 |---|---|---|
-| `Alt` | NORMAL | light the strand the next hop takes |
+| `Alt` | NORMAL, EVALUATE | light the strand the next hop takes |
 | `Alt`+`h`/`l` `←` `→` | on an anchor | hop across an edge, or through a node |
 | `Alt`+`Shift`+`j`/`k` `↑` `↓` | on an output anchor | choose which of its edges to take |
 | `Alt`+`j`/`k` `↑` `↓` | on an input anchor | step between this call's inputs |
@@ -102,17 +104,48 @@ from the keyboard.
 | Input | When | What it does |
 |---|---|---|
 | Click | pointing at the scene | put the caret there |
-| Drag from an anchor | pointing at an anchor | draw an edge to the nearest |
+| Drag from an anchor | pointing at an anchor, not in EVALUATE | draw an edge to the nearest |
 | Release | while dragging an edge | draw it where it points |
 | Right click | while dragging an edge | cancel the edge being drawn |
 | Wheel | pointing at the scene | step the pick deeper behind |
 | Drag | free camera | orbit — right pans, wheel zooms |
 | `Ctrl`+drag | any | orbit — right pans, wheel zooms |
+| Click | in a dialog | press the button, field or row |
 
 ### Evaluation
 
-Evaluation is driven by the on-screen controls — **▶** starts a run, the step controls move
-forwards and backwards through it, **■** leaves it. There is no key for this yet.
+A run is the mode EVALUATE. Each key does what the on-screen control beside it does: `e` is
+**▶** on an idle graph, `Shift`+`e` and `Ctrl`+`Shift`+`l` are **▶▌**, `Ctrl`+`l` and `Ctrl`+`h`
+are **▶** and **◀** while running, and `Escape` is **■**. A graph with errors does not start; the
+problem list unfolds, and blinks when the start was asked for from the keyboard.
+
+| Keys | When | What it does |
+|---|---|---|
+| `e` | NORMAL | evaluate, one step at a time |
+| `Shift`+`e` | NORMAL | evaluate, all the way to the end |
+| `Ctrl`+`Shift`+`l` `→` | EVALUATE | run to the end |
+| `Ctrl`+`Shift`+`h` `←` | EVALUATE | back to step 0 |
+| `Ctrl`+`l` `→` | EVALUATE | take the next step |
+| `Ctrl`+`h` `←` | EVALUATE | take the last step back |
+| `Escape` | EVALUATE | end the run, back to NORMAL |
+
+### Dialogs
+
+A program with Inputs asks for their values before it runs, and a run that cannot go on says why in
+a dialog of its own. **New** and **Examples** ask before they replace the graph. While a dialog is
+open its keys are the only ones alive, and the panel on the right lists them like any other.
+
+| Keys | When | What it does |
+|---|---|---|
+| `Tab`, `Shift`+`Tab` | values dialog | go to the next field, or the one before |
+| `Return` | values dialog | evaluate with these values |
+| `Escape` | values dialog | cancel the run |
+| `Return`, `Escape` | error dialog | close it |
+| `Return` | New dialog | discard the graph and start over |
+| `Escape` | New dialog | keep the graph |
+| `j` `k` `↑` `↓` | Examples list | light the next example, or the one before |
+| `Return` | Examples list | load it, in place of the graph |
+| `Escape` | Examples list | close the list, keep the graph |
 
 ## Defined Functions
 
