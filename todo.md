@@ -913,7 +913,17 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 16. Die literale Stapelordnung ist nicht implementiert
+## 16. ~~Die literale Stapelordnung ist nicht implementiert~~ — erledigt
+
+  **Erledigt am 2026-11-27.** `render.rs::literal_order` ist der zweite Schlüssel,
+  `ordered_supported_leaves` vergleicht mit `sort_by` Typart und Wert in einem Vergleich.
+  `Integer` wird als Zahl verglichen (`10` über `9`), alles andere umgekehrt nach dem geschriebenen
+  Literal — `Bool` eingeschlossen, weil `"true"` hinter `"false"` sortiert. Ein Basistyp neben einem
+  Literal seiner Art kommt nach `normalize_leaves` nicht vor; falls doch, steht das Band über den
+  Werten. Tests: `render::tests::leaves_stack_by_kind_then_value` (die Ordnung aus
+  `notation-typeorder.tex`, aus gemischter Zweigreihenfolge) und `integers_compare_as_numbers`.
+  **Offen in `../bsc-thesis`:** `CLAUDE.md` nennt die literale Ordnung dort noch als nicht
+  implementiert.
 
   **Gefunden am 2026-10-19** beim Kapitel-3-Durchgang, und es ist nach §10 und §11 die dritte
   Abweichung, die einen **Satz der Arbeit** verletzt und nicht ein Bild.
@@ -942,17 +952,21 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-  - [ ] In `render.rs` die Sortierung um einen zweiten Schlüssel erweitern: innerhalb einer Typart
+  - [x] In `render.rs` die Sortierung um einen zweiten Schlüssel erweitern: innerhalb einer Typart
         nach Wert absteigend. `String`/`Char` umgekehrt alphabetisch, `Integer` hoch nach niedrig,
         `true` über `false`. `None` hat nur einen Wert und braucht keinen.
-  - [ ] Der zweite Schlüssel muss **im selben Vergleich** greifen, nicht in einem zweiten Lauf,
+  - [x] Der zweite Schlüssel muss **im selben Vergleich** greifen, nicht in einem zweiten Lauf,
         sonst entscheidet weiter die Stabilität und damit die Zweigreihenfolge.
-  - [ ] Gegenprobe an `figures/notation-typeorder.tex`: die dort gezeichnete Ordnung
+  - [x] Gegenprobe an `figures/notation-typeorder.tex`: die dort gezeichnete Ordnung
         `"b" "a" 7 3 'b' 'a' true false none` ist die Sollordnung.
 
 ---
 
-## 17. Der `Output` wird bei `y = 0` nicht festgehalten
+## 17. ~~Der `Output` wird bei `y = 0` nicht festgehalten~~ — erledigt
+
+  **Erledigt am 2026-11-27**, an beiden Türen: `settle_output` schreibt `pos.y = 0`, und
+  `move_node_delta` nimmt dem `Output` X und Y aus dem Zug und lässt ihm nur die Z-Regel, die er
+  vorher schon hatte. Test: `layout::tests::output_holds_x0_y0`.
 
   **Gefunden am 2026-10-19.** §3.2.4 und Anhang A.2 sagen beide, der `Output` sitze bei `x = 0`,
   `y = 0` und exklusiv auf dem grössten `z` seines Volumens.
@@ -968,9 +982,9 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-  - [ ] In `settle_output` auch `pos.y = 0` schreiben. Eine Zeile.
-  - [ ] Prüfen, ob `move_node_delta` den `Output` zusätzlich klemmen soll, damit der Zustand
-        zwischen Edit und Settle gar nicht erst entsteht.
+  - [x] In `settle_output` auch `pos.y = 0` schreiben. Eine Zeile.
+  - [x] Prüfen, ob `move_node_delta` den `Output` zusätzlich klemmen soll, damit der Zustand
+        zwischen Edit und Settle gar nicht erst entsteht. → Ja, X und Y.
 
 ---
 

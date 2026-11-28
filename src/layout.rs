@@ -871,7 +871,10 @@ impl LayoutGraph {
                 }
             }
         }
-        claims.into_iter().map(|(cell, (_, id))| (cell, id)).collect()
+        claims
+            .into_iter()
+            .map(|(cell, (_, id))| (cell, id))
+            .collect()
     }
 
     fn is_pattern(&self, id: &crate::model::node::Id) -> bool {
@@ -1478,23 +1481,30 @@ impl LayoutGraph {
         // Inputs are pinned to the entry row (Y=0, Z=0) and may only be
         // reordered along X; a Tunnel is the same thing one scope in, so it
         // takes the same pin. A BranchInput is pinned outright: it must stay
-        // at branch-local (0,0,0). Every other node type has to stay beyond
-        // the entry row (Z >= 1). Layout space is non-negative, so X and Y
-        // are clamped at 0 as well.
+        // at branch-local (0,0,0). The Output is pinned to X=0 and Y=0 (Kap.
+        // 3.2.4, Anhang A.2) and keeps only the Z rule below; where it ends up
+        // in Z is `settle_output`'s to say. Every other node type has to stay
+        // beyond the entry row (Z >= 1). Layout space is non-negative, so X and
+        // Y are clamped at 0 as well.
         let delta_pos = match self.graph.nodes.get(&node_id) {
             Some(
                 crate::model::node::ENode::Input { .. } | crate::model::node::ENode::Tunnel { .. },
             ) => IVec3::new(delta_pos.x, 0, 0),
             Some(crate::model::node::ENode::BranchInput { .. }) => IVec3::ZERO,
-            _ => {
+            node => {
                 // Z=0 is the entry row and the Output's Z is the Output's alone,
                 // so everything else lives strictly between them.
                 let target_z = primary_origin.z + delta_pos.z;
                 let output_z = self.output_z();
-                if target_z <= 0 || output_z.is_some_and(|s| target_z + span.z >= s) {
-                    IVec3::new(delta_pos.x, delta_pos.y, 0)
+                let z = if target_z <= 0 || output_z.is_some_and(|s| target_z + span.z >= s) {
+                    0
                 } else {
-                    delta_pos
+                    delta_pos.z
+                };
+                if matches!(node, Some(crate::model::node::ENode::Output { .. })) {
+                    IVec3::new(0, 0, z)
+                } else {
+                    IVec3::new(delta_pos.x, delta_pos.y, z)
                 }
             }
         };
@@ -1951,7 +1961,13 @@ impl LayoutGraph {
                     let offset = ipos - owner_pos;
                     [Axis::Z, Axis::X, Axis::Y]
                         .into_iter()
-                        .reduce(|best, a| if a.of(offset) > best.of(offset) { a } else { best })
+                        .reduce(|best, a| {
+                            if a.of(offset) > best.of(offset) {
+                                a
+                            } else {
+                                best
+                            }
+                        })
                         .unwrap_or(Axis::Z)
                 };
                 // Out past the owner's far face on that axis. Never zero: what
@@ -1982,7 +1998,12 @@ impl LayoutGraph {
     /// `Refused` it stays, the push is refused, and so is the edit. A refused
     /// push leaves no step back of the Output behind either: it was room for a
     /// push that did not happen.
-    fn pushed(&self, id: &crate::model::node::Id, delta: IVec3, widening: Widening) -> Option<Self> {
+    fn pushed(
+        &self,
+        id: &crate::model::node::Id,
+        delta: IVec3,
+        widening: Widening,
+    ) -> Option<Self> {
         let origin = self.layout_nodes.get(id)?.pos;
         let staged = match self.node_footprint(id) {
             Some(fp) if delta.z > 0 && widening == Widening::Allowed => {
@@ -2126,6 +2147,7 @@ impl LayoutGraph {
         let mut layout = self.clone_shape();
         if let Some(ln) = layout.layout_nodes.get_mut(&output_id) {
             ln.pos.x = 0;
+            ln.pos.y = 0;
             ln.pos.z = new_output_z;
         }
         // The extent is deliberately *not* written here. The Output stands on the
@@ -2382,9 +2404,7 @@ impl LayoutGraph {
             ),
             "plus_edge: edges are stored output -> input"
         );
-        if self.flattened_graph().closes_cycle(&from, &to)
-            || !self.edge_runs_forward(&from, &to)
-        {
+        if self.flattened_graph().closes_cycle(&from, &to) || !self.edge_runs_forward(&from, &to) {
             return None;
         }
         Some(Self {
@@ -3627,12 +3647,8 @@ mod tests {
         let plus_id = crate::model::function_declaration::FunctionDeclarationId(0);
         let plus = declarations.get(&plus_id).unwrap();
         let root = outer.sub_layouts.get(&root_id).unwrap().clone();
-        let (root, node_ids, anchor_ids) = root.plus_function_call(
-            (plus_id, plus),
-            IVec3::new(0, 0, 1),
-            node_ids,
-            anchor_ids,
-        );
+        let (root, node_ids, anchor_ids) =
+            root.plus_function_call((plus_id, plus), IVec3::new(0, 0, 1), node_ids, anchor_ids);
         let (root, node_ids, anchor_ids) =
             root.plus_match(IVec3::new(0, 1, 1), node_ids, anchor_ids);
         let (root, _, _) = [
@@ -3645,16 +3661,19 @@ mod tests {
         ]
         .into_iter()
         .enumerate()
-        .fold((root, node_ids, anchor_ids), |(root, node_ids, anchor_ids), (i, pos)| {
-            root.plus_constant(
-                crate::model::r#type::EType::Int {
-                    value: Some(i.to_string()),
-                },
-                pos,
-                node_ids,
-                anchor_ids,
-            )
-        });
+        .fold(
+            (root, node_ids, anchor_ids),
+            |(root, node_ids, anchor_ids), (i, pos)| {
+                root.plus_constant(
+                    crate::model::r#type::EType::Int {
+                        value: Some(i.to_string()),
+                    },
+                    pos,
+                    node_ids,
+                    anchor_ids,
+                )
+            },
+        );
         let mut outer = outer;
         let flat = root.flattened_graph();
         outer.sub_layouts.insert(root_id, root);
@@ -3685,6 +3704,35 @@ mod tests {
             let actual = sorted_positions(&settle(crowded_program()));
             assert_eq!(actual, expected, "run {run} settled differently");
         }
+    }
+
+    /// §17 of `todo.md`: the Output sits at X=0 and Y=0. A shove sideways or
+    /// down does not take it there, and one that stands off that row anyway is
+    /// put back by the settle.
+    #[test]
+    fn output_holds_x0_y0() {
+        let (outer, root_id, _, _) = super::LayoutGraph::empty_with_root();
+        let root = outer.sub_layouts.get(&root_id).unwrap().clone();
+        let output_id = root.output_id().unwrap();
+        let origin = root.layout_nodes.get(&output_id).unwrap().pos;
+        for delta in [IVec3::X, IVec3::Y] {
+            let (moved, _) =
+                root.move_node_delta(output_id.clone(), delta, super::Widening::Allowed);
+            assert_eq!(
+                moved.layout_nodes.get(&output_id).unwrap().pos,
+                origin,
+                "a shove by {delta} moved the Output"
+            );
+        }
+        let mut stray = root.clone();
+        stray.layout_nodes.get_mut(&output_id).unwrap().pos.y = 2;
+        let settled = stray.settle_footprints(super::Widening::Allowed, super::Flow::Unkept);
+        let pos = settled.layout_nodes.get(&output_id).unwrap().pos;
+        assert_eq!(
+            (pos.x, pos.y),
+            (0, 0),
+            "the settle left the Output at {pos}"
+        );
     }
 
     /// §3 of `todo.md`: a node the settle pushes back takes its consumers back

@@ -806,8 +806,43 @@ fn grid_blend(p: f32, cells: usize, blur: f32) -> (usize, usize, f32) {
 pub fn leaf_row_offset(index: usize) -> f32 {
     index as f32 * LAYOUT_SCALE.y.signum() * STRAND_BAND_HEIGHT
 }
+/// Order of two leaves of the same kind: by value, descending (Kap. 3.2.3) —
+/// strings and characters in reverse alphabetical order, integers from high to
+/// low, `true` above `false`. `Less` puts `a` above `b`.
+///
+/// Reverse order of the written literal does it for all but `Integer`, `Bool`
+/// included, since `"true"` sorts after `"false"`. An `Integer` is compared as
+/// a number, so `10` stands above `9`; one that does not parse goes below every
+/// one that does, which keeps the order total.
+///
+/// A base type and a literal of its own kind never share a sum once
+/// `infer::normalize_leaves` has run — the base swallows the literal. Should
+/// they meet anyway, the whole band goes above its values.
+fn literal_order(a: &crate::infer::EType, b: &crate::infer::EType) -> std::cmp::Ordering {
+    match (crate::infer::leaf_literal(a), crate::infer::leaf_literal(b)) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (Some(x), Some(y)) => match a {
+            crate::infer::EType::Int(_) => match (x.parse::<i128>().ok(), y.parse::<i128>().ok()) {
+                (Some(x), Some(y)) => y.cmp(&x),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => y.cmp(x),
+            },
+            _ => y.cmp(x),
+        },
+    }
+}
+
 /// The row-claiming leaves of `t`, in the order they are stacked: String at the
-/// top, then Int, Char, Bool, and `none` at the bottom (`type_order`).
+/// top, then Int, Char, Bool, and `none` at the bottom (`type_order`), and
+/// within one kind by value, descending (`literal_order`).
+///
+/// Both keys sit in the same comparison. The sort is stable, so a key left to
+/// a second pass would leave the order to whatever the first pass kept — the
+/// branch order `infer::normalize_leaves` hands over — and an author could
+/// reorder two literals by reordering the arms, which Kap. 3.2.3 rules out.
 ///
 /// Which leaves claim a row is decided by `infer::row_leaves`, so the render
 /// stack and the cell addressing can never disagree about how tall an anchor
@@ -815,7 +850,8 @@ pub fn leaf_row_offset(index: usize) -> f32 {
 /// read it, which is what keeps a strand meeting the row it belongs to.
 pub fn ordered_supported_leaves(t: &crate::infer::EType) -> Vec<crate::infer::EType> {
     let mut leaves = crate::infer::row_leaves(t);
-    leaves.sort_by_key(|leaf| std::cmp::Reverse(type_order(leaf).unwrap_or(u8::MAX)));
+    let kind = |leaf: &crate::infer::EType| type_order(leaf).unwrap_or(u8::MAX);
+    leaves.sort_by(|a, b| kind(b).cmp(&kind(a)).then_with(|| literal_order(a, b)));
     leaves
 }
 
@@ -1436,23 +1472,24 @@ pub fn layoutnode_to_rendernode(
                 input_world.y,
                 Span::input().z_center(input_world.z),
             );
-            let index_label = layout_graph
-                .input_index(&layout_node.node_id)
-                .map(|index| RenderLabel {
-                    text: format!("[{}]", index),
-                    // White at the small size, the way a FunctionCall's
-                    // parameters are captioned: the same kind of label, naming
-                    // an anchor over the letter that types it. Grey lost it
-                    // against the volume behind it.
-                    color: Color::WHITE,
-                    font_size: ANCHOR_CAPTION_FONT_SIZE,
-                    world_pos: index_label_world,
-                    // Half a line over the middle, where the letter stands
-                    // half a line under it, and starting where the letter
-                    // starts rather than spreading either side of it.
-                    offset: Vec2::new(-TYPE_LETTER_HALF_WIDTH, -ANCHOR_WORD_STACK_HALF),
-                    align: LabelAlign::LeftEdge,
-                });
+            let index_label =
+                layout_graph
+                    .input_index(&layout_node.node_id)
+                    .map(|index| RenderLabel {
+                        text: format!("[{}]", index),
+                        // White at the small size, the way a FunctionCall's
+                        // parameters are captioned: the same kind of label, naming
+                        // an anchor over the letter that types it. Grey lost it
+                        // against the volume behind it.
+                        color: Color::WHITE,
+                        font_size: ANCHOR_CAPTION_FONT_SIZE,
+                        world_pos: index_label_world,
+                        // Half a line over the middle, where the letter stands
+                        // half a line under it, and starting where the letter
+                        // starts rather than spreading either side of it.
+                        offset: Vec2::new(-TYPE_LETTER_HALF_WIDTH, -ANCHOR_WORD_STACK_HALF),
+                        align: LabelAlign::LeftEdge,
+                    });
             // The body wears the type it declares, in the same colour every
             // strand of that type wears. It used to have to force the alpha
             // back to 1.0 here, because strands were translucent and a body is
@@ -2414,4 +2451,79 @@ pub fn layoutnode_to_rendernode(
 pub fn emissive_color(color: Color) -> LinearRgba {
     let c = color.to_linear();
     LinearRgba::new(c.red * 0.15, c.green * 0.15, c.blue * 0.15, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A leaf as the stack shows it: its letter and its value. `infer::EType`
+    /// has no `PartialEq`, and its `to_string` spells `"b"` and `'b'` alike.
+    fn spelled(leaves: &[crate::infer::EType]) -> Vec<(&'static str, Option<String>)> {
+        leaves
+            .iter()
+            .map(|leaf| {
+                (
+                    super::type_letter(leaf),
+                    crate::infer::leaf_literal(leaf).map(str::to_string),
+                )
+            })
+            .collect()
+    }
+
+    fn stacked(leaves: Vec<crate::infer::EType>) -> Vec<(&'static str, Option<String>)> {
+        spelled(&super::ordered_supported_leaves(
+            &crate::infer::EType::SumType(leaves),
+        ))
+    }
+
+    fn string(v: &str) -> crate::infer::EType {
+        crate::infer::EType::String(Some(v.to_string()))
+    }
+    fn int(v: &str) -> crate::infer::EType {
+        crate::infer::EType::Int(Some(v.to_string()))
+    }
+    fn char(v: &str) -> crate::infer::EType {
+        crate::infer::EType::Char(Some(v.to_string()))
+    }
+    fn bool(v: &str) -> crate::infer::EType {
+        crate::infer::EType::Bool(Some(v.to_string()))
+    }
+
+    /// §16 of `todo.md`: the stack of `figures/notation-typeorder.tex`,
+    /// `"b" "a" 7 3 'b' 'a' true false none`, whatever order the arms are in.
+    #[test]
+    fn leaves_stack_by_kind_then_value() {
+        let expected = spelled(&[
+            string("b"),
+            string("a"),
+            int("7"),
+            int("3"),
+            char("b"),
+            char("a"),
+            bool("true"),
+            bool("false"),
+            crate::infer::EType::None,
+        ]);
+        let shuffled = vec![
+            bool("false"),
+            int("3"),
+            crate::infer::EType::None,
+            string("a"),
+            char("a"),
+            bool("true"),
+            int("7"),
+            char("b"),
+            string("b"),
+        ];
+        assert_eq!(stacked(shuffled), expected);
+    }
+
+    /// An `Integer` is a number and not its spelling: `10` stands above `9`,
+    /// and a negative below zero.
+    #[test]
+    fn integers_compare_as_numbers() {
+        assert_eq!(
+            stacked(vec![int("9"), int("-2"), int("10"), int("0")]),
+            spelled(&[int("10"), int("9"), int("0"), int("-2")]),
+        );
+    }
 }
