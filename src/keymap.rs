@@ -501,28 +501,17 @@ fn in_error(c: &Context) -> bool {
     c.modal == crate::ModalKind::Error
 }
 
-/// The New question, either answer.
+/// The New question, either answer — in `Explore` as well. Read-only is about
+/// edits made under a flying camera; throwing the graph away for another is
+/// not an edit of it, and it is asked about first.
 fn asking_new(c: &Context) -> bool {
     c.modal == crate::ModalKind::ConfirmNew
 }
 
-/// The New question, where its yes may be given. The switch to `Explore`
-/// closes the dialog, so a read-only context here is one that cannot happen —
-/// but `handle_confirm_new_button` refuses it anyway, and the row that would
-/// do the same must not stand there promising otherwise.
-fn discarding(c: &Context) -> bool {
-    asking_new(c) && !c.read_only
-}
-
-/// The Examples list.
+/// The Examples list, under the same answer as `asking_new`: loading replaces
+/// the graph rather than editing it.
 fn in_examples(c: &Context) -> bool {
     c.modal == crate::ModalKind::Examples
-}
-
-/// The Examples list, where a row may be loaded — under the refusal
-/// `discarding` states, for the same reason: loading discards.
-fn loading(c: &Context) -> bool {
-    in_examples(c) && !c.read_only
 }
 
 /// Any dialog at all, for the pointer's one row there.
@@ -1157,7 +1146,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Return",
         says: "discard the graph and start over",
         group: Group::Dialog,
-        when: discarding,
+        when: asking_new,
         acts: act_discard,
         once: true,
     },
@@ -1183,7 +1172,7 @@ pub static BINDINGS: &[Binding] = &[
         keys: "Return",
         says: "load it, in place of the graph",
         group: Group::Dialog,
-        when: loading,
+        when: in_examples,
         acts: act_load_example,
         once: true,
     },
