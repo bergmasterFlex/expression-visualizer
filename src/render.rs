@@ -648,6 +648,10 @@ const STRAND_WORD_FONT_SIZE: f32 = 14.0;
 /// Size of an anchor's caption, a step under the letter it stands over — the
 /// letter is what the strand *is*, the caption only says which one it is.
 const ANCHOR_CAPTION_FONT_SIZE: f32 = 12.0;
+/// Colour of every word floated beside the graph: type letters, literals and
+/// anchor captions. Grey, so they stay a step behind the names printed white
+/// on the bodies instead of competing with them for the eye.
+const LABEL_COLOR: Color = Color::srgb(0.62, 0.62, 0.66);
 /// How far the words on an anchor stand from the middle of the row they name,
 /// in screen-space pixels: the type's letter this far below it, the caption
 /// this far above.
@@ -1268,7 +1272,7 @@ fn build_anchor_strands(
                     line_label: match lettering {
                         Lettering::Spelled => Some(RenderLabel {
                             text: label_text,
-                            color: Color::WHITE,
+                            color: LABEL_COLOR,
                             font_size: STRAND_WORD_FONT_SIZE,
                             world_pos: label_world,
                             offset: label_offset,
@@ -1299,7 +1303,7 @@ fn build_anchor_strands(
                     band_label: match lettering {
                         Lettering::Spelled => Some(RenderLabel {
                             text: letter,
-                            color: Color::WHITE,
+                            color: LABEL_COLOR,
                             font_size: STRAND_WORD_FONT_SIZE,
                             world_pos: center,
                             // Below the middle of the row, always: see
@@ -1551,11 +1555,10 @@ pub fn layoutnode_to_rendernode(
                     .input_index(&layout_node.node_id)
                     .map(|index| RenderLabel {
                         text: format!("[{}]", index),
-                        // White at the small size, the way a FunctionCall's
-                        // parameters are captioned: the same kind of label, naming
-                        // an anchor over the letter that types it. Grey lost it
-                        // against the volume behind it.
-                        color: Color::WHITE,
+                        // The way a FunctionCall's parameters are captioned:
+                        // the same kind of label, naming an anchor over the
+                        // letter that types it.
+                        color: LABEL_COLOR,
                         font_size: ANCHOR_CAPTION_FONT_SIZE,
                         world_pos: index_label_world,
                         // Half a line over the middle, where the letter stands
@@ -2190,10 +2193,8 @@ pub fn layoutnode_to_rendernode(
                         let input_world = cell(i_anchor as i32, 0, 0);
                         Some(RenderLabel {
                             text: format!("[{}]:{}", i_anchor, name),
-                            // White, like every other word floated beside the
-                            // graph: at this size grey read as a smudge over
-                            // the volume rather than as writing.
-                            color: Color::WHITE,
+                            // Like every other word floated beside the graph.
+                            color: LABEL_COLOR,
                             font_size: ANCHOR_CAPTION_FONT_SIZE,
                             // On the anchor's own half, which is where the
                             // letter is: the cell centre is the outward face
