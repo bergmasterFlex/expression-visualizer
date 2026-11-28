@@ -1943,7 +1943,8 @@ fn setup_scene(
         // Reads the depth buffer back in a full-screen pass. OIT is what makes
         // that possible without a depth prepass: it already marks the depth
         // texture as bindable, so the cue samples the one the main pass wrote.
-        // On from the start; the `Depth` checkbox is what turns it off.
+        // On from the start; the `Depth` checkbox turns the darkening off,
+        // while the crease line stays.
         depth_cue::DepthCue::default(),
         camera::OrbitCameraTag,
         AmbientLight {
@@ -3580,7 +3581,8 @@ struct GuidesCheckbox;
 #[derive(Component)]
 struct GuidesCheckboxBox;
 
-/// Marker for the checkbox that turns the depth cue on.
+/// Marker for the checkbox that turns the depth darkening on. The crease line
+/// is not on it: that one is always drawn.
 #[derive(Component)]
 struct DepthCueCheckbox;
 
@@ -3598,8 +3600,8 @@ struct DepthCueCheckboxBox;
 /// No rebuild: nothing about the cue is baked into a material. The pass reads
 /// the uniform every frame and simply reads a different number.
 ///
-/// `sync_depth_cue` writes the other ten fields and never this one, so the two
-/// do not fight over the component.
+/// `sync_depth_cue` writes the projection and zoom fields and never this one,
+/// so the two do not fight over the component.
 fn handle_depth_cue_checkbox(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<DepthCueCheckbox>)>,
     mut cues: Query<&mut depth_cue::DepthCue>,
@@ -3611,10 +3613,10 @@ fn handle_depth_cue_checkbox(
         return;
     }
     for mut cue in cues.iter_mut() {
-        cue.mode = if cue.mode == depth_cue::MODE_OFF {
-            depth_cue::MODE_CUE
+        cue.mode = if cue.mode == depth_cue::MODE_CREASE {
+            depth_cue::MODE_DARKENING
         } else {
-            depth_cue::MODE_OFF
+            depth_cue::MODE_CREASE
         };
     }
 }
@@ -3623,7 +3625,7 @@ fn sync_depth_cue_checkbox(
     cues: Query<&depth_cue::DepthCue>,
     mut box_q: Query<&mut BackgroundColor, With<DepthCueCheckboxBox>>,
 ) {
-    let on = cues.iter().any(|cue| cue.mode != depth_cue::MODE_OFF);
+    let on = cues.iter().any(|cue| cue.mode == depth_cue::MODE_DARKENING);
     let wanted = if on { CHECKED_COLOR } else { UNCHECKED_COLOR };
     for mut color in box_q.iter_mut() {
         if color.0 != wanted {

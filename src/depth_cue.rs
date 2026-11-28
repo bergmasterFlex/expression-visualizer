@@ -118,18 +118,21 @@ pub struct DepthCue {
     /// at half of this, so the slight drift of a plane's orientation under the
     /// converging projection never draws a line of its own.
     pub crease_angle: f32,
-    /// Which of [`MODE_OFF`], [`MODE_CUE`] the pass draws.
+    /// Which of [`MODE_CREASE`], [`MODE_DARKENING`] the pass draws.
     pub mode: u32,
 }
 
-/// Pass the frame through untouched.
+/// The crease line alone, without the darkening.
 ///
-/// The pass still runs and still blits in this mode, which is deliberate: both
-/// modes travel the same ping-pong path, so anything that changes in the
-/// picture when the cue is switched off is the cue and never the plumbing.
-pub const MODE_OFF: u32 = 0;
-/// Depth darkening at both scales plus the crease line — the cue proper.
-pub const MODE_CUE: u32 = 1;
+/// The crease is not part of what the switch controls: it is the shape of a
+/// body, not a hint about depth, and with it gone a box falls back to a flat
+/// patch of colour. So there is no mode that passes the frame through
+/// untouched any more — both travel the same ping-pong path and both draw the
+/// folds, and what changes between them is the halo and the rim and nothing
+/// else.
+pub const MODE_CREASE: u32 = 0;
+/// Depth darkening at both scales on top of the crease line — the cue proper.
+pub const MODE_DARKENING: u32 = 1;
 // A third mode drew the linearised depth itself, as one contour band per cell
 // — not a cue but a way to see what the cue was reading. It was scaffolding
 // for building this pass and had no reader left once the pass was right, so it
@@ -200,7 +203,7 @@ impl Default for DepthCue {
             crease_width: CREASE_WIDTH,
             crease_strength: CREASE_STRENGTH,
             crease_angle: CREASE_ANGLE,
-            mode: MODE_CUE,
+            mode: MODE_DARKENING,
         }
     }
 }

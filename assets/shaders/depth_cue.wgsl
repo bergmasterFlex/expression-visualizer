@@ -69,8 +69,9 @@ struct DepthCue {
     mode: u32,
 }
 
-const MODE_OFF: u32 = 0u;
-const MODE_CUE: u32 = 1u;
+// The crease alone; the folds are always drawn, the darkening is the switch.
+const MODE_CREASE: u32 = 0u;
+const MODE_DARKENING: u32 = 1u;
 
 // Sample pattern for the blur: rings of spokes around the centre. A separable
 // two-pass Gaussian would be cheaper per unit of radius, but it needs an
@@ -310,11 +311,6 @@ fn crease(coord: vec2<i32>, size: vec2<i32>, centre: f32) -> f32 {
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let color = textureSample(screen_texture, screen_sampler, in.uv);
-
-    if cue.mode == MODE_OFF {
-        return color;
-    }
-
     let size = vec2<i32>(textureDimensions(depth_texture));
     let coord = vec2<i32>(in.position.xy);
     let dist = distance_at(coord, size);
@@ -324,16 +320,22 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // rim, which is what gives an unlit box a readable outline. Both fall away
     // outward on their own, and both land outside the silhouette rather than
     // on the nearer thing.
-    let halo = darkening(
-        coord, size, dist,
-        cue.halo_radius, cue.halo_strength, cue.halo_depth, HALO_RINGS,
-    );
-    let edge = darkening(
-        coord, size, dist,
-        cue.edge_radius, cue.edge_strength, cue.edge_depth, EDGE_RINGS,
-    );
+    // The `Depth` checkbox switches these two and only these two.
+    var halo = 0.0;
+    var edge = 0.0;
+    if cue.mode == MODE_DARKENING {
+        halo = darkening(
+            coord, size, dist,
+            cue.halo_radius, cue.halo_strength, cue.halo_depth, HALO_RINGS,
+        );
+        edge = darkening(
+            coord, size, dist,
+            cue.edge_radius, cue.edge_strength, cue.edge_depth, EDGE_RINGS,
+        );
+    }
     // The folds inside a silhouette, which neither of the two above can see.
-    // Unlike them it lands on the body itself — that is where a fold is.
+    // Unlike them it lands on the body itself — that is where a fold is. Drawn
+    // in every mode: it is the body's shape, not a cue about depth.
     let fold = crease(coord, size, dist);
 
     // Multiplied rather than added, so the three compound where they overlap and
