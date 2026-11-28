@@ -6235,7 +6235,9 @@ fn handle_modal_evaluate_button(
         submit_input_values(
             &mut eval,
             &state,
-            input_q.iter().map(|(m, input)| (&m.node_id, input.value.as_str())),
+            input_q
+                .iter()
+                .map(|(m, input)| (&m.node_id, input.value.as_str())),
         );
     }
 }
@@ -6598,9 +6600,7 @@ fn step_next(eval: &mut EvalState, state: &GraphState) {
             {
                 // Only record a new snapshot if the step actually resolved
                 // more nodes, so a dead `Next` press does not grow history.
-                if next_state.node_ids_to_values.len()
-                    > states[*current].node_ids_to_values.len()
-                {
+                if next_state.node_ids_to_values.len() > states[*current].node_ids_to_values.len() {
                     states.truncate(*current + 1);
                     states.push(next_state);
                     *current += 1;
@@ -9223,7 +9223,11 @@ fn spawn_mode_display(mut commands: Commands, ui_font: Res<UiFont>) {
             for (mode, label, radius) in [
                 (EditorMode::Normal, "NORMAL", BorderRadius::left(RADIUS)),
                 (EditorMode::Insert, "INSERT", BorderRadius::ZERO),
-                (EditorMode::Evaluate, "EVALUATE", BorderRadius::right(RADIUS)),
+                (
+                    EditorMode::Evaluate,
+                    "EVALUATE",
+                    BorderRadius::right(RADIUS),
+                ),
             ] {
                 row.spawn((
                     Button,
@@ -11157,7 +11161,10 @@ fn yield_insert_to_run(
     mut rebuild: ResMut<NeedsRebuild>,
 ) {
     if *mode != EditorMode::Insert
-        || !matches!(eval.phase, EvalPhase::InputPrompt { .. } | EvalPhase::Running { .. })
+        || !matches!(
+            eval.phase,
+            EvalPhase::InputPrompt { .. } | EvalPhase::Running { .. }
+        )
     {
         return;
     }
@@ -12332,14 +12339,7 @@ fn draft_candidates(
         };
         for (anchor_id, anchor) in node.anchors() {
             let is_output = matches!(anchor, model::anchor::EAnchor::Output);
-            if !connection_offered(
-                root,
-                &flat,
-                source,
-                source_is_output,
-                &anchor_id,
-                is_output,
-            ) {
+            if !connection_offered(root, &flat, source, source_is_output, &anchor_id, is_output) {
                 continue;
             }
             let Some(cell) = root.anchor_cell(&anchor_id) else {

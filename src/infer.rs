@@ -976,7 +976,8 @@ fn branch_type(
     else {
         return None;
     };
-    let crate::model::node::ENode::Output { input_anchor } = graph.nodes.get(output_node_id)? else {
+    let crate::model::node::ENode::Output { input_anchor } = graph.nodes.get(output_node_id)?
+    else {
         return None;
     };
     incoming_type(graph, input_anchor, function_declarations, visiting)

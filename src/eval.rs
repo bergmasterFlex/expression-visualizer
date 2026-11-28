@@ -298,23 +298,22 @@ impl State {
                 })
                 .and_then(
                     |matching_pattern_id| match graph.nodes.get(&matching_pattern_id) {
-                        Some(crate::model::node::ENode::Pattern { output_node_id, .. }) => match self
-                            .node_ids_to_values
-                            .get(output_node_id)
-                        {
-                            Some(output_value) => {
-                                Ok(self.with_value(node_id, output_value.clone()))
+                        Some(crate::model::node::ENode::Pattern { output_node_id, .. }) => {
+                            match self.node_ids_to_values.get(output_node_id) {
+                                Some(output_value) => {
+                                    Ok(self.with_value(node_id, output_value.clone()))
+                                }
+                                None => match graph.nodes.get(output_node_id).cloned() {
+                                    Some(output_node) => self.eval_next_step(
+                                        graph,
+                                        user_input_values,
+                                        (output_node_id.clone(), output_node),
+                                        function_declarations,
+                                    ),
+                                    None => Err(vec![format!("node {} not found", output_node_id)]),
+                                },
                             }
-                            None => match graph.nodes.get(output_node_id).cloned() {
-                                Some(output_node) => self.eval_next_step(
-                                    graph,
-                                    user_input_values,
-                                    (output_node_id.clone(), output_node),
-                                    function_declarations,
-                                ),
-                                None => Err(vec![format!("node {} not found", output_node_id)]),
-                            },
-                        },
+                        }
                         Some(_) => Err(vec![format!(
                             "matched node {} is not a pattern",
                             matching_pattern_id

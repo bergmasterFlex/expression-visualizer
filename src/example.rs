@@ -244,7 +244,11 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
         s.open_column(column, &root, 0)?;
     }
     let n3 = s.input(&root, "guests", crate::TypeChoice::Int)?;
-    for column in ["first empty column", "second empty column", "column for nights"] {
+    for column in [
+        "first empty column",
+        "second empty column",
+        "column for nights",
+    ] {
         s.open_column(column, &root, 0)?;
     }
     let n1 = s.input(&root, "nights", crate::TypeChoice::String)?;
@@ -255,7 +259,12 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
 
     let at = s.behind("n5", &root, &[&n4])?;
     let (n5, p_integer) = s.match_(&root, at)?;
-    s.ty("n5 pattern Integer", &p_integer, crate::TypeChoice::Int, None)?;
+    s.ty(
+        "n5 pattern Integer",
+        &p_integer,
+        crate::TypeChoice::Int,
+        None,
+    )?;
     s.wire("cast -> outer match", &n4, &n5, 0)?;
     let s0 = s.output_of("root output", &root)?;
     s.wire("outer match -> output", &n5, &s0, 0)?;
@@ -263,7 +272,13 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     // ── The outer `Integer` branch ──
     let outer = vec![p_integer.clone()];
     let b1 = s.branch_input("b1", &outer)?;
-    for column in ["t2", "gap 1 before t1", "gap 2 before t1", "gap 3 before t1", "t1"] {
+    for column in [
+        "t2",
+        "gap 1 before t1",
+        "gap 2 before t1",
+        "gap 3 before t1",
+        "t1",
+    ] {
         s.open_column(&format!("column for {column}"), &outer, 0)?;
     }
     let t2 = s.tunnel(&outer, 1, crate::TypeChoice::Int)?;
@@ -274,10 +289,20 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     // ── The nested Match on isPremium ──
     let at = s.behind("n6", &outer, &[&t1])?;
     let (n6, p_true) = s.match_(&outer, at)?;
-    s.ty("n6 pattern true", &p_true, crate::TypeChoice::Bool, Some("true"))?;
+    s.ty(
+        "n6 pattern true",
+        &p_true,
+        crate::TypeChoice::Bool,
+        Some("true"),
+    )?;
     s.wire("t1 -> n6", &t1, &n6, 0)?;
     let p_false = s.pattern_below(&outer, &p_true)?;
-    s.ty("n6 pattern false", &p_false, crate::TypeChoice::Bool, Some("false"))?;
+    s.ty(
+        "n6 pattern false",
+        &p_false,
+        crate::TypeChoice::Bool,
+        Some("false"),
+    )?;
     for (arm, rate) in [(&p_true, "70"), (&p_false, "50")] {
         build_rate_branch(s, &outer, arm, rate)?;
     }
@@ -341,8 +366,7 @@ fn build_rate_branch(
     arm: &crate::model::node::Id,
     rate: &str,
 ) -> Result<(), String> {
-    let branch: Vec<crate::model::node::Id> =
-        outer.iter().cloned().chain([arm.clone()]).collect();
+    let branch: Vec<crate::model::node::Id> = outer.iter().cloned().chain([arm.clone()]).collect();
     let constant = s.constant(&branch, IVec3::new(0, 0, 1), crate::TypeChoice::Int, rate)?;
     let output = s.output_of("rate branch output", &branch)?;
     s.wire("rate -> rate branch output", &constant, &output, 0)
@@ -481,7 +505,11 @@ fn match_kinds(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Re
     let root: Vec<crate::model::node::Id> = vec![];
     // `nights` at x = 0, `guests` at x = 3: two empty columns between them.
     let guests = s.input(&root, "guests", crate::TypeChoice::Int)?;
-    for column in ["first column between", "second column between", "column for nights"] {
+    for column in [
+        "first column between",
+        "second column between",
+        "column for nights",
+    ] {
         s.open_column(column, &root, 0)?;
     }
     let nights = s.input(&root, "nights", crate::TypeChoice::String)?;
@@ -549,7 +577,11 @@ fn hotel_bill(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Res
     // to stand clear of `nights`, one for `nights`), `nights`, two columns
     // (one empty, one for `guests`), `guests`.
     let fifty = s.constant(&root, IVec3::new(0, 0, 1), crate::TypeChoice::Int, "50")?;
-    for column in ["column for nights * 50", "empty column", "column for nights"] {
+    for column in [
+        "column for nights * 50",
+        "empty column",
+        "column for nights",
+    ] {
         s.open_column(column, &root, 0)?;
     }
     let nights = s.input(&root, "nights", crate::TypeChoice::Int)?;
@@ -808,7 +840,12 @@ impl Session<'_> {
         &self,
         scope: &[crate::model::node::Id],
     ) -> std::collections::BTreeSet<crate::model::node::Id> {
-        self.scope_graph(scope).graph.nodes.keys().cloned().collect()
+        self.scope_graph(scope)
+            .graph
+            .nodes
+            .keys()
+            .cloned()
+            .collect()
     }
 
     /// The scope's own Output.
@@ -1019,7 +1056,12 @@ impl Session<'_> {
         r#type: crate::TypeChoice,
     ) -> Result<crate::model::node::Id, String> {
         let what = "tunnel";
-        let created = self.create(what, branch, IVec3::new(column, 0, 0), crate::AddKind::Tunnel)?;
+        let created = self.create(
+            what,
+            branch,
+            IVec3::new(column, 0, 0),
+            crate::AddKind::Tunnel,
+        )?;
         let id = self.the_one(what, &created, |node| {
             matches!(node, crate::model::node::ENode::Tunnel { .. })
         })?;
@@ -1075,7 +1117,12 @@ impl Session<'_> {
             .map(|(id, _)| id.clone())
             .ok_or_else(|| format!("{what}: no such function"))?;
         self.make_room(&what, scope, local)?;
-        let created = self.create(&what, scope, local, crate::AddKind::FunctionCall(declaration))?;
+        let created = self.create(
+            &what,
+            scope,
+            local,
+            crate::AddKind::FunctionCall(declaration),
+        )?;
         self.the_one(&what, &created, |node| {
             matches!(node, crate::model::node::ENode::FunctionCall { .. })
         })
@@ -1192,7 +1239,12 @@ impl Session<'_> {
         literal: &str,
     ) -> Result<(), String> {
         let branch = vec![arm.clone()];
-        let answer = self.constant(&branch, IVec3::new(0, 0, 1), crate::TypeChoice::Int, literal)?;
+        let answer = self.constant(
+            &branch,
+            IVec3::new(0, 0, 1),
+            crate::TypeChoice::Int,
+            literal,
+        )?;
         let output = self.output_of(what, &branch)?;
         self.wire(what, &answer, &output, 0)
     }
@@ -1289,7 +1341,10 @@ mod tests {
     }
 
     /// Run the program to the end on `inputs`, by name, the way `Next` does.
-    fn run(state: &crate::GraphState, inputs: &[(&str, crate::eval::EValue)]) -> crate::eval::EValue {
+    fn run(
+        state: &crate::GraphState,
+        inputs: &[(&str, crate::eval::EValue)],
+    ) -> crate::eval::EValue {
         let graph = state.root_graph().flattened_graph();
         let values: std::collections::HashMap<crate::model::node::Id, crate::eval::EValue> = inputs
             .iter()
@@ -1449,7 +1504,10 @@ mod tests {
     fn eval_match_takes_the_first_arm_that_fits() {
         let state = built("fig:example-eval-match");
         assert_eq!(errors(&state), Vec::<String>::new());
-        assert!(matches!(run_text(&state, "1"), crate::eval::EValue::Int(70)));
+        assert!(matches!(
+            run_text(&state, "1"),
+            crate::eval::EValue::Int(70)
+        ));
         assert!(matches!(run_text(&state, "3"), crate::eval::EValue::Int(3)));
         assert!(matches!(run_text(&state, "x"), crate::eval::EValue::Int(0)));
     }
