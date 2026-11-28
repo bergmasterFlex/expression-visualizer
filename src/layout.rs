@@ -3197,6 +3197,26 @@ impl LayoutGraph {
         }
     }
 
+    /// Every arm reachable from `self`, by its Pattern id, mapped to the Match
+    /// that holds it — the one wall between two scopes that no owner path
+    /// names, since a path steps from a scope straight into an arm.
+    /// `lod::Lod` reads it to count that wall.
+    pub fn arm_matches(
+        &self,
+    ) -> std::collections::HashMap<crate::model::node::Id, crate::model::node::Id> {
+        self.walk_all_graphs()
+            .into_iter()
+            .flat_map(|walked| {
+                walked.layout_graph.sub_layouts.keys().filter_map(|owner| {
+                    walked
+                        .layout_graph
+                        .parent_match_of(owner)
+                        .map(|match_id| (owner.clone(), match_id))
+                })
+            })
+            .collect()
+    }
+
     /// Yield every LayoutGraph reachable from `self`, including `self` itself.
     /// Each entry carries the owner path from `self` down to the yielded graph
     /// (empty at `self`) and the accumulated grid-space offset.

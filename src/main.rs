@@ -2084,10 +2084,7 @@ fn spawn_graph_nodes(
     // Baked in at spawn rather than followed per frame, because a caret move
     // already rebuilds the scene — the caret's own mesh is built from
     // `pick.selected_pos` further down, and would not move otherwise.
-    let grading = lod::Lod::new(
-        state.scope_of_caret(&pick).map(|scope| scope.path),
-        clipping.0,
-    );
+    let grading = caret_grading(&state, &pick, &clipping);
     // Where the grid surfaces' distance fade hangs from — the same reading as
     // above, one step finer. `grading` asks which volume the caret is in and
     // grades a whole scope by the answer; this asks which cell, so the fade can
@@ -2576,7 +2573,7 @@ fn spawn_graph_nodes(
             grading.tone(&walked_graph.context),
             grading.shell_color(&walked_graph.context),
             fog_origin,
-            ScopeSurfaces {
+            VolumeKind::Scope(ScopeSurfaces {
                 scope: ScopeGridEntity {
                     context: walked_graph.context.clone(),
                 },
@@ -2587,9 +2584,49 @@ fn spawn_graph_nodes(
                 ),
                 footprints,
                 footprint_count,
-            },
+            }),
             &mut pick_index,
         );
+
+        // Every Match standing in this scope, as the volume its arms nest in.
+        // Graded one wall further in than the scope, under the scope's path
+        // with the Match's id appended — the same path `lod::Lod` reads an arm
+        // behind, so the Match's walls fall between the scope's and the arms'.
+        for id in walked_graph.layout_graph.layout_nodes.keys() {
+            if !matches!(
+                walked_graph.layout_graph.graph.nodes.get(id),
+                Some(model::node::ENode::Match { .. })
+            ) {
+                continue;
+            }
+            let Some(envelope) = walked_graph.layout_graph.match_footprint(id) else {
+                continue;
+            };
+            let context: Vec<model::node::Id> = walked_graph
+                .context
+                .iter()
+                .cloned()
+                .chain(std::iter::once(id.clone()))
+                .collect();
+            if grading.dropped(&context) {
+                continue;
+            }
+            spawn_volume_surfaces(
+                &mut commands,
+                &mut meshes,
+                &mut materials_grid,
+                &mut materials,
+                envelope.min,
+                envelope.max,
+                offset,
+                grading.content(&context),
+                grading.tone(&context),
+                grading.shell_color(&context),
+                fog_origin,
+                VolumeKind::Match,
+                &mut pick_index,
+            );
+        }
     }
 
     // Selection caret, enclosing the addressed cell volume from the caret
@@ -6913,10 +6950,7 @@ fn sync_value_labels(
     // cleared with the scene — so the grading has to be asked here too, and
     // asked every frame: the caret moves, the picture around it regrades, and
     // nothing else would tell a standing label about it.
-    let grading = lod::Lod::new(
-        state.scope_of_caret(&pick).map(|scope| scope.path),
-        clipping.0,
-    );
+    let grading = caret_grading(&state, &pick, &clipping);
     let opacity_of = |id: &model::node::Id| match state.root_graph().context_of_node(id) {
         Some(context) if grading.hidden(&context) => None,
         Some(context) => Some(grading.content(&context)),
@@ -7480,6 +7514,23 @@ struct ScopeSurfaces {
     footprint_count: u32,
 }
 
+/// Which kind of volume `spawn_volume_surfaces` frames. Both are drawn alike —
+/// the same four surfaces, the same outline, the same grading — and differ in
+/// what the pointer and the caret may do with them.
+enum VolumeKind {
+    /// A scope: a `LayoutGraph` whose cells are addressed. Its surfaces name it,
+    /// take the caret's focus and can be pointed into.
+    Scope(ScopeSurfaces),
+    /// A Match's own volume, its envelope around the arms
+    /// (`LayoutGraph::match_footprint`). The thesis gives every node a volume
+    /// and nests the branch volumes inside the Match's, so the Match is drawn as
+    /// one — but it is no scope: it owns no `LayoutGraph`, its cells between
+    /// the arms belong to the scope around it, and nothing addresses a cell in
+    /// it. So it gets no `ScopeGridEntity`, no grid lines, no focus, and no
+    /// place in the pick index beyond blocking what its closed box hides.
+    Match,
+}
+
 /// How a volume's surfaces are dressed for where the caret stands.
 ///
 /// Only the caret's own volume draws its interior grid lines: that is the one
@@ -7515,8 +7566,9 @@ impl SurfaceFocus {
 /// the back wall on its lesser-X side, and the two Z faces closing it front and
 /// back.
 ///
-/// Four for every volume there is — the program's scope and every branch of
-/// every Match — so that a volume is recognisable as one wherever it sits. What
+/// Four for every volume there is — the program's scope, every Match and every
+/// branch of every Match — so that a volume is recognisable as one wherever it
+/// sits. What
 /// tells them apart is `fade`, which says how much of this volume survives at
 /// the distance it stands from the one the caret is in.
 ///
@@ -7529,12 +7581,8 @@ impl SurfaceFocus {
 /// inside a sealed volume, so the sub-graph reads as the one node-sized box it
 /// has become. `0.0` spawns none.
 ///
-/// A volume *is* a scope, and that is why this takes a `ScopeSurfaces`
-/// rather than an optional one. A Match used to be drawn as a volume too,
-/// without one, which put two nested rooms on screen for something that is one
-/// node: it owns no `LayoutGraph`, nothing addresses a cell in it, and its arms
-/// are the volumes. It gets what a TypeCast gets now — its anchors, its links,
-/// and no room.
+/// `kind` says whether the volume is a scope or a Match's envelope; only a
+/// scope is a room the caret and the pointer enter (see `VolumeKind`).
 ///
 /// `min`/`max` are the volume's inclusive cell bounds in coordinates `offset`
 /// carries to global, always `grid_bounds()`. Cells are corner-anchored, so
@@ -7556,9 +7604,38 @@ fn spawn_volume_surfaces(
     tone: f32,
     shell: Srgba,
     fog_origin: Vec3,
-    scope: ScopeSurfaces,
+    kind: VolumeKind,
     index: &mut PickIndex,
 ) {
+    let (tag, focus, footprints, footprint_count) = match kind {
+        VolumeKind::Scope(scope) => (
+            Some(scope.scope),
+            scope.focus,
+            scope.footprints,
+            scope.footprint_count,
+        ),
+        VolumeKind::Match => (
+            None,
+            SurfaceFocus {
+                lines_active: 0.0,
+                border_active: 0.0,
+            },
+            [Vec4::ZERO; grid::MAX_FOOTPRINTS],
+            0,
+        ),
+    };
+    // Every surface is a scene entity; a scope's also names the scope, which
+    // is what `update_grid_material` finds it by.
+    fn spawn_surface(
+        commands: &mut Commands,
+        tag: Option<&ScopeGridEntity>,
+        surface: impl Bundle,
+    ) {
+        let mut entity = commands.spawn((surface, SceneEntity));
+        if let Some(tag) = tag {
+            entity.insert(tag.clone());
+        }
+    }
     let size_x = (max.x - min.x + 1) as f32 * render::LAYOUT_SCALE.x.abs();
     let size_y = (max.y - min.y + 1) as f32 * render::LAYOUT_SCALE.y.abs();
     let size_z = (max.z - min.z + 1) as f32 * render::LAYOUT_SCALE.z.abs();
@@ -7618,11 +7695,25 @@ fn spawn_volume_surfaces(
     // still lie inside the bounds of the scope around it, and that one may well
     // be drawn. Saying only "not here" would leave the inside of a closed box
     // reading as ordinary empty cells of its parent.
-    if fade <= 0.0 {
-        index.blocked.push(lifted);
-        return;
+    //
+    // A Match's volume is no room to point into: the cells between its arms
+    // are the scope's around it, and its arms answer for themselves. It blocks
+    // only once its box is closed, because then the box hides what is in it —
+    // its own patterns included — from every direction there is.
+    if tag.is_none() {
+        if shell.alpha >= 1.0 {
+            index.blocked.push(lifted);
+        }
+        if fade <= 0.0 {
+            return;
+        }
+    } else {
+        if fade <= 0.0 {
+            index.blocked.push(lifted);
+            return;
+        }
+        index.volumes.push(lifted);
     }
-    index.volumes.push(lifted);
 
     // Every surface is outlined at its own four edges, so together they trace
     // all twelve edges of the volume — which nothing else would: the surfaces
@@ -7639,49 +7730,54 @@ fn spawn_volume_surfaces(
     let surface = |axis_u: Vec3, axis_v: Vec3| grid::GridMaterial {
         border_min: Vec2::new(world_lo.dot(axis_u), world_lo.dot(axis_v)),
         border_max: Vec2::new(world_hi.dot(axis_u), world_hi.dot(axis_v)),
-        border_active: scope.focus.border_active,
-        lines_active: scope.focus.lines_active,
+        border_active: focus.border_active,
+        lines_active: focus.lines_active,
         ..grid::GridMaterial::scope_surface(axis_u, axis_v, fade, tone, fog_origin)
     };
 
     // ── The floor: the lower bounding edge of the volume's last row, so what
     // stands in it stands *on* it rather than hanging under it.
     let floor_center = centre(mid_x, (max.y + 1) as f32, mid_z);
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(size_x, size_z).build())),
-        MeshMaterial3d(materials_grid.add(grid::GridMaterial {
-            footprint_count: scope.footprint_count,
-            footprints: scope.footprints,
-            ..surface(Vec3::X, Vec3::Z)
-        })),
-        Transform::from_translation(floor_center),
-        scope.scope.clone(),
-        SceneEntity,
-    ));
+    spawn_surface(
+        commands,
+        tag.as_ref(),
+        (
+            Mesh3d(meshes.add(Plane3d::default().mesh().size(size_x, size_z).build())),
+            MeshMaterial3d(materials_grid.add(grid::GridMaterial {
+                footprint_count,
+                footprints,
+                ..surface(Vec3::X, Vec3::Z)
+            })),
+            Transform::from_translation(floor_center),
+        ),
+    );
 
     // ── The back wall, on the lesser-X side. The bound camera's depth axis is
     // world X, so this is the surface the volume is seen *against* — the one
     // that says where it ends behind everything in it.
     let wall_center = centre(min.x as f32, mid_y, mid_z);
-    commands.spawn((
-        Mesh3d(
-            meshes.add(
-                // `Plane3d::new` takes half sizes and rotates a Y-up plane onto
-                // the normal, so which world axis each one lands on depends on
-                // that normal: for +X the first goes to Y and the second to Z,
-                // where the Z faces' first goes to X and second to Y.
-                Plane3d::new(Vec3::X, Vec2::new(size_y * 0.5, size_z * 0.5))
-                    .mesh()
-                    .build(),
+    spawn_surface(
+        commands,
+        tag.as_ref(),
+        (
+            Mesh3d(
+                meshes.add(
+                    // `Plane3d::new` takes half sizes and rotates a Y-up plane
+                    // onto the normal, so which world axis each one lands on
+                    // depends on that normal: for +X the first goes to Y and the
+                    // second to Z, where the Z faces' first goes to X and second
+                    // to Y.
+                    Plane3d::new(Vec3::X, Vec2::new(size_y * 0.5, size_z * 0.5))
+                        .mesh()
+                        .build(),
+                ),
             ),
+            // `u` runs the way the volume does, `v` is its rows — the same
+            // reading the Z faces' `(X, Y)` gives.
+            MeshMaterial3d(materials_grid.add(surface(Vec3::Z, Vec3::Y))),
+            Transform::from_xyz(wall_center.x, wall_center.y, wall_center.z),
         ),
-        // `u` runs the way the volume does, `v` is its rows — the same reading
-        // the Z faces' `(X, Y)` gives.
-        MeshMaterial3d(materials_grid.add(surface(Vec3::Z, Vec3::Y))),
-        Transform::from_xyz(wall_center.x, wall_center.y, wall_center.z),
-        scope.scope.clone(),
-        SceneEntity,
-    ));
+    );
 
     // ── The two Z faces. The front one is where the volume opens — the entry
     // row's face, looking toward the origin — and the back one the far side of
@@ -7690,19 +7786,21 @@ fn spawn_volume_surfaces(
     let face_center = centre(mid_x, mid_y, 0.0);
     for z_cell in [min.z, max.z + 1] {
         let face_z = centre(0.0, 0.0, z_cell as f32).z;
-        commands.spawn((
-            Mesh3d(
-                meshes.add(
-                    Plane3d::new(Vec3::Z, Vec2::new(size_x * 0.5, size_y * 0.5))
-                        .mesh()
-                        .build(),
+        spawn_surface(
+            commands,
+            tag.as_ref(),
+            (
+                Mesh3d(
+                    meshes.add(
+                        Plane3d::new(Vec3::Z, Vec2::new(size_x * 0.5, size_y * 0.5))
+                            .mesh()
+                            .build(),
+                    ),
                 ),
+                MeshMaterial3d(materials_grid.add(surface(Vec3::X, Vec3::Y))),
+                Transform::from_xyz(face_center.x, face_center.y, face_z),
             ),
-            MeshMaterial3d(materials_grid.add(surface(Vec3::X, Vec3::Y))),
-            Transform::from_xyz(face_center.x, face_center.y, face_z),
-            scope.scope.clone(),
-            SceneEntity,
-        ));
+        );
     }
 }
 
@@ -12683,11 +12781,13 @@ fn draft_candidates(
 ///
 /// Both read it from the caret and the clipping flag, and they have to read the
 /// same answer — an anchor the walk offers but the pass does not draw would be
-/// a target that cannot be seen.
+/// a target that cannot be seen. The label pass asks the same, for the same
+/// reason, so this is the one place a `Lod` is built.
 fn caret_grading(state: &GraphState, pick: &PickState, clipping: &lod::Clipping) -> lod::Lod {
     lod::Lod::new(
         state.scope_of_caret(pick).map(|scope| scope.path),
         clipping.0,
+        state.root_graph().arm_matches(),
     )
 }
 

@@ -11,6 +11,14 @@
 //! between the two scopes; `into` alone is how deep inside the caret's line of
 //! sight the scope sits.
 //!
+//! A Match's own volume is one of those walls. It is no scope — nothing is
+//! addressed in it, and an owner path names only the arms — but it is drawn as
+//! a volume around them, and a wall on screen that the grading did not count
+//! would be a boundary the reader crosses for free. So a path is read with its
+//! Matches put back in: every arm stands behind the Match that holds it (see
+//! `Lod::walls`), and the Match's volume itself is graded under the path of
+//! the scope it stands in with its own id appended.
+//!
 //! Everything here is read at rebuild time and baked into the materials. A
 //! caret move already rebuilds the scene, so there is nothing to follow per
 //! frame.
@@ -84,12 +92,37 @@ pub struct Lod {
     /// and measuring anyway would be a fiction.
     caret: Option<Vec<crate::model::node::Id>>,
     enabled: bool,
+    /// Every arm's Match, by the arm's Pattern id: the wall a path does not
+    /// name but has to cross. See the module docs.
+    arms: std::collections::HashMap<crate::model::node::Id, crate::model::node::Id>,
 }
 
 impl Lod {
-    /// `caret` is `GraphState::scope_of_caret`'s path; `enabled` the checkbox.
-    pub fn new(caret: Option<Vec<crate::model::node::Id>>, enabled: bool) -> Self {
-        Self { caret, enabled }
+    /// `caret` is `GraphState::scope_of_caret`'s path; `enabled` the checkbox;
+    /// `arms` is `LayoutGraph::arm_matches` of the root graph.
+    pub fn new(
+        caret: Option<Vec<crate::model::node::Id>>,
+        enabled: bool,
+        arms: std::collections::HashMap<crate::model::node::Id, crate::model::node::Id>,
+    ) -> Self {
+        Self {
+            caret,
+            enabled,
+            arms,
+        }
+    }
+
+    /// An owner path as the walls it crosses: every arm preceded by the Match
+    /// whose volume holds it. A Match's own id, which ends the path of its
+    /// volume, is no arm and stays as it is.
+    fn walls<'a>(
+        &'a self,
+        context: &'a [crate::model::node::Id],
+    ) -> Vec<&'a crate::model::node::Id> {
+        context
+            .iter()
+            .flat_map(|id| self.arms.get(id).into_iter().chain(std::iter::once(id)))
+            .collect()
     }
 
     /// `(out, into)` for a scope: the walls climbed out of the caret's volume to
@@ -99,10 +132,11 @@ impl Lod {
         if !self.enabled {
             return None;
         }
-        let caret = self.caret.as_ref()?;
+        let caret = self.walls(self.caret.as_ref()?);
+        let context = self.walls(context);
         let common = context
             .iter()
-            .zip(caret)
+            .zip(&caret)
             .take_while(|(x, y)| x == y)
             .count();
         Some((caret.len() - common, context.len() - common))
