@@ -14,9 +14,18 @@
 //! casts across whatever lies behind it, and a tight one for the dark rim at
 //! its edge, which is what gives an unlit box a readable outline. One mask,
 //! two radii — so both fall away outward on their own and both land outside
-//! the silhouette rather than on the nearer thing. It comes out as a
-//! multiplier on the painted colour, so a type's colour still means exactly
-//! what it meant.
+//! the silhouette rather than on the nearer thing.
+//!
+//! Both of those are deliberately blind to a slope, and that leaves one kind
+//! of edge they cannot see: the crease where two faces of the *same* body
+//! meet. Depth runs on across it without a step — only its slope turns — so a
+//! cube read as one flat patch of colour bounded by its outline. A third term
+//! picks those up: it recovers each pixel's surface orientation from the depth
+//! it already reads and draws a faint line where the orientation turns. Where
+//! the depth actually steps it stands aside, because that edge is the rim's.
+//!
+//! All three come out as a multiplier on the painted colour, so a type's
+//! colour still means exactly what it meant.
 //!
 //! Two things about the depth it reads are worth keeping in mind:
 //!
@@ -99,6 +108,16 @@ pub struct DepthCue {
     pub edge_strength: f32,
     /// Separation, in cells, at which a single neighbour counts as fully nearer.
     pub edge_depth: f32,
+    /// Width of the crease line, in cells — the fold between two faces of one
+    /// body, which the halo and the rim cannot see because the depth does not
+    /// step there.
+    pub crease_width: f32,
+    /// How dark the crease goes at a full bend, `0.0..=1.0`.
+    pub crease_strength: f32,
+    /// Bend, in radians, at which a crease reaches `crease_strength`. It starts
+    /// at half of this, so the slight drift of a plane's orientation under the
+    /// converging projection never draws a line of its own.
+    pub crease_angle: f32,
     /// Which of [`MODE_OFF`], [`MODE_CUE`] the pass draws.
     pub mode: u32,
 }
@@ -109,7 +128,7 @@ pub struct DepthCue {
 /// modes travel the same ping-pong path, so anything that changes in the
 /// picture when the cue is switched off is the cue and never the plumbing.
 pub const MODE_OFF: u32 = 0;
-/// Depth darkening at both scales — the cue proper.
+/// Depth darkening at both scales plus the crease line — the cue proper.
 pub const MODE_CUE: u32 = 1;
 // A third mode drew the linearised depth itself, as one contour band per cell
 // — not a cue but a way to see what the cue was reading. It was scaffolding
@@ -140,6 +159,18 @@ const EDGE_STRENGTH: f32 = 0.45;
 /// halo needs. The rim says *there is an edge here*; how deep the step goes is
 /// the halo's job to say.
 const EDGE_DEPTH: f32 = 0.5;
+/// Two pixels at the default zoom, which is what the shader draws a crease at:
+/// one pixel on either face. Any wider is not possible without blurring, so
+/// this sets where it starts to fade as the camera pulls back.
+const CREASE_WIDTH: f32 = 0.05;
+/// Lighter than the rim on purpose. The rim separates two things; a crease
+/// only says where one thing turns a corner, and it lands on the node's own
+/// colour rather than beside it.
+const CREASE_STRENGTH: f32 = 0.22;
+/// About twenty degrees. A box's corners are ninety and read at full strength;
+/// a frustum's gentler fold still reads, while anything under ten degrees —
+/// which a flat face never comes near — draws nothing.
+const CREASE_ANGLE: f32 = 0.35;
 
 impl Default for DepthCue {
     /// On, and with a projection that will be overwritten on the first update.
@@ -166,6 +197,9 @@ impl Default for DepthCue {
             edge_radius: EDGE_RADIUS,
             edge_strength: EDGE_STRENGTH,
             edge_depth: EDGE_DEPTH,
+            crease_width: CREASE_WIDTH,
+            crease_strength: CREASE_STRENGTH,
+            crease_angle: CREASE_ANGLE,
             mode: MODE_CUE,
         }
     }
