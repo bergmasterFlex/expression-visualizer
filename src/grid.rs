@@ -52,16 +52,18 @@ pub struct GridMaterial {
     pub fade_end: f32,
     #[uniform(0)]
     pub line_thickness: f32,
-    /// Plane coordinates of the outer boundary min corner.
+    /// Plane coordinates of the surface's own outline, min corner. The outline
+    /// is drawn whenever `border_min < border_max` on both axes — an empty rect
+    /// draws none.
     #[uniform(0)]
     pub border_min: Vec2,
-    /// Plane coordinates of the outer boundary max corner.
+    /// Plane coordinates of the surface's own outline, max corner.
     #[uniform(0)]
     pub border_max: Vec2,
-    /// Color used when a fragment lies on the outer boundary.
+    /// The outline's colour while `border_active` is on.
     #[uniform(0)]
     pub border_color: LinearRgba,
-    /// 1.0 = draw outer border, 0.0 = off.
+    /// 1.0 = outline in `border_color`, 0.0 = in `line_color`.
     #[uniform(0)]
     pub border_active: f32,
     /// Multiplier over the normal line width for the border.
@@ -70,8 +72,10 @@ pub struct GridMaterial {
     /// Number of active entries in `footprints` (0..=MAX_FOOTPRINTS).
     #[uniform(0)]
     pub footprint_count: u32,
+    /// 1.0 = draw the interior grid lines, 0.0 = only the bare plane (and its
+    /// outline, which `border_min`/`border_max` govern on their own).
     #[uniform(0)]
-    pub _pad2: f32,
+    pub lines_active: f32,
     /// World axes the plane's 2D grid coordinates are read along: a fragment
     /// at world `p` sits at `(dot(p, axis_u), dot(p, axis_v))`. `X`/`Z` for a
     /// horizontal plane, `X`/`Y` for a plane standing on the Z axis. Every
@@ -111,8 +115,9 @@ impl GridMaterial {
     /// because a caret move rebuilds the scene, the reading `lod` already
     /// takes.
     ///
-    /// Border and footprints start off — only a scope's own floor fills them
-    /// in, per frame.
+    /// Outline, lines and footprints all start off. `spawn_volume_surfaces`
+    /// gives every surface its outline and footprints to the floor;
+    /// `lines_active` and `border_active` follow the caret.
     pub fn scope_surface(axis_u: Vec3, axis_v: Vec3, fade: f32, fog_origin: Vec3) -> Self {
         Self {
             plane_color: LinearRgba::new(0.07, 0.07, 0.1, 0.55 * fade),
@@ -127,7 +132,7 @@ impl GridMaterial {
             border_active: 0.0,
             border_thickness: 1.8,
             footprint_count: 0,
-            _pad2: 0.0,
+            lines_active: 0.0,
             axis_u: axis_u.extend(0.0),
             axis_v: axis_v.extend(0.0),
             fog_origin: fog_origin.extend(0.0),
@@ -218,7 +223,7 @@ fn spawn_grid(
             border_active: 0.0,
             border_thickness: 1.8,
             footprint_count: 0,
-            _pad2: 0.0,
+            lines_active: 1.0,
             axis_u: Vec3::X.extend(0.0),
             axis_v: Vec3::Z.extend(0.0),
             // The world origin, which is what this grid's fade always hung
