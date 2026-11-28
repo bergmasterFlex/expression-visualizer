@@ -801,6 +801,9 @@ pub static BINDINGS: &[Binding] = &[
         acts: act_none,
         once: true,
     },
+    // The two refusals no press gets past are not here: the table lists keys,
+    // and there is no key to list for them. They are said as notices above the
+    // run panel instead (`crate::Notices`).
     Binding {
         keys: "Tab, Shift+Tab",
         says: "walk the panel's rows, caret too",

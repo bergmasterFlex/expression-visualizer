@@ -951,6 +951,80 @@ pub fn leaf_is_drawn_as_line(leaf: &crate::infer::EType, graph_value: Option<&st
     matches!(leaf, crate::infer::EType::None) || leaf_value_text(leaf, graph_value).is_some()
 }
 
+/// The literal an input anchor's strand stack is drawn with — the
+/// `graph_value` its rows are asked `leaf_is_drawn_as_line` with.
+///
+/// Two answers, and which one depends on the node. A parameter and a cast's
+/// input show what *may* arrive, so they carry a word only once a run has
+/// settled what did. An `Output`, a Tunnel and a Match show what *does*
+/// arrive, literal and all, and read it off the anchor that sent it. The arms
+/// of `layoutnode_to_rendernode` say why for each of them.
+///
+/// Decided here rather than at each arm because the anchor is not the only
+/// thing that has to know. An edge's strand lands on one of these rows, and
+/// it can only meet the row in the shape the row is drawn in if it asks the
+/// same question of the same answer.
+pub fn input_anchor_value(
+    flat_graph: &crate::model::expr_graph::ExprGraph,
+    input_anchor: &crate::model::anchor::Id,
+    known: &crate::infer::Known,
+) -> Option<String> {
+    let node_id = flat_graph.anchor_to_node.get(input_anchor)?;
+    match flat_graph.nodes.get(node_id)? {
+        crate::model::node::ENode::FunctionCall { .. }
+        | crate::model::node::ENode::TypeCast { .. } => known
+            .at_input(flat_graph, input_anchor)
+            .and_then(crate::infer::leaf_literal)
+            .map(str::to_string),
+        crate::model::node::ENode::Output { .. }
+        | crate::model::node::ENode::Tunnel { .. }
+        | crate::model::node::ENode::Match { .. } => {
+            crate::infer::incoming_anchor_literal(flat_graph, input_anchor, known)
+        }
+        // Everything else has no input anchor to draw.
+        _ => None,
+    }
+}
+
+/// Whether an edge's strand is a line where it leaves and where it lands —
+/// the two shapes the ribbon between them has to join.
+///
+/// `leaf` and `source_value` are what the source row is drawn from, `landing`
+/// the row at the target that admits the strand and the target's own
+/// `input_anchor_value`. Each end is asked `leaf_is_drawn_as_line` of its own
+/// row, so a strand meets every row in the shape the row is drawn in, and the
+/// ribbon becomes the one shape from the other over its length (Kap. 3.2.3:
+/// *„the thin line broadens into the full band over the course of the
+/// edge"*).
+///
+/// The shape is asked per strand and of nothing but its own two rows. Several
+/// literals landing on one band therefore each open on their own, and lie on
+/// top of each other where they arrive — there is no shared stretch where they
+/// first meet and then open together, because nothing in the graph stands at
+/// that meeting point.
+///
+/// With no `landing` — a strand no row there accepts, which stops short of
+/// the anchor — the strand *„keeps its shape and its Y level"*, so it ends the
+/// way it began.
+///
+/// The other direction, a band narrowing into a line, no wired edge can
+/// draw: a base type is admitted only by a row of the base type, and such a
+/// row shows a value only when the anchor that feeds it sends one — which is
+/// this strand's own source, and that would have made it a line already. A
+/// draft can, when it is aimed at an input something else still feeds, and it
+/// is answered the same way: the strand meets the row as the row is drawn.
+pub fn strand_ends_as_line(
+    leaf: &crate::infer::EType,
+    source_value: Option<&str>,
+    landing: Option<(&crate::infer::EType, Option<&str>)>,
+) -> (bool, bool) {
+    let leaves_as_line = leaf_is_drawn_as_line(leaf, source_value);
+    let lands_as_line = landing.map_or(leaves_as_line, |(row, target_value)| {
+        leaf_is_drawn_as_line(row, target_value)
+    });
+    (leaves_as_line, lands_as_line)
+}
+
 /// The face of an anchor's band that faces the node body — the far face of an
 /// input, the near face of an output.
 ///
@@ -1302,14 +1376,14 @@ fn declared_type_cell(
     span: Span,
     lettering: Lettering,
 ) -> (Vec<RenderStrand>, Vec<RenderObject>) {
-    let eval_type = r#type
-        .map(crate::infer::graph_type_to_eval_type)
+    let etype = r#type
+        .map(crate::infer::from_model_type)
         .unwrap_or(crate::infer::EType::Pending);
     let literal = r#type.and_then(crate::layout::value_of_etype);
     // No `taken`: a declared cell says what the program asks for, and a run
     // narrows what *arrives*, never what was asked.
     let strands = build_anchor_strands(
-        &eval_type,
+        &etype,
         literal.as_deref(),
         None,
         cell_center,
@@ -1414,9 +1488,9 @@ pub fn layoutnode_to_rendernode(
             // `Pending` while nothing is declared, the way an unchosen arm or
             // cast target is: the node is drawn grey and says so rather than
             // wearing a type nobody gave it.
-            let output_eval_type = r#type
+            let output_etype = r#type
                 .as_ref()
-                .map(|t| crate::infer::base_type_of(&crate::infer::graph_type_to_eval_type(t)))
+                .map(|t| crate::infer::base_type_of(&crate::infer::from_model_type(t)))
                 .unwrap_or(crate::infer::EType::Pending);
             let output_value = crate::infer::anchor_literal(flat_graph, output_anchor, known);
             // An `Input` has no input in the graph — it *is* where a value comes
@@ -1457,7 +1531,7 @@ pub fn layoutnode_to_rendernode(
             // having read it — there is nothing here for an edge to reach.
             let offered = known.offered_at(&layout_node.node_id);
             let input_strands = build_anchor_strands(
-                &output_eval_type,
+                &output_etype,
                 offered.and_then(crate::infer::leaf_literal),
                 offered,
                 input_world,
@@ -1494,7 +1568,7 @@ pub fn layoutnode_to_rendernode(
             // strand of that type wears. It used to have to force the alpha
             // back to 1.0 here, because strands were translucent and a body is
             // not; strands are opaque now, so the two agree by construction.
-            let body_color = strand_color(&output_eval_type);
+            let body_color = strand_color(&output_etype);
             // The type the Input declares, on the cell that declares it — the
             // same band a Pattern's arm and a TypeCast's target wear, drawn by
             // the same helper, because it is the same act: a type hung on a
@@ -1583,7 +1657,7 @@ pub fn layoutnode_to_rendernode(
                     RenderAnchor {
                         pick_center: output_world,
                         strands: build_anchor_strands(
-                            &output_eval_type,
+                            &output_etype,
                             output_value.as_deref(),
                             // An Input declares one leaf, so there is no second
                             // row a run could drop — and the literal beside it
@@ -1617,9 +1691,9 @@ pub fn layoutnode_to_rendernode(
         } => {
             let body_world = cell(0, 0, 0);
             let output_world = cell(0, 0, 1);
-            let output_eval_type = crate::infer::graph_type_to_eval_type(r#type);
+            let output_etype = crate::infer::from_model_type(r#type);
             let output_value = crate::layout::value_of_etype(r#type);
-            let color = strand_color(&output_eval_type);
+            let color = strand_color(&output_etype);
             // The half of the body cell that faces the anchor, so the segment
             // continues the value line the anchor draws into its own half
             // (`build_anchor_strands`) and the two meet exactly at the cell
@@ -1666,7 +1740,7 @@ pub fn layoutnode_to_rendernode(
                     RenderAnchor {
                         pick_center: output_world,
                         strands: build_anchor_strands(
-                            &output_eval_type,
+                            &output_etype,
                             output_value.as_deref(),
                             // A Constant declares one leaf and is its own
                             // value, so a run neither drops a row here nor
@@ -1708,16 +1782,16 @@ pub fn layoutnode_to_rendernode(
             // this anchor grows is the row a strand is aimed at. Nothing falls back to
             // the declared type here: what the cast will produce is a question
             // about what arrives, not about what it aims at.
-            let output_eval_type =
+            let output_etype =
                 crate::infer::anchor_type(flat_graph, output_anchor, function_declarations)
                     .unwrap_or(crate::infer::EType::Pending);
-            let input_eval_type =
+            let input_etype =
                 crate::infer::incoming_anchor_type(flat_graph, input_anchor, function_declarations);
             let elim_value = r#type.as_ref().and_then(crate::layout::value_of_etype);
             // Built before the target cell, because whether that cell speaks
             // depends on whether this one does.
             let output_anchor_render = typed_anchor(
-                &output_eval_type,
+                &output_etype,
                 elim_value.as_deref(),
                 known.at_output(flat_graph, output_anchor),
                 output_world,
@@ -1752,7 +1826,7 @@ pub fn layoutnode_to_rendernode(
                 anchors: std::collections::HashMap::from([
                     (
                         input_anchor.clone(),
-                        match input_eval_type {
+                        match input_etype {
                             // A typecast constrains nothing, so its input shows
                             // whatever arrives — and a neutral body when idle.
                             Some(t) => {
@@ -1764,7 +1838,7 @@ pub fn layoutnode_to_rendernode(
                                 let taken = known.at_input(flat_graph, input_anchor);
                                 typed_anchor(
                                     &t,
-                                    taken.and_then(crate::infer::leaf_literal),
+                                    input_anchor_value(flat_graph, input_anchor, known).as_deref(),
                                     taken,
                                     input_world,
                                     true,
@@ -2065,7 +2139,7 @@ pub fn layoutnode_to_rendernode(
                             match shown {
                                 Some(t) => typed_anchor(
                                     &t,
-                                    arriving.and_then(crate::infer::leaf_literal),
+                                    input_anchor_value(flat_graph, anchor_id, known).as_deref(),
                                     arriving,
                                     input_world,
                                     true,
@@ -2154,8 +2228,7 @@ pub fn layoutnode_to_rendernode(
             // is drawn as the value. So the literal is read off the anchor
             // upstream, the one that does own it, and the Output shows what
             // actually arrived rather than the shape of what might have.
-            let incoming_value =
-                crate::infer::incoming_anchor_literal(flat_graph, input_anchor, known);
+            let incoming_value = input_anchor_value(flat_graph, input_anchor, known);
             // The Output's own anchor says nothing in words. Whatever reaches it
             // was already named by the anchor it left — an Output adds no step, it
             // only ends one — and inside a branch it stands two cells from the
@@ -2267,7 +2340,7 @@ pub fn layoutnode_to_rendernode(
             let output_world = cell(0, 0, 0);
             // Both type and literal come from the owning Pattern, so the
             // BranchInput shows exactly what its arm matched.
-            let output_eval_type =
+            let output_etype =
                 crate::infer::anchor_type(flat_graph, output_anchor, function_declarations)
                     .unwrap_or(crate::infer::EType::Pending);
             let output_value = crate::infer::anchor_literal(flat_graph, output_anchor, known);
@@ -2276,7 +2349,7 @@ pub fn layoutnode_to_rendernode(
                 anchors: std::collections::HashMap::from([(
                     output_anchor.clone(),
                     typed_anchor(
-                        &output_eval_type,
+                        &output_etype,
                         output_value.as_deref(),
                         known.at_output(flat_graph, output_anchor),
                         output_world,
@@ -2313,17 +2386,16 @@ pub fn layoutnode_to_rendernode(
             // so asking the graph would be the long way round to the field
             // that is right here. `Pending` while nothing is declared, drawn
             // grey the way an unchosen cast target is.
-            let eval_type = r#type
+            let etype = r#type
                 .as_ref()
-                .map(crate::infer::graph_type_to_eval_type)
+                .map(crate::infer::from_model_type)
                 .unwrap_or(crate::infer::EType::Pending);
             // Two questions and not one, now that the two bands stand for two
             // moments: what is waiting at the input, and what has left the
             // output. A Tunnel's own declaration pins no literal — it is
             // always a base type — so both stay empty until a run fills them,
             // and then they fill one step apart.
-            let incoming_value =
-                crate::infer::incoming_anchor_literal(flat_graph, input_anchor, known);
+            let incoming_value = input_anchor_value(flat_graph, input_anchor, known);
             let outgoing_value = crate::infer::anchor_literal(flat_graph, output_anchor, known);
             // The declared type on the cell that declares it, filling the
             // cell's whole depth: this one is not an anchor hanging off a
@@ -2345,7 +2417,7 @@ pub fn layoutnode_to_rendernode(
                     (
                         input_anchor.clone(),
                         typed_anchor(
-                            &eval_type,
+                            &etype,
                             incoming_value.as_deref(),
                             // What *arrives*, which is one step ahead of what
                             // the Tunnel has handed on — and the step between
@@ -2360,7 +2432,7 @@ pub fn layoutnode_to_rendernode(
                     (
                         output_anchor.clone(),
                         typed_anchor(
-                            &eval_type,
+                            &etype,
                             outgoing_value.as_deref(),
                             known.at_output(flat_graph, output_anchor),
                             output_world,
@@ -2393,13 +2465,12 @@ pub fn layoutnode_to_rendernode(
             // decides the shape the arms are joined to: a value arriving at a
             // Match is a line, and an arm that accepts a whole type is a band,
             // which is what makes the link between them widen along its length.
-            let incoming_value =
-                crate::infer::incoming_anchor_literal(flat_graph, input_anchor, known);
+            let incoming_value = input_anchor_value(flat_graph, input_anchor, known);
             // The output owns its own cell directly behind the deepest branch;
             // `match_output_z` decides which one. Its type is the union of the
             // branch types, or `Pending` while the inferer cannot decide it.
             let out_world = cell(0, 0, layout_graph.match_output_z(patterns));
-            let output_eval_type =
+            let output_etype =
                 crate::infer::anchor_type(flat_graph, output_anchor, function_declarations)
                     .unwrap_or(crate::infer::EType::Pending);
             RenderNode {
@@ -2426,7 +2497,7 @@ pub fn layoutnode_to_rendernode(
                     (
                         output_anchor.clone(),
                         typed_anchor(
-                            &output_eval_type,
+                            &output_etype,
                             crate::infer::anchor_literal(flat_graph, output_anchor, known)
                                 .as_deref(),
                             known.at_output(flat_graph, output_anchor),
@@ -2515,6 +2586,56 @@ mod tests {
             string("b"),
         ];
         assert_eq!(stacked(shuffled), expected);
+    }
+
+    /// §5 of `todo.md`: a literal running into a row of its base type leaves as
+    /// a line and arrives as a band, and every other strand keeps one shape.
+    #[test]
+    fn strand_opens_where_a_literal_meets_its_base_type() {
+        let integer = crate::infer::EType::Int(None);
+        let ends = super::strand_ends_as_line;
+
+        // `3` and `5` into one parameter's `Integer` band: each opens on its
+        // own, into the same band.
+        assert_eq!(
+            ends(&int("3"), Some("3"), Some((&integer, None))),
+            (true, false)
+        );
+        assert_eq!(
+            ends(&int("5"), Some("5"), Some((&integer, None))),
+            (true, false)
+        );
+        // A Tunnel shows the `3` that arrives, so its row is a line already.
+        assert_eq!(
+            ends(&int("3"), Some("3"), Some((&integer, Some("3")))),
+            (true, true),
+        );
+        // A literal onto its own literal row, a type onto its own type, and
+        // `none` onto the `none` row of a `Char|None`.
+        assert_eq!(
+            ends(&int("1"), Some("1"), Some((&int("1"), None))),
+            (true, true)
+        );
+        assert_eq!(ends(&integer, None, Some((&integer, None))), (false, false));
+        assert_eq!(
+            ends(
+                &crate::infer::EType::None,
+                None,
+                Some((&crate::infer::EType::None, None)),
+            ),
+            (true, true),
+        );
+        // A strand nothing accepts ends the way it began.
+        assert_eq!(ends(&int("3"), Some("3"), None), (true, true));
+        assert_eq!(ends(&integer, None, None), (false, false));
+        // A band onto a row that shows a value narrows instead. No wired edge
+        // can do it — what a row shows is what its own source sends — but a
+        // draft aimed at an input someone else feeds meets that input as it is
+        // drawn.
+        assert_eq!(
+            ends(&integer, None, Some((&integer, Some("3")))),
+            (false, true),
+        );
     }
 
     /// An `Integer` is a number and not its spelling: `10` stands above `9`,

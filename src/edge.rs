@@ -1,4 +1,3 @@
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -7,8 +6,6 @@ use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::*;
 use bevy::shader::ShaderRef;
-
-use crate::infer::EType;
 
 /// Mesh height of a ribbon drawn as a hairline. The band itself is invisible in
 /// that mode (see `edge_band.wgsl`), so this is not a height that is *seen* —
@@ -109,13 +106,13 @@ pub enum LeafKind {
 
 /// Map an `EType` leaf to its `LeafKind`. Sum types and unsupported variants
 /// return `None`.
-pub fn leaf_kind_of(t: &EType) -> Option<LeafKind> {
+pub fn leaf_kind_of(t: &crate::infer::EType) -> Option<LeafKind> {
     match t {
-        EType::Bool(..) => Some(LeafKind::Bool),
-        EType::Char(..) => Some(LeafKind::Char),
-        EType::Int(..) => Some(LeafKind::Int),
-        EType::String(..) => Some(LeafKind::String),
-        EType::None => Some(LeafKind::None),
+        crate::infer::EType::Bool(..) => Some(LeafKind::Bool),
+        crate::infer::EType::Char(..) => Some(LeafKind::Char),
+        crate::infer::EType::Int(..) => Some(LeafKind::Int),
+        crate::infer::EType::String(..) => Some(LeafKind::String),
+        crate::infer::EType::None => Some(LeafKind::None),
         _ => None,
     }
 }
@@ -295,25 +292,6 @@ pub fn build_tapered_ribbon_mesh(
     (mesh, arc_total)
 }
 
-/// Ribbon of constant `height`, centred on a `y_start` → `y_end` ramp. What an
-/// ordinary graph edge is drawn as, where both ends wear the same shape.
-///
-/// Hands back the arc length alongside the mesh, exactly as
-/// `build_tapered_ribbon_mesh` does. It used to drop it, on the grounds that
-/// an edge whose two ends agree has nothing to interpolate — but `uv.x` is
-/// measured in world units and the shader divides by this to know where along
-/// the ribbon it is, so a stand-in number is a stand-in position, and the
-/// moment anything else reads `along` the lie is drawn.
-pub fn build_ribbon_mesh(curve: &EdgeCurve, y_start: f32, y_end: f32, height: f32) -> (Mesh, f32) {
-    let half = height * 0.5;
-    let end_at = |y: f32| RibbonEnd {
-        y_top: y + half,
-        y_bottom: y - half,
-        line_mode: 0.0,
-    };
-    build_tapered_ribbon_mesh(curve, &end_at(y_start), &end_at(y_end))
-}
-
 pub const EDGE_SHADER_HANDLE: Handle<Shader> = uuid_handle!("45444745-0000-4000-8000-000000000001");
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -350,8 +328,10 @@ pub struct EdgeMaterial {
     ///
     /// It varies along the ribbon rather than being one value per edge because
     /// a value flowing into a Match arrives as a line and leaves the arm that
-    /// accepts its whole type as a band. The two ends genuinely wear different
-    /// shapes, and the strand between them has to become one from the other.
+    /// accepts its whole type as a band — and an edge carrying a literal into
+    /// a row of its base type does the same. The two ends genuinely wear
+    /// different shapes, and the strand between them has to become one from
+    /// the other.
     ///
     /// *Become*, over the whole length. The shader reads this as the width to
     /// draw rather than as a choice between two of them — see `half_height` in
@@ -365,8 +345,9 @@ pub struct EdgeMaterial {
     /// other end is half the ribbon, which is the whole of it.
     #[uniform(0)]
     pub line_half_thickness: f32,
-    /// Coverage style at the ribbon's end. Equal to `line_mode_start` for an
-    /// ordinary edge, whose two ends are the same shape.
+    /// Coverage style at the ribbon's end. Equal to `line_mode_start` for
+    /// every strand whose two rows are drawn in the same shape, which is most
+    /// of them — see `render::strand_ends_as_line`.
     #[uniform(0)]
     pub line_mode_end: f32,
     /// World height of the ribbon at its start, from `RibbonEnd::height`.
@@ -379,7 +360,9 @@ pub struct EdgeMaterial {
     #[uniform(0)]
     pub height_start: f32,
     /// World height of the ribbon at its end. Equal to `height_start` for an
-    /// ordinary edge, which is built at a constant height.
+    /// edge's strand whose two rows wear the same shape, since an edge always
+    /// takes a whole row; a link can still part the two at equal line modes,
+    /// by claiming only a share of the band at one end.
     #[uniform(0)]
     pub height_end: f32,
     /// Total arc length of the ribbon in world units — what `uv.x` is divided
@@ -519,7 +502,7 @@ const FACE_TEX_CELL_PX: u32 = 128;
 /// `FaceBackground::flat`, which samples the same everywhere and costs the same
 /// two mixes.
 pub fn rasterize_face_text(
-    font: &FontRef<'_>,
+    font: &ab_glyph::FontRef<'_>,
     text: &str,
     cells: u32,
     background: &crate::render::FaceBackground,
@@ -570,27 +553,27 @@ pub fn rasterize_face_text(
     // against its em square — for this face that is 1.32 em — so the size that
     // makes one advance a third of a cell is measured off the font rather than
     // derived from a nominal em size.
-    let unit = font.as_scaled(PxScale::from(1.0));
-    let unit_advance = unit.h_advance(unit.font.glyph_id('0'));
-    let px = PxScale::from(if unit_advance > 0.0 {
+    let unit = ab_glyph::Font::as_scaled(font, ab_glyph::PxScale::from(1.0));
+    let unit_advance =
+        ab_glyph::ScaleFont::h_advance(&unit, ab_glyph::Font::glyph_id(unit.font, '0'));
+    let px = ab_glyph::PxScale::from(if unit_advance > 0.0 {
         pitch / unit_advance
     } else {
         pitch
     });
-    let scaled = font.as_scaled(px);
-    let baseline_y =
-        scaled.ascent() + (FACE_TEX_CELL_PX as f32 - (scaled.ascent() - scaled.descent())) * 0.5;
+    let scaled = ab_glyph::Font::as_scaled(font, px);
+    let ascent = ab_glyph::ScaleFont::ascent(&scaled);
+    let descent = ab_glyph::ScaleFont::descent(&scaled);
+    let baseline_y = ascent + (FACE_TEX_CELL_PX as f32 - (ascent - descent)) * 0.5;
     // The body is a whole number of cells, so the room the name does not fill
     // is split between its two ends rather than hung off one of them.
     let used = text.chars().count() as f32 * pitch;
     let mut pen_x = (w as f32 - used) * 0.5;
 
     for c in text.chars() {
-        let glyph = scaled
-            .font
-            .glyph_id(c)
+        let glyph = ab_glyph::Font::glyph_id(scaled.font, c)
             .with_scale_and_position(px, ab_glyph::point(pen_x, baseline_y));
-        if let Some(outline) = font.outline_glyph(glyph) {
+        if let Some(outline) = ab_glyph::Font::outline_glyph(font, glyph) {
             let bounds = outline.px_bounds();
             outline.draw(|gx, gy, ink| {
                 let px_x = gx as i32 + bounds.min.x as i32;

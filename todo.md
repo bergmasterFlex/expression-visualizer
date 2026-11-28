@@ -194,7 +194,7 @@ wie bei §11. **Seit dem Fix stimmt er:** die Tür hält die Invariante, E6 ist 
 
 ---
 
-## 3. Die Z-Monotonie der Anordnung wird nicht erzwungen
+## 3. ~~Die Z-Monotonie der Anordnung wird nicht erzwungen~~ — erledigt
 
 Kap. 3.2.1: *„A node lies at a higher Z than every node whose result it consumes, directly or
 indirectly."* Das steht dort als Regel, die ein Layout **erfüllen muss**.
@@ -241,7 +241,7 @@ noch monoton, aber rückwärts, und das Bild behauptet eine Auswertungsreihenfol
       erzwingt ihn: Settle mit `Flow::Kept`, die Konsumenten gehen mit (`ArmedShove`,
       `Refusal::Flow`). Jede andere Taste lässt die Vormerkung fallen (`disarm_shove`). Auch
       erzwungen bleibt er an das Volumen gebunden.
-- [ ] Zusammen mit (1) denken: beide sind Verweigerungen an der Tür, und beide brauchen dieselbe
+- [x] Zusammen mit (1) denken: beide sind Verweigerungen an der Tür, und beide brauchen dieselbe
       Antwort darauf, wie eine stille Verweigerung dem Benutzer mitgeteilt wird. Heute ist eine
       verweigerte Verschiebung still (`LayoutGraph::move_node_delta`, *„Silently, because it is a
       refusal and not an anomaly"*) — das trägt, solange es selten ist, und wird fragwürdig, wenn
@@ -250,6 +250,31 @@ noch monoton, aber rückwärts, und das Bild behauptet eine Auswertungsreihenfol
       sichtbar, weil das Ziel nicht aufleuchtet; beim Shove nicht.
       **Stand 2026-11-17:** die Z-Ordnung spricht jetzt — nach ihrer Verweigerung bietet die
       Key-Bar die zweite Taste an (`Ctrl+same again`). Volumen und Footprint sind weiterhin still.
+      **Erledigt am 2026-11-28.** Alle drei sprechen jetzt: die Z-Ordnung über die Key-Bar, weil sie
+      eine Taste anzubieten hat, Volumen und Footprint als **Notice** über dem Run-Panel (siehe
+      unten, *Nachtrag*). Ein Erzwingen gibt es
+      für die beiden neuen nicht — was an ihnen vorbeikommt, ist Platz, und den macht man in INSERT.
+      Den Grund kennt nur das Layout, also gibt es ihn zurück, statt dass `main.rs` ihn aus einem
+      unveränderten Layout erraten müsste: `layout::Blocked { Volume, Room }`.
+      `move_node_delta` liefert `Blocked::Volume`, wenn eine Fläche des Volumens den Zug weggenommen
+      hat — Ursprung, ferne Ecke, Eingangs- und Output-Reihe in Z —, aber nicht, wenn es der Pin
+      des Knotentyps war (ein Input, der seine Reihe hält, hält eine Regel seiner Art). Die beiden
+      Prüfungen nach dem Settle fasst `LayoutGraph::blocked()` zusammen, `within_extent` vor
+      `footprints_settled`; `Refusal::Room` ist dafür `Refusal::Blocked(_)` geworden. Ein erzwungener
+      Shove, der trotzdem an der Z-Ordnung scheitert, meldet `Room`: er scheitert nur dort, wo für
+      die Konsumenten kein Platz bleibt. Die `debug!`-Zeile bleibt. Tests
+      `move_reports_the_volume` und `blocked_tells_the_volume_from_room`.
+      **Nachtrag 2026-11-28 (der Autor): keine Key-Bar-Zeilen, sondern Notices.** Zuerst standen
+      die beiden als Readout-Zeilen `blocked` · … in `BINDINGS` — aber die Key-Bar ist eine
+      Tabelle von Tasten, und eine Zeile ohne Taste ist ein Satz in der falschen Form. Jetzt:
+      `Notices` (Resource) und `sync_notices` zeichnen Textzeilen auf das Dach des Run-Panels, die
+      neueste unten, die älteren schiebt sie hoch; jede steht 20 s und blendet in den letzten 6 s
+      aus (`NOTICE_LIFETIME_SECONDS`, `NOTICE_FADE_SECONDS`), höchstens fünf auf einmal. Dieselbe
+      Meldung direkt hintereinander wird gezählt (`… (×3)`) und startet ihre Uhr neu, statt den
+      Stapel zu füllen. Texte: *Shove blocked at the volume edge — open room in INSERT* und
+      *Shove blocked: no room — what it pushes cannot give way* (`blocked_notice`). Das Key-Panel
+      rechnet die Höhe des Stapels von seinem Platz ab. `PickState::blocked`,
+      `keymap::Context::blocked` und die beiden Readout-Zeilen sind wieder weg.
 
 ---
 
@@ -311,13 +336,33 @@ und `build_tapered_ribbon_mesh` baut die passende Geometrie. Es wird im Kantenla
 
 ### Zu tun
 
-- [ ] Im Kantenlauf `build_tapered_ribbon_mesh` benutzen, wenn Quellzeile und Zielzeile
+- [x] Im Kantenlauf `build_tapered_ribbon_mesh` benutzen, wenn Quellzeile und Zielzeile
       unterschiedliche Formen haben (Linie → Band), und `line_mode_start`/`line_mode_end`
       entsprechend besetzen.
+      → **Erledigt am 2026-11-28.** `spawn_edge_strands` baut jeden Strang jetzt aus zwei
+      `whole_row_end`s und `build_tapered_ribbon_mesh`, wie die Struktur-Verbindungen.
+      Welche Form jedes Ende hat, entscheidet `render::strand_ends_as_line`: beide Enden fragen
+      `leaf_is_drawn_as_line` von *ihrer* Zeile — die Quelle mit `anchor_literal`, das Ziel mit
+      dem neuen `render::input_anchor_value`, über das jetzt auch die fünf Eingangsanker in
+      `layoutnode_to_rendernode` gezeichnet werden, damit Strang und Zeile dieselbe Antwort
+      lesen. Ein Strang mit Lücke behält seine Form. `edge::build_ribbon_mesh` ist weg, es hatte
+      keinen Aufrufer mehr. Gleich geformte Kanten sehen aus wie vorher.
+      Band → Linie kann bei einer verdrahteten Kante nicht vorkommen (ein Basistyp landet nur auf
+      einer Basistyp-Zeile, und die zeigt einen Wert nur, wenn ihre Quelle einen schickt — dann
+      wäre schon der Strang eine Linie). Nur ein Draft auf einen Eingang, den noch etwas anderes
+      speist, kann es; er wird gleich behandelt und verjüngt sich auf die Linie, die dort steht.
 - [ ] Prüfen, was das für den Fall *mehrere Literale in dasselbe Band* heisst: laufen dann zwei
       sich öffnende Stränge übereinander? Falls ja, ist entweder die Regel in 3.2.3 gemeint als
       „sie treffen sich am Band und öffnen gemeinsam", oder sie braucht dort einen Halbsatz.
       **Erst am Bild entscheiden, dann schreiben.**
+      → Entschieden: **jeder Strang öffnet selbst, am Ziel deckungsgleich.** Laufen `3` und `5`
+      in dasselbe `Integer`-Band, verbreitert sich jede Kante für sich, und am Ziel liegen beide
+      als volles Band übereinander; es gibt kein gemeinsames Stück. Gezeichnet ist es so, aber
+      noch nicht angeschaut — **am Bild beurteilen** (z. B. ein Match mit `1|2`-Ausgang in einen
+      `Integer`-Parameter oder in einen Tunnel). Achten auf: Flackern, wo die beiden Bänder
+      deckungsgleich sind und nur eines vom Hop weiss gemalt wird; und bei ausgeblendeten
+      Scopes (`opacity < 1`, geblendet), ob die Überlagerung dichter wirkt als ein Band. Danach
+      den Halbsatz in 3.2.3 schreiben.
 
 ---
 
@@ -451,13 +496,15 @@ die Kanonizität des Layouts (§6) wackliger, als sie sein müsste.
 
 ## 8. Kleinkram, aufgelaufen beim Gegenlesen
 
-- [ ] `EType::SumType` vergleicht in `types_match` (`src/infer.rs:1231`) **paarweise in
+- [x] `EType::SumType` vergleicht in `types_match` (`src/infer.rs:1231`) **paarweise in
       Reihenfolge**, also sind `Integer|None` und `None|Integer` nicht gleich. In der Praxis
       baut nur `or_none` und `normalize_leaves` Summen, also ist die Ordnung faktisch kanonisch —
       aber es ist eine Falle, die beim nächsten Aufrufer zuschnappt.
+      → Erledigt am 2026-11-28: `types_match` paart die Glieder jetzt eins zu eins in beliebiger
+      Reihenfolge (Multimenge). Test: `infer::tests::sum_types_match_in_any_order`.
 - [ ] `FunctionDeclarationId` ist der Zeilenindex im Katalog (`src/model/function_declaration.rs:31`),
       also nur unter Anhängen stabil. Wird irgendwann serialisiert, muss es ein Name sein.
-- [ ] **Das `E`-Präfix ist keine Konvention, sondern eine Familie — entscheiden, ob das so
+- [x] **Das `E`-Präfix ist keine Konvention, sondern eine Familie — entscheiden, ob das so
       bleiben soll.** Gezählt am 2026-09-23: von 31 Enums tragen **fünf** ein `E`-Präfix —
       `ENode` (`src/model/node.rs:21`), `EAnchor` (`src/model/anchor.rs:20`), `EType`
       **zweimal** (`src/model/type.rs:11` und `src/infer.rs:14`) und `EValue`
@@ -477,6 +524,19 @@ die Kanonizität des Layouts (§6) wackliger, als sie sein müsste.
       in `model::r#type` und in `infer`, mit verschiedenen Varianten und einer Einbahn-Brücke
       (`infer::graph_type_to_eval_type`). Zwei gleichnamige Typen in einem Crate sind eine
       Falle, ganz gleich wie das Präfix ausgeht.
+      → **Entschieden am 2026-11-28 (der Autor): der Namespace ist die Doku.** Das `E` bleibt die
+      Familie „Typen der Sprache“, `CellRole` bleibt ohne. Beide `EType` behalten ihren Namen,
+      weil der Pfad sie trennt — `model::r#type::EType` ist, was ein Knoten **deklariert**,
+      `infer::EType` das Vokabular der Typregeln (dazu Summe und `Pending`), in dem Signaturen,
+      Werte und Stränge sprechen. Damit das trägt, darf keiner von beiden importiert werden:
+      - `src/edge.rs` hatte die einzigen zwei Nicht-Bevy-Imports (`use crate::infer::EType`,
+        `use ab_glyph::{…}`) — beide gestrichen, alles voll qualifiziert, die `ab_glyph`-Traits
+        in UFCS (`ab_glyph::Font::as_scaled(font, …)`).
+      - Was dem Namespace widersprach, war die Brücke: `graph_type_to_eval_type` nannte einen
+        dritten Typ („eval type“), den es nicht gibt — der Evaluator hat `EValue`. Heisst jetzt
+        `infer::from_model_type`; die `eval_type`-Locals in `render.rs` heissen `etype`.
+      - Der Doc-Kommentar von `infer::EType` sagt jetzt, warum es zwei gibt und wie man sie
+        auseinanderhält.
 - [x] Die drei harten Schleifendeckel (`0..128` in `settle_footprints` und in `move_node_delta`,
       `MAX_WALK_STEPS` beim Strahl) stehen begründet da und bleiben. Nachgesehen am 26.09., nachdem
       §1 das Volumen zu einer echten Schranke gemacht hat: der Deckel in `settle_footprints` ist
@@ -751,7 +811,12 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 12. `State::trace` wird von niemandem gelesen, und ein Doc-Kommentar behauptet das Gegenteil
+## 12. ~~`State::trace` wird von niemandem gelesen, und ein Doc-Kommentar behauptet das Gegenteil~~ — erledigt
+
+  **Erledigt am 2026-11-28: Kommentar zurückgenommen.** `lint.rs` nennt für `Severity::Note` nur
+  noch den `CastKind::Partial`-Cast als Quelle. `State::trace` bleibt als Datenstruktur mit
+  denselben Invarianten; einen Verbraucher gibt es weiterhin nicht, und das behauptet jetzt auch
+  kein Kommentar mehr.
 
   **Gefunden am 2026-10-12** beim §3.3-Durchgang der Arbeit. Kein Widerspruch zu einem Satz der
   Arbeit — als Datenstruktur ist der Trace vorhanden und korrekt. Was fehlt, ist jeder Verbraucher.
@@ -781,11 +846,11 @@ um den Kasten in der Abbildung lesen zu können.
 
   ### Zu tun
 
-  - [ ] Entweder den Grund am Knoten anzeigen, wenn der Caret darauf steht — das ist, was
+  - [x] Entweder den Grund am Knoten anzeigen, wenn der Caret darauf steht — das ist, was
         `lint.rs:55--61` behauptet und was die Severity `Info` dort vorbereitet —, oder den
         Kommentar zurücknehmen. Beides ist vertretbar; **beides unverändert zu lassen, ist es
         nicht**, weil der Kommentar sonst die nächste Person in die Irre führt.
-  - [ ] Falls angezeigt wird: die Arbeit verlangt nichts darüber — seit §3.3.4 gestrichen ist, gar
+  - [x] ~~Falls angezeigt wird:~~ Hinfällig, es wird nicht angezeigt. die Arbeit verlangt nichts darüber — seit §3.3.4 gestrichen ist, gar
         nichts mehr —, also ist es eine freie Implementierungsentscheidung und kein Nachziehen.
 
   **Nachtrag 2026-10-12: die Arbeit zeigt `trace` nicht mehr.** Das Listing in
@@ -822,7 +887,27 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 14. Zwei Edits mutieren den gespeicherten Knoten an Ort und Stelle
+## 14. ~~Zwei Edits mutieren den gespeicherten Knoten an Ort und Stelle~~ — erledigt
+
+  **Erledigt am 2026-11-28.** Beide Edits sind jetzt Builder auf `LayoutGraph` mit `&self ->
+  Option<Self>`, wie `plus_arm_row`: `with_node_type` und `with_input_name` (`src/layout.rs`) bauen
+  den Knoten aus den übrigen Feldern des alten neu und schreiben ihn über
+  `with_node_replaced_anywhere`, das rekursiv durch alle `sub_layouts` geht und in jedem Graphen
+  `ExprGraph::with_node_replaced` aufruft — ein Knoten in einem Zweig wird also ebenso erreicht wie
+  vorher über `find_node_graph_mut`. `None` heisst wie vorher: kein solcher Knoten, oder einer ohne
+  Typ bzw. ohne Namen. `set_node_type` und `set_input_name` in `main.rs` (der Text hier nennt die
+  zweite noch `set_source_name`) setzen nur noch den neuen Baum ein und rufen `resettle`, genau wie
+  die Aufrufer der `plus_*`-Builder; ihre Signatur und ihr Rückgabewert sind gleich geblieben,
+  darum ändern sich weder `apply_prompt_action` noch `example.rs`. `find_node_graph_mut` hatte
+  danach keinen Aufrufer mehr und ist gelöscht; der Doc-Kommentar von `find_node_graph` sagt, warum
+  es keinen `_mut`-Zwilling gibt. Test: `layout::tests::retyping_returns_a_new_tree` (der neue Baum
+  trägt den Typ, der alte nicht).
+
+  **[!] „Strukturell unmöglich" nur mit Einschränkung:** `root_graph_mut` und `resolve_context_mut`
+  bleiben, aber beide werden nur benutzt, um einen ganzen Scope durch das Ergebnis eines Builders zu
+  ersetzen (`*target = new_layout`), nicht um in einen Knoten zu schreiben. Und die Felder von
+  `LayoutGraph` und `ExprGraph` sind `pub`, ein `nodes.get_mut` bleibt also möglich — es gibt nur
+  keine Stelle mehr, die es tut.
 
   **Gefunden am 2026-10-12, beim Durchgang durch Kapitel 4.** Die Arbeit sagt in §4.3 zwei Dinge,
   und beide sind heute falsch:
@@ -855,16 +940,22 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-  - [ ] `set_node_type` und `set_source_name` auf `&self -> Self` umstellen und über
+  - [x] `set_node_type` und `set_source_name` auf `&self -> Self` umstellen und über
         `with_node_replaced` schreiben, wie die sieben `plus_*`-Builder es tun.
-  - [ ] Danach `find_node_graph_mut` prüfen: braucht sie keine andere Stelle mehr, fällt sie weg —
+  - [x] Danach `find_node_graph_mut` prüfen: braucht sie keine andere Stelle mehr, fällt sie weg —
         und mit ihr der einzige `_mut`-Zugang zum gespeicherten Graphen, was den Fehler
         strukturell unmöglich macht statt ihn nur zu beheben. Dasselbe Muster, mit dem
         `incoming_edge` seine Invariante hält.
 
 ---
 
-## 15. Der Doc-Kommentar von `depth_cue.rs` begründet sich mit der Nicht-Default-Projektion
+## 15. ~~Der Doc-Kommentar von `depth_cue.rs` begründet sich mit der Nicht-Default-Projektion~~ — erledigt
+
+  **Erledigt am 2026-11-28.** `04:180` begründet jetzt: die Konvergenz ordnet eine lange
+  Kantenstrecke, trennt aber nicht zwei Flächen, die sich an einem Punkt auf dem Schirm
+  überlappen — das übernimmt die Abdunklung, zusätzlich und nicht statt. Der Kopf von
+  `depth_cue.rs` trägt dieselbe Begründung und nennt die orthographische Option als den Fall ganz
+  ohne Konvergenz.
 
   **Gefunden am 2026-10-12.** `depth_cue.rs:5--8` rechtfertigt den Tiefen-Pass so:
 
@@ -904,10 +995,10 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-  - [ ] **In `04:180` den begründenden Halbsatz ergänzen**: die Konvergenz ist bewusst schwach, weil
+  - [x] **In `04:180` den begründenden Halbsatz ergänzen**: die Konvergenz ist bewusst schwach, weil
         sie eine lange Kantenstrecke ordnet und nicht zwei Flächen trennt, die sich an einem Punkt
         auf dem Schirm überlappen. **Änderung an der Arbeit, nicht am Code.**
-  - [ ] Danach `depth_cue.rs:5--8` auf denselben Wortlaut bringen — nicht mehr *„a parallel
+  - [x] Danach `depth_cue.rs:5--8` auf denselben Wortlaut bringen — nicht mehr *„a parallel
         projection takes away the last cue"*, sondern die schwache Konvergenz als Grund. Erst dann
         tragen Code und Arbeit dieselbe Begründung.
 
@@ -988,7 +1079,11 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 18. Zwei Doc-Kommentare behaupten einen Stand, den es nicht mehr gibt
+## 18. ~~Zwei Doc-Kommentare behaupten einen Stand, den es nicht mehr gibt~~ — erledigt
+
+  **Erledigt am 2026-11-28.** (a) war schon vorher behoben: `camera.rs` sagt bei
+  `CameraMode::Bound` nur noch *„the orientation is fixed"*, die Projektion steht bei
+  `ViewProjection`. (b) Der Satz über den Trace in `model/type.rs` ist gestrichen.
 
   **Gefunden am 2026-10-19.** Beide sind reine Kommentardefekte — kein Verhalten ist betroffen —
   und beide stehen in genau der Datei, in der jemand eine Aussage der Arbeit gegenprüfen würde.
@@ -1009,12 +1104,12 @@ um den Kasten in der Abbildung lesen zu können.
 
 ### Zu tun
 
-  - [ ] `camera.rs:26` auf den Stand bringen: gebundener Modus, feste Orientierung, Projektion
+  - [x] `camera.rs:26` auf den Stand bringen: gebundener Modus, feste Orientierung, Projektion
         **oblique mit schwacher Konvergenz**; `Orthographic` ist die Nicht-Default-Option.
-  - [ ] `model/type.rs:24` umschreiben oder den Verweis streichen. §3.3.1 sagt nur, dass
+  - [x] `model/type.rs:24` umschreiben oder den Verweis streichen. §3.3.1 sagt nur, dass
         fehlschlagende Operationen `none` erzeugen, und §3.1.2 behauptet nirgends, ein `None` trage
         eine Begründung.
-  - [ ] Zusammen mit §12 und §15 erledigen — alle drei behaupten einen alten Stand.
+  - [x] Zusammen mit §12 und §15 erledigen — alle drei behaupten einen alten Stand.
 
 ---
 
@@ -1174,7 +1269,13 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 22. `node_at` wählt bei geteilten Zellen nach Hash-Reihenfolge
+## 22. ~~`node_at` wählt bei geteilten Zellen nach Hash-Reihenfolge~~ — erledigt
+
+**Erledigt am 2026-11-28.** Die Regel steht jetzt einmal, in `LayoutGraph::claim_precedence`
+(`src/layout.rs`): ein Schlüssel aus Nicht-Match, Stehen und umgekehrter Id, dessen grösserer Wert
+die Zelle hält. `occupancy_map` und `node_at` lesen beide ihn; `node_at` filtert die Matches
+weiterhin selbst heraus und nimmt unter den übrigen Treffern das Maximum. Test:
+`layout::tests::node_at_does_not_depend_on_hash_order`.
 
 Gefunden am 2026-11-15 beim Umsetzen von §6. `node_at` (`src/layout.rs:715`) gibt per `find_map`
 über `layout_nodes` den ersten Knoten zurück, dessen Footprint die Zelle enthält. Wo sich zwei
@@ -1188,7 +1289,7 @@ nicht an der Reihenfolge. Ins Layout geht kein Ergebnis von `node_at` ein.
 
 ### Zu tun
 
-- [ ] Dieselbe Regel wie `occupancy_map` anwenden: wer auf der Zelle steht, schlägt den, der nur
+- [x] Dieselbe Regel wie `occupancy_map` anwenden: wer auf der Zelle steht, schlägt den, der nur
       hineinreicht, sonst die kleinere Id. Am einfachsten, indem `node_at` die Regel nicht
       wiederholt, sondern mit `occupancy_map` teilt — der Ausschluss der Matches bleibt
       `node_at`s eigener.

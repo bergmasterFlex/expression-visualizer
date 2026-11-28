@@ -59,10 +59,8 @@ pub enum Severity {
     /// True of the graph and worth saying, but nothing to fix.
     ///
     /// Nothing produces one yet. The severity exists so that the list, the
-    /// panel and the sort do not have to grow a third case later: the two
-    /// obvious sources are a `CastKind::Partial` cast, and the per-node reasons
-    /// a run records in `eval::State::trace`, which are already keyed by node
-    /// id and today only visible when the caret stands on the node.
+    /// panel and the sort do not have to grow a third case later: the obvious
+    /// source is a `CastKind::Partial` cast.
     #[allow(dead_code)]
     Note,
 }
@@ -277,7 +275,7 @@ fn check_node(
             // No `base_type_of`: what a Tunnel is given is a base type — the
             // prompt offers it nothing else — which is the reading `infer`
             // takes of the same field.
-            let declared = crate::infer::graph_type_to_eval_type(declared);
+            let declared = crate::infer::from_model_type(declared);
             // E8 for a Tunnel. It states what it lets through and converts
             // nothing, so a value the declaration does not cover would pass
             // unchecked — and everything behind it, the arms of a Match above
@@ -374,7 +372,7 @@ fn check_cast(
     decls: &FunctionDeclarations,
     out: &mut Vec<Diagnostic>,
 ) {
-    let target = crate::infer::graph_type_to_eval_type(target);
+    let target = crate::infer::from_model_type(target);
     let Some(arriving) = crate::infer::incoming_anchor_type(graph, input_anchor, decls) else {
         return;
     };
@@ -424,7 +422,7 @@ fn check_match(
         .filter_map(|pattern_id| match graph.nodes.get(pattern_id) {
             Some(crate::model::node::ENode::Pattern {
                 r#type: Some(t), ..
-            }) => Some((pattern_id.clone(), crate::infer::graph_type_to_eval_type(t))),
+            }) => Some((pattern_id.clone(), crate::infer::from_model_type(t))),
             _ => None,
         })
         .collect();

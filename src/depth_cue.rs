@@ -3,11 +3,13 @@
 //! The scene is drawn unlit on purpose — colour carries the type, and lighting
 //! would make one type read differently depending on which way a face happens
 //! to point. The cost of that choice is that the picture holds no shading
-//! gradient at all, and a parallel projection takes away the last geometric
-//! cue on top: a still frame flattens, and how the nodes stand relative to one
-//! another stops being readable. What is left to recover the depth from is the
-//! depth buffer itself, in image space, where it touches neither the materials
-//! nor the colours.
+//! gradient at all. The default projection does converge, but only slightly
+//! and on purpose (`SEMI_ORTHO_DEPTH_RATIO` in `camera.rs`): it orders a long
+//! run of edges, but it does not separate two surfaces that overlap at one
+//! point on screen — and in the orthographic option there is no convergence
+//! at all. What is left to recover that from is the depth buffer itself, in
+//! image space, where it touches neither the materials nor the colours. The
+//! pass is added on top of the convergence, not in its place.
 //!
 //! What the shader makes of it is depth darkening (Luft/Colditz/Deussen,
 //! SIGGRAPH 2006) at two scales: a broad reach for the shadow a nearer thing

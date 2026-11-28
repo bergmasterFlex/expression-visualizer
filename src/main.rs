@@ -136,7 +136,8 @@ impl GraphState {
     /// hold for it as they do for any shove.
     ///
     /// The reason is returned so the caller can tell the one refusal a second
-    /// press gets past (`Refusal::Flow`) from the ones it does not.
+    /// press gets past (`Refusal::Flow`) from the ones it does not, and so a
+    /// notice can name the others (`layout::Blocked`, `Notices`).
     fn resettle_bounded(
         &mut self,
         before: layout::LayoutGraph,
@@ -148,30 +149,24 @@ impl GraphState {
             .map(|root| root.backward_edges())
             .unwrap_or_default();
         self.settle(layout::Widening::Refused, force);
-        let within = self.layout_graph.within_extent();
-        let settled = self.layout_graph.footprints_settled();
+        let blocked = self.layout_graph.blocked();
         let forward = self
             .root_graph()
             .backward_edges()
             .is_subset(&backward_before);
-        if within && settled && forward {
+        if blocked.is_none() && forward {
             return Ok(());
         }
-        // Silent to the user, because it is a refusal and not an anomaly — but
-        // not silent to the log. On screen a refusal and a bug read exactly
-        // alike: nothing happened. Only one of the two is the volume doing its
-        // job, and this is the one line that tells them apart. A refusal for
-        // the Z order alone is the exception the key bar speaks for, by
-        // offering the press that forces it.
-        debug!(
-            "shove refused: within_extent={within}, footprints_settled={settled}, \
-             edges_forward={forward}, forced={force}"
-        );
+        // The screen says why — a notice by name, or for the Z order the key
+        // bar offering the press that forces it — and the log keeps the line
+        // it always had. On screen a refusal and a bug used to read exactly
+        // alike, nothing happened, and this was the one place that told them
+        // apart; it still is for whoever reads the log rather than the screen.
+        debug!("shove refused: blocked={blocked:?}, edges_forward={forward}, forced={force}");
         self.layout_graph = before;
-        Err(if within && settled {
-            Refusal::Flow
-        } else {
-            Refusal::Room
+        Err(match blocked {
+            Some(reason) => Refusal::Blocked(reason),
+            None => Refusal::Flow,
         })
     }
 }
@@ -839,8 +834,9 @@ struct ArmedShove {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Refusal {
     /// It needed room the volume does not have: its settle reached the far
-    /// face, or left an intruder with nowhere to go. No press gets past this.
-    Room,
+    /// face, or left an intruder with nowhere to go. No press gets past this,
+    /// and a notice says which of the two it was (`Notices`).
+    Blocked(layout::Blocked),
     /// It would have turned an edge backwards in Z. A forced shove pushes the
     /// consumers back instead.
     Flow,
@@ -3828,6 +3824,25 @@ fn spawn_run_panel(mut commands: Commands) {
                 },
                 PlayerControls,
             ));
+            // The notices stand on the box's roof rather than in it: placed
+            // off the box's own top edge, so they ride up and down with the
+            // list as it grows and shrinks, and taken out of the flow, so the
+            // box does not grow with them (`sync_notices`).
+            panel.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: Val::Percent(100.0),
+                    left: Val::Px(0.0),
+                    right: Val::Px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::FlexEnd,
+                    align_items: AlignItems::Stretch,
+                    row_gap: Val::Px(4.0),
+                    padding: UiRect::bottom(Val::Px(NOTICE_GAP)),
+                    ..default()
+                },
+                NoticeStack,
+            ));
         });
 }
 
@@ -4095,50 +4110,31 @@ fn set_node_type(
     choice: TypeChoice,
     value: Option<String>,
 ) -> bool {
-    let node = state
+    // A new tree with the node swapped out, the way every `plus_*` builder
+    // makes one, rather than a write into the stored node.
+    let Some(retyped) = state
         .layout_graph
-        .find_node_graph_mut(node_id)
-        .and_then(|a| a.graph.nodes.get_mut(node_id));
-    // Two shapes of the same field: a Constant always carries a type, because
-    // the literal that built it *is* one, while an Input, a TypeCast and a
-    // Pattern carry one only once it has been chosen. Committing a row is
-    // exactly the act that makes the second into the first.
-    match node {
-        Some(model::node::ENode::Constant { r#type, .. }) => {
-            *r#type = make_etype(choice, value);
-            // Anchor heights follow declared types, so a type change reshapes
-            // the node and its neighbours.
-            state.resettle();
-            true
-        }
-        Some(model::node::ENode::Input { r#type, .. })
-        | Some(model::node::ENode::TypeCast { r#type, .. })
-        | Some(model::node::ENode::Pattern { r#type, .. })
-        | Some(model::node::ENode::Tunnel { r#type, .. }) => {
-            *r#type = Some(make_etype(choice, value));
-            state.resettle();
-            true
-        }
-        _ => false,
-    }
+        .with_node_type(node_id, make_etype(choice, value))
+    else {
+        return false;
+    };
+    state.layout_graph = retyped;
+    // Anchor heights follow declared types, so a type change reshapes the node
+    // and its neighbours.
+    state.resettle();
+    true
 }
 
 /// Rename an Input. The name is written along the body, so it decides how many
 /// cells that body claims — renaming reshapes the node exactly the way retyping
 /// a value does.
 fn set_input_name(state: &mut GraphState, node_id: &model::node::Id, name: &str) -> bool {
-    let node = state
-        .layout_graph
-        .find_node_graph_mut(node_id)
-        .and_then(|a| a.graph.nodes.get_mut(node_id));
-    match node {
-        Some(model::node::ENode::Input { name: current, .. }) => {
-            *current = name.to_string();
-            state.resettle();
-            true
-        }
-        _ => false,
-    }
+    let Some(renamed) = state.layout_graph.with_input_name(node_id, name) else {
+        return false;
+    };
+    state.layout_graph = renamed;
+    state.resettle();
+    true
 }
 
 /// Commit a prompt row. `None` when nothing changed.
@@ -4200,6 +4196,7 @@ fn handle_mode_toggle(
     mut draft: ResMut<DraftState>,
     mut mode: ResMut<EditorMode>,
     mut rebuild: ResMut<NeedsRebuild>,
+    (mut alarm, time): (ResMut<DiagnosticsAlarm>, Res<Time>),
 ) {
     if modal_is_open(&eval) || exploring(&orbit) {
         return;
@@ -4215,6 +4212,11 @@ fn handle_mode_toggle(
             (EditorMode::Evaluate, EditorMode::Normal) => leave_evaluation(&mut eval),
             (EditorMode::Evaluate, _) => {}
             (_, EditorMode::Evaluate) => {
+                // The segment is far from the list, so a refusal is said the
+                // way a key's is (`DiagnosticsAlarm`).
+                if start_refused(&eval, &diagnostics) {
+                    alarm.since = Some(time.elapsed_secs());
+                }
                 begin_evaluation(&mut eval, &state, &diagnostics, &mut open);
             }
             (_, EditorMode::Insert) => {
@@ -4682,7 +4684,7 @@ fn signature_detail(declaration: &model::function_declaration::FunctionDeclarati
 /// in one of them. `type_choice_label` keeps the long word for the rows that
 /// *are* a type, where it is the thing being named rather than an aside.
 fn literal_type_name(choice: TypeChoice) -> String {
-    short_type_name(&infer::graph_type_to_eval_type(&make_etype(choice, None)))
+    short_type_name(&infer::from_model_type(&make_etype(choice, None)))
 }
 
 /// A type as the suggestion list spells it. `EType`'s own rendering writes
@@ -7770,6 +7772,12 @@ fn spawn_edge_strands(
     // rendered leaf swaps to the thin "value line" style — same rule
     // the anchor strands follow, via the same lookup.
     let src_graph_value = infer::anchor_literal(flat_graph, src_id, known);
+    // And the literal the target's rows are drawn with, which is not the
+    // source's: a parameter shows the `Integer` it declares however many `3`s
+    // run into it, a Tunnel shows the `3`. Read through the call the target
+    // anchor itself is drawn from, so each strand finds the shape that is
+    // actually there.
+    let tgt_graph_value = render::input_anchor_value(flat_graph, tgt_id, known);
 
     for (k, leaf) in source_rows.iter() {
         // Same row offsets the anchor strands use, so each ribbon meets
@@ -7781,10 +7789,10 @@ fn spawn_edge_strands(
         // admits it. Asked as subsumption rather than by kind because a
         // row may be a literal now — a `1` strand belongs on the `1`
         // row of a `1|2` anchor, not merely on some Integer row.
-        let target_row = target_rows
+        let landing = target_rows
             .iter()
-            .find(|(_, target_leaf)| infer::subsumes(target_leaf, leaf))
-            .map(|(idx, _)| *idx);
+            .find(|(_, target_leaf)| infer::subsumes(target_leaf, leaf));
+        let target_row = landing.map(|(idx, _)| *idx);
         // A leaf that claims no row of its own — a sum type, or `Pending` —
         // has no strand to draw.
         if edge::leaf_kind_of(leaf).is_none() {
@@ -7810,18 +7818,26 @@ fn spawn_edge_strands(
                 (&short_curve, short.y + y_src)
             }
         };
-        // A strand carrying a value is a hairline, a strand carrying a type
-        // is a band. Literally the same question the anchor's own strands ask,
-        // asked through the same function and of the same leaf, so a strand
-        // and the row it lands on cannot end up wearing different shapes.
-        let (height, line_mode) = if render::leaf_is_drawn_as_line(leaf, src_graph_value.as_deref())
-        {
-            (edge::RIBBON_LINE_HEIGHT, 1.0)
-        } else {
-            (render::STRAND_BAND_HEIGHT, 0.0)
-        };
-        let (mesh, arc_total) =
-            edge::build_ribbon_mesh(strand_curve, from_world.y + y_src, y_end, height);
+        // A row carrying a value is a line, a row carrying a type is a band,
+        // and the strand wears at each end the shape of the row it meets
+        // there. Literally the same question the anchors' own strands ask,
+        // asked through the same function and of the same leaves, so a strand
+        // and the rows it joins cannot end up wearing different shapes.
+        //
+        // Where the two differ — a literal arriving at a row of its base type
+        // — the strand is the one place the line becomes the band, and it
+        // does so over its whole length, the way a value entering a Match arm
+        // does. Each strand decides this alone: two literals landing on one
+        // band each open into the whole of it, and lie on top of each other
+        // where they arrive.
+        let (leaves_as_line, lands_as_line) = render::strand_ends_as_line(
+            leaf,
+            src_graph_value.as_deref(),
+            landing.map(|(_, target_leaf)| (target_leaf, tgt_graph_value.as_deref())),
+        );
+        let start = whole_row_end(from_world.y + y_src, leaves_as_line);
+        let end = whole_row_end(y_end, lands_as_line);
+        let (mesh, arc_total) = edge::build_tapered_ribbon_mesh(strand_curve, &start, &end);
         // An edge carries one type from end to end, so both ends of the
         // ribbon are the one colour — and it is bound here rather than
         // called for twice, because the strand has to be able to say later
@@ -7833,18 +7849,15 @@ fn spawn_edge_strands(
                 band_color_start: color,
                 band_color_end: color,
                 time: 0.0,
-                // Both ends of an ordinary edge wear the same shape, so
-                // there is nothing for the two line modes to interpolate
-                // between. The arc length is the real one all the same —
-                // it is where a fragment *is*, not merely what the modes
-                // are read against.
-                line_mode_start: line_mode,
+                // Equal at the two ends for almost every strand, and then
+                // there is nothing to interpolate. The arc length is the real
+                // one all the same — it is where a fragment *is*, not merely
+                // what the modes are read against.
+                line_mode_start: start.line_mode,
                 line_half_thickness: edge::RIBBON_LINE_HALF_THICKNESS_UV,
-                line_mode_end: line_mode,
-                // Built at a constant height, so the width has nothing to
-                // ramp between.
-                height_start: height,
-                height_end: height,
+                line_mode_end: end.line_mode,
+                height_start: start.height(),
+                height_end: end.height(),
                 arc_total,
                 dash_period: 0.0,
                 dash_duty: 0.0,
@@ -7963,7 +7976,7 @@ fn spawn_declared_cell_links(
     declared: Option<&model::r#type::EType>,
     opacity: f32,
 ) {
-    let declared_leaf = declared.map(infer::graph_type_to_eval_type);
+    let declared_leaf = declared.map(infer::from_model_type);
     let declared_value = declared.and_then(layout::value_of_etype);
     // Leave by the band's far face. The cell centre is the outward face, where
     // the *incoming* edge already ends.
@@ -8351,7 +8364,7 @@ fn spawn_cast_links(
             .unwrap_or_default();
         let in_value = infer::incoming_anchor_literal(flat_graph, input_anchor, known);
 
-        let target_leaf = r#type.as_ref().map(infer::graph_type_to_eval_type);
+        let target_leaf = r#type.as_ref().map(infer::from_model_type);
         let target_value = r#type.as_ref().and_then(layout::value_of_etype);
         // The cell fills its own row whatever it declares — or fails to
         // declare — so the taper happens entirely at the anchor end.
@@ -8811,19 +8824,205 @@ impl Default for DiagnosticsOpen {
 #[derive(Component)]
 struct DiagnosticsPanel;
 
-/// A start from the keyboard that the graph's errors refused, being said.
+/// A start that the graph's errors refused, being said.
 ///
-/// The mouse needs no such thing: the press lands on `▶`, a hand's width
-/// below the list, and the list unfolding is in plain sight of it. A key is
-/// struck with the eyes on the caret, anywhere on the screen, and a refusal
-/// that only unfolds a panel in the corner — or unfolds nothing, because it
-/// already was — is a key that seemed to do nothing. So the list blinks.
+/// `▶` needs no such thing: the press lands a hand's width below the list,
+/// and the list unfolding is in plain sight of it. A key is struck with the
+/// eyes on the caret, anywhere on the screen, and the mode control's EVALUATE
+/// stands at the bottom centre, a screen's width from the list — and a refusal
+/// that only unfolds a panel in the corner, or unfolds nothing because it
+/// already was, is a press that seemed to do nothing. So the list blinks, and
+/// with it the EVALUATE the press asked for (`sync_mode_toggles`): one says
+/// *why*, the other *what* was refused, and both on the same beat.
 ///
 /// `None` while quiet; otherwise when the refusal was. A second refusal
 /// restarts it rather than being lost inside the first.
 #[derive(Resource, Default)]
 struct DiagnosticsAlarm {
     since: Option<f32>,
+}
+
+/// Things the editor has to say that are not keys and not errors: a press that
+/// was refused for a reason no other press gets past.
+///
+/// They used to stand in the key bar as rows with `blocked` in the key column.
+/// But the bar is a table of keys, and a row in it says *this key does that*;
+/// a row that names no key is a sentence in the wrong form. Nor are they
+/// diagnostics — nothing about the graph is wrong, it simply has no room.
+///
+/// Said as lines on the run panel's roof, the newest at the bottom pushing the
+/// older ones up, each going by itself (`NOTICE_LIFETIME_SECONDS`). Nothing
+/// has to be dismissed: what a notice reports is over by the time it is read.
+#[derive(Resource, Default)]
+struct Notices {
+    entries: Vec<Notice>,
+    next_id: u64,
+}
+
+struct Notice {
+    id: u64,
+    text: String,
+    /// How many times in a row it was said. A shove held against a wall says
+    /// the same thing on every repeat, and a stack of identical lines would
+    /// push everything else off for nothing.
+    count: u32,
+    /// When it was first shown, stamped by `sync_notices` on the frame it
+    /// appears — so a writer needs no clock, and a repeat restarts it.
+    since: Option<f32>,
+}
+
+impl Notices {
+    fn push(&mut self, text: String) {
+        if let Some(last) = self.entries.last_mut() {
+            if last.text == text {
+                last.count += 1;
+                last.since = None;
+                return;
+            }
+        }
+        self.entries.push(Notice {
+            id: self.next_id,
+            text,
+            count: 1,
+            since: None,
+        });
+        self.next_id += 1;
+        // The oldest go first: past a handful the stack would climb into the
+        // key bar, and a notice that old is not news.
+        if self.entries.len() > NOTICE_MAX {
+            let excess = self.entries.len() - NOTICE_MAX;
+            self.entries.drain(..excess);
+        }
+    }
+}
+
+/// How long a notice stands, all told, and how much of that is its fade.
+const NOTICE_LIFETIME_SECONDS: f32 = 20.0;
+const NOTICE_FADE_SECONDS: f32 = 6.0;
+/// How many stand at once.
+const NOTICE_MAX: usize = 5;
+/// The space between the lowest notice and the run panel's top edge.
+const NOTICE_GAP: f32 = 6.0;
+
+/// The column the notices stand in, on the run panel's roof.
+#[derive(Component)]
+struct NoticeStack;
+
+/// One notice on screen, by the id of the entry it shows.
+#[derive(Component)]
+struct NoticeLine(u64);
+
+/// What a shove the volume refused says, by why.
+fn blocked_notice(reason: layout::Blocked) -> String {
+    match reason {
+        layout::Blocked::Volume => {
+            "Shove blocked at the volume edge \u{2014} open room in INSERT".to_string()
+        }
+        layout::Blocked::Room => {
+            "Shove blocked: no room \u{2014} what it pushes cannot give way".to_string()
+        }
+    }
+}
+
+/// How opaque a notice of this age is: whole until its fade, then down to
+/// nothing at the end of its lifetime.
+fn notice_alpha(age: f32) -> f32 {
+    ((NOTICE_LIFETIME_SECONDS - age) / NOTICE_FADE_SECONDS).clamp(0.0, 1.0)
+}
+
+/// The notices' only writer: stamps the new ones, lets the old ones go, and
+/// fades each by its age. A line is spawned once per notice and only its
+/// colour and text change after that, so a quiet stack costs a few
+/// comparisons a frame.
+fn sync_notices(
+    mut commands: Commands,
+    time: Res<Time>,
+    ui_font: Res<UiFont>,
+    mut notices: ResMut<Notices>,
+    stack_q: Query<Entity, With<NoticeStack>>,
+    mut line_q: Query<(Entity, &NoticeLine, &mut BackgroundColor, &Children)>,
+    mut text_q: Query<(&mut Text, &mut TextColor)>,
+) {
+    let now = time.elapsed_secs();
+    if notices.entries.iter().any(|n| n.since.is_none()) {
+        for notice in notices.entries.iter_mut() {
+            notice.since.get_or_insert(now);
+        }
+    }
+    if notices.entries.iter().any(|n| {
+        n.since
+            .is_some_and(|since| now - since >= NOTICE_LIFETIME_SECONDS)
+    }) {
+        notices.entries.retain(|n| {
+            n.since
+                .is_none_or(|since| now - since < NOTICE_LIFETIME_SECONDS)
+        });
+    }
+
+    let mut shown = std::collections::HashSet::new();
+    for (entity, line, mut bg, children) in line_q.iter_mut() {
+        let Some(notice) = notices.entries.iter().find(|n| n.id == line.0) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        shown.insert(line.0);
+        let alpha = notice_alpha(now - notice.since.unwrap_or(now));
+        let fill = NOTICE_FILL.with_alpha(NOTICE_FILL.alpha() * alpha);
+        if bg.0 != fill {
+            bg.0 = fill;
+        }
+        let Ok((mut text, mut color)) = text_q.get_mut(children[0]) else {
+            continue;
+        };
+        let wanted = notice_text(notice);
+        if text.0 != wanted {
+            text.0 = wanted;
+        }
+        let tint = INK_BRIGHT.with_alpha(alpha);
+        if color.0 != tint {
+            color.0 = tint;
+        }
+    }
+
+    let Ok(stack) = stack_q.single() else {
+        return;
+    };
+    // Appended in the order they were said, and the column is packed to its
+    // foot — so the newest stands lowest, and each one pushes the rest up.
+    for notice in notices.entries.iter().filter(|n| !shown.contains(&n.id)) {
+        commands.entity(stack).with_children(|column| {
+            column
+                .spawn((
+                    Node {
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(NOTICE_FILL),
+                    NoticeLine(notice.id),
+                ))
+                .with_children(|line| {
+                    line.spawn((
+                        Text::new(notice_text(notice)),
+                        text_font(&ui_font.0, 13.0),
+                        TextColor(INK_BRIGHT),
+                    ));
+                });
+        });
+    }
+}
+
+/// The fill behind one notice: the run panel's own, so the notices read as
+/// belonging to it.
+const NOTICE_FILL: Color = Color::srgba(0.10, 0.10, 0.16, 0.9);
+
+/// A notice's line, with the count when it was said more than once.
+fn notice_text(notice: &Notice) -> String {
+    if notice.count > 1 {
+        format!("{} (\u{00d7}{})", notice.text, notice.count)
+    } else {
+        notice.text.clone()
+    }
 }
 
 /// How many times the list blinks, and how long one blink is, on and off.
@@ -8839,6 +9038,19 @@ fn start_refused(eval: &EvalState, diagnostics: &Diagnostics) -> bool {
     matches!(eval.phase, EvalPhase::Idle) && diagnostics.blocking()
 }
 
+/// Whether the alarm is on the lit half of a blink at `now`. Stated once
+/// because two things blink on it and they have to blink *together*.
+fn alarm_lit(since: Option<f32>, now: f32) -> bool {
+    match since {
+        None => false,
+        Some(since) => {
+            let t = now - since;
+            t < ALARM_BLINKS as f32 * ALARM_PERIOD_SECONDS
+                && (t % ALARM_PERIOD_SECONDS) < ALARM_PERIOD_SECONDS / 2.0
+        }
+    }
+}
+
 /// The alarm's only writer of the box's border and the list's fill: lit in
 /// the error red for the first half of each period, back to rest after the
 /// last. Written only when the answer changes, so a quiet alarm costs a
@@ -8850,18 +9062,13 @@ fn paint_diagnostics_alarm(
     mut fill_q: Query<&mut BackgroundColor, With<DiagnosticsPanel>>,
 ) {
     let now = time.elapsed_secs();
-    let lit = match alarm.since {
-        None => false,
-        Some(since) => {
-            let t = now - since;
-            if t >= ALARM_BLINKS as f32 * ALARM_PERIOD_SECONDS {
-                alarm.since = None;
-                false
-            } else {
-                (t % ALARM_PERIOD_SECONDS) < ALARM_PERIOD_SECONDS / 2.0
-            }
-        }
-    };
+    let lit = alarm_lit(alarm.since, now);
+    if alarm
+        .since
+        .is_some_and(|since| now - since >= ALARM_BLINKS as f32 * ALARM_PERIOD_SECONDS)
+    {
+        alarm.since = None;
+    }
     let red = severity_color(lint::Severity::Error);
     let (border, fill) = if lit {
         (BorderColor::all(red), red.with_alpha(0.22))
@@ -9527,7 +9734,10 @@ fn sync_which_key(
     time: Res<Time>,
     ui_font: Res<UiFont>,
     windows: Query<&Window>,
-    run_q: Query<&ComputedNode, With<RunPanel>>,
+    (run_q, notice_q): (
+        Query<&ComputedNode, With<RunPanel>>,
+        Query<&ComputedNode, With<NoticeStack>>,
+    ),
     panel_q: Query<Entity, With<WhichKeyPanel>>,
     content_q: Query<Entity, With<WhichKeyEntity>>,
     mut cache: Local<WhichKeyFingerprint>,
@@ -9561,7 +9771,20 @@ fn sync_which_key(
         .single()
         .map(|computed| computed.size().y * computed.inverse_scale_factor)
         .unwrap_or(0.0);
-    let free = window_height - BOTTOM_CHROME_MARGIN - run_height - WHICH_KEY_GAP - WHICH_KEY_TOP;
+    // The notices stand on the run panel's roof, in the space this panel would
+    // otherwise reach down into. Their own gap is not counted: the panel keeps
+    // `WHICH_KEY_GAP` to whatever stands below it, notices or the box.
+    let notices_height = notice_q
+        .single()
+        .map(|computed| computed.size().y * computed.inverse_scale_factor - NOTICE_GAP)
+        .unwrap_or(0.0)
+        .max(0.0);
+    let free = window_height
+        - BOTTOM_CHROME_MARGIN
+        - run_height
+        - notices_height
+        - WHICH_KEY_GAP
+        - WHICH_KEY_TOP;
     // At least one line, whatever the window does. A panel that resolved to
     // zero would fold itself without being asked, and a negative `free` on a
     // window dragged very short would otherwise reach the cast below.
@@ -9862,10 +10085,15 @@ fn sync_mode_toggles(
     mut explore_label_q: Query<&mut Node, With<ExploreModeLabel>>,
     mut text_color_q: Query<&mut TextColor>,
     orbit: Res<camera::OrbitCamera>,
+    (alarm, time): (Res<DiagnosticsAlarm>, Res<Time>),
 ) {
     // Exploring takes the mode away — the graph is read-only, so there is no
     // mode to be in — and says so in the control's place.
     let explore = exploring(&orbit);
+    // A refused start blinks the EVALUATE it asked for, on the list's beat
+    // and in the list's red (`DiagnosticsAlarm`). It wins over hover: the
+    // cursor may well be resting on the segment that was just pressed.
+    let alarmed = alarm_lit(alarm.since, time.elapsed_secs());
     let segments = if explore {
         Display::None
     } else {
@@ -9880,7 +10108,12 @@ fn sync_mode_toggles(
             continue;
         };
         let offered = !(now == EditorMode::Evaluate && toggle.0 == EditorMode::Insert);
-        let (fill, tint) = if toggle.0 == now {
+        let (fill, tint) = if alarmed && toggle.0 == EditorMode::Evaluate {
+            (
+                severity_color(lint::Severity::Error).with_alpha(0.45),
+                INK_BRIGHT,
+            )
+        } else if toggle.0 == now {
             match toggle.0 {
                 EditorMode::Normal => (
                     Color::srgba(0.28, 0.28, 0.36, 0.95),
@@ -11440,6 +11673,7 @@ fn handle_arrow_keys(
     prompt: Res<InsertPrompt>,
     draft: Res<DraftState>,
     orbit: Res<camera::OrbitCamera>,
+    mut notices: ResMut<Notices>,
 ) {
     // INSERT mode freezes the caret: the keys belong to NORMAL and EVALUATE,
     // and moving a node (Ctrl+key) is a NORMAL operation — the table refuses
@@ -11543,8 +11777,17 @@ fn handle_arrow_keys(
                 delta,
             };
             let force = armed.as_ref() == Some(&shove);
-            let (new_layout, effective_local) =
+            let (new_layout, effective_local, blocked) =
                 scope_graph.move_node_delta(node_id, delta, layout::Widening::Refused);
+            // A face of the volume took the shove away before any settle could.
+            // A shove is one step on one axis, so what came back is the layout
+            // as it stood: there is nothing to write and nothing to settle,
+            // only the reason to show.
+            if let Some(reason) = blocked {
+                debug!("shove refused: blocked={reason:?}, forced={force}");
+                notices.push(blocked_notice(reason));
+                return;
+            }
             let scope_origin = state.root_graph().scope_offset(&scope.path);
             let before = state.layout_graph.clone();
             if let Some(target) = state.root_graph_mut().resolve_context_mut(&scope.path) {
@@ -11559,14 +11802,22 @@ fn handle_arrow_keys(
             // Except that the last of the three is armed: the same key once
             // more forces the shove, pushing the consumers back. Not after a
             // forced one, which only fails where there is no room for them,
-            // and a second press would fail the same way.
+            // and a second press would fail the same way — so that is what
+            // a notice says of it, as it says of the other two.
             match state.resettle_bounded(before, force) {
                 Ok(()) => {}
                 Err(Refusal::Flow) if !force => {
                     pick.armed_shove = Some(shove);
                     return;
                 }
-                Err(_) => return,
+                Err(Refusal::Flow) => {
+                    notices.push(blocked_notice(layout::Blocked::Room));
+                    return;
+                }
+                Err(Refusal::Blocked(reason)) => {
+                    notices.push(blocked_notice(reason));
+                    return;
+                }
             }
             // `move_node_delta` may report a different cell than
             // `local + delta` when the move jumped a match footprint.
@@ -12950,6 +13201,7 @@ fn main() {
         .init_resource::<Diagnostics>()
         .init_resource::<DiagnosticsOpen>()
         .init_resource::<DiagnosticsAlarm>()
+        .init_resource::<Notices>()
         .init_resource::<MenuOpen>()
         .init_resource::<WhichKeyOpen>()
         .add_systems(
@@ -13086,6 +13338,9 @@ fn main() {
                 // Unordered for the caret's reason: a resource and the wall
                 // clock decide it, and a refusal set this frame lights next.
                 paint_diagnostics_alarm,
+                // Unordered for the same reason: what it shows is a resource
+                // and the wall clock, and a notice pushed this frame shows next.
+                sync_notices,
                 // On the same clock as the caret's own blink, and unordered
                 // beside it for the same reason `paint_hover` is: what it
                 // paints is decided by a resource and by the wall clock, not

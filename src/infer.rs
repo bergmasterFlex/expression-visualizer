@@ -1,5 +1,14 @@
 /// A type as the inferer sees it.
 ///
+/// It shares its name with `model::r#type::EType` on purpose, and the path is
+/// what tells them apart — which is why neither is ever imported. The model's
+/// is what a node *declares*: one kind, perhaps pinned to a literal, and
+/// nothing else. This one is the vocabulary the type rules are stated in: it
+/// adds what only the rules produce — a sum, and `Pending` for a type not yet
+/// decided — and it is what everything downstream of a declaration speaks:
+/// signatures, the evaluator's values, the strands that are drawn. A
+/// declaration enters it through `from_model_type`, and nothing leads back.
+///
 /// The four value kinds carry the literal they are pinned to, as the text the
 /// user typed — the same text `model::r#type::EType` holds, and unparsed for
 /// the same reason: half a number is still what stands on the node, and there
@@ -55,14 +64,17 @@ pub fn leaf_literal(t: &EType) -> Option<&str> {
     }
 }
 
-/// Convert the graph-level type descriptor into the evaluation-level type,
-/// literal included.
+/// Lift what a node declares into the inferer's vocabulary, literal included.
+///
+/// It used to be called `graph_type_to_eval_type`, which named a third kind of
+/// type that does not exist: the evaluator has values (`eval::EValue`), and the
+/// type of one is this module's `EType`.
 ///
 /// The literal used to be dropped here and carried alongside as a string
 /// (`anchor_literal`). It is kept now because a Match's output is the union of
 /// what its branches produce, and a union that forgets which values it is made
 /// of cannot tell `true` from `Bool`.
-pub fn graph_type_to_eval_type(t: &crate::model::r#type::EType) -> EType {
+pub fn from_model_type(t: &crate::model::r#type::EType) -> EType {
     let value = crate::layout::value_of_etype(t);
     match t {
         crate::model::r#type::EType::Bool { .. } => EType::Bool(value),
@@ -263,9 +275,10 @@ pub fn literal_row_span(leaf: &EType, literal: Option<&str>) -> RowSpan {
 /// of statement as its base type: `Integer` admits `1`, and `1` does not admit
 /// `Integer`.
 ///
-/// Sums are handled per leaf and in no particular order, unlike `types_match`,
-/// whose pairwise-in-order rule is about equality rather than admission. So
-/// `Integer` subsumes `1|2` — which is what makes a cast from it total.
+/// Sums are handled per leaf and in no particular order. Unlike `types_match`,
+/// whose one-to-one rule is about equality rather than admission, the leaves
+/// need not pair off. So `Integer` subsumes `1|2` — which is what makes a cast
+/// from it total.
 ///
 /// `Pending` subsumes nothing and is subsumed by nothing: an undecided type
 /// makes no claim either way, and pretending otherwise would let an unfinished
@@ -743,7 +756,7 @@ fn anchor_type_uncycled(
         crate::model::node::ENode::Constant {
             r#type,
             output_anchor,
-        } => (anchor_id == output_anchor).then(|| graph_type_to_eval_type(r#type)),
+        } => (anchor_id == output_anchor).then(|| from_model_type(r#type)),
         // An Input is the opposite case, and the literal on it must *not*
         // narrow anything. What an Input produces comes from the evaluation
         // prompt; a literal written on it is the shape of that answer, not the
@@ -760,7 +773,7 @@ fn anchor_type_uncycled(
         } => (anchor_id == output_anchor).then(|| {
             r#type
                 .as_ref()
-                .map(|t| base_type_of(&graph_type_to_eval_type(t)))
+                .map(|t| base_type_of(&from_model_type(t)))
                 .unwrap_or(EType::Pending)
         }),
         // A BranchInput hands the matched value into its branch, so it
@@ -780,7 +793,7 @@ fn anchor_type_uncycled(
                 crate::model::node::ENode::Pattern { r#type, .. } => Some(
                     r#type
                         .as_ref()
-                        .map(graph_type_to_eval_type)
+                        .map(from_model_type)
                         .unwrap_or(EType::Pending),
                 ),
                 _ => None,
@@ -812,7 +825,7 @@ fn anchor_type_uncycled(
             // prompt offers it nothing else — so there is no literal to strip.
             r#type
                 .as_ref()
-                .map(graph_type_to_eval_type)
+                .map(from_model_type)
                 .unwrap_or(EType::Pending)
         }),
         crate::model::node::ENode::FunctionCall {
@@ -905,7 +918,7 @@ fn type_cast_output_type(
     let Some(target) = target else {
         return EType::Pending;
     };
-    let target = graph_type_to_eval_type(target);
+    let target = from_model_type(target);
     let incoming = match incoming_type(graph, input_anchor, function_declarations, visiting) {
         None | Some(EType::Pending) => return EType::Pending,
         Some(incoming) => incoming,
@@ -1218,7 +1231,17 @@ pub fn incoming_anchor_literal(
 }
 
 /// Structural type equality, ignoring any carried value literal. Two `SumType`s
-/// match when their leaves match pairwise in order.
+/// match when their members match one to one, in any order: a sum is a set of
+/// alternatives, and `Integer|None` is the same type as `None|Integer`. The
+/// order is only the one its builder happened to write, so an equality that
+/// read it would hold for sums built by `or_none` and `normalize_leaves` and
+/// fail for the first caller that builds one any other way.
+///
+/// One to one rather than member-wise, because a sum may hold the same kind
+/// twice — `1|2` is two `Integer` members — and `Integer|Integer` is not
+/// `Integer|None`. Taking the first unused partner is enough: the relation is
+/// an equivalence, so every member that matches a given one is as good a
+/// partner as any other, and no choice strands a later member.
 pub fn types_match(a: &EType, b: &EType) -> bool {
     match (a, b) {
         (EType::Int(_), EType::Int(_))
@@ -1228,8 +1251,45 @@ pub fn types_match(a: &EType, b: &EType) -> bool {
         | (EType::None, EType::None)
         | (EType::Pending, EType::Pending) => true,
         (EType::SumType(x), EType::SumType(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| types_match(p, q))
+            let mut unpaired: Vec<&EType> = y.iter().collect();
+            x.len() == y.len()
+                && x.iter().all(|p| {
+                    let Some(index) = unpaired.iter().position(|q| types_match(p, q)) else {
+                        return false;
+                    };
+                    unpaired.swap_remove(index);
+                    true
+                })
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// §8 of `todo.md`: a sum is the same type whatever order its members are
+    /// written in, and the same kind twice still has to be paired twice.
+    #[test]
+    fn sum_types_match_in_any_order() {
+        let sum = super::EType::SumType;
+        let int = || super::EType::Int(Option::None);
+        let bool = || super::EType::Bool(Option::None);
+        let none = || super::EType::None;
+        assert!(super::types_match(
+            &sum(vec![int(), none()]),
+            &sum(vec![none(), int()])
+        ));
+        assert!(super::types_match(
+            &sum(vec![int(), bool(), none()]),
+            &sum(vec![none(), int(), bool()])
+        ));
+        assert!(
+            !super::types_match(&sum(vec![int(), int()]), &sum(vec![int(), none()])),
+            "one Integer member cannot answer for two"
+        );
+        assert!(
+            !super::types_match(&sum(vec![int(), none()]), &sum(vec![none(), int(), none()])),
+            "a member is left over"
+        );
     }
 }
