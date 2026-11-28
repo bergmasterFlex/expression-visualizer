@@ -3213,10 +3213,8 @@ fn handle_view_menu_click(
 /// nothing can finish, and `sync_prompt_seed` would delete it on the next
 /// caret move — quietly, in a mode that promised to change nothing.
 ///
-/// A confirmation modal is closed too, and the Examples list with it.
-/// `handle_confirm_new_button` and `handle_example_option` have no guard of
-/// their own beyond the one added for this, and a dialogue left standing across
-/// the switch would be a button that wipes the graph in the read-only mode.
+/// A New question or the Examples list may stand across the switch: both
+/// replace the graph rather than edit it, and both answer in `Explore` too.
 #[allow(clippy::too_many_arguments)]
 fn handle_camera_menu_click(
     trigger_q: Query<&Interaction, (Changed<Interaction>, With<CameraMenuButton>)>,
@@ -3227,7 +3225,6 @@ fn handle_camera_menu_click(
     mut open: ResMut<MenuOpen>,
     mut orbit: ResMut<camera::OrbitCamera>,
     mut tween: ResMut<camera::CameraTween>,
-    mut eval: ResMut<EvalState>,
     mut state: ResMut<GraphState>,
     mut pick: ResMut<PickState>,
     mut prompt: ResMut<InsertPrompt>,
@@ -3251,12 +3248,6 @@ fn handle_camera_menu_click(
                 &mut mode,
                 &mut rebuild,
             );
-            if matches!(
-                eval.phase,
-                EvalPhase::ConfirmNew | EvalPhase::ExamplesPrompt { .. }
-            ) {
-                eval.phase = EvalPhase::Idle;
-            }
         }
         let height = windows
             .single()
@@ -6003,12 +5994,15 @@ fn modal_button() -> impl Bundle {
 /// Ask before resetting. The question is a modal phase like any other, so
 /// everything that already steps aside for a modal steps aside for this one
 /// too; `handle_confirm_new_button` is what carries it out.
+///
+/// A run owns the graph, so it refuses then. `Explore` does not: its read-only
+/// promise is about edits under a flying camera, and starting over is not an
+/// edit of the graph — it is another graph, and asked about first.
 fn handle_new_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<NewButton>)>,
     mut eval: ResMut<EvalState>,
-    orbit: Res<camera::OrbitCamera>,
 ) {
-    if is_evaluating(&eval) || exploring(&orbit) {
+    if is_evaluating(&eval) {
         return;
     }
     if interaction_q.iter().any(|i| *i == Interaction::Pressed) {
@@ -6016,14 +6010,13 @@ fn handle_new_button(
     }
 }
 
-/// Open the Examples list, under the same two refusals as New: a run owns the
-/// graph, and the read-only mode promised not to change it.
+/// Open the Examples list, under the same one refusal as New: a run owns the
+/// graph. `Explore` lets it open, for the reason `handle_new_button` gives.
 fn handle_examples_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<ExamplesButton>)>,
     mut eval: ResMut<EvalState>,
-    orbit: Res<camera::OrbitCamera>,
 ) {
-    if is_evaluating(&eval) || exploring(&orbit) {
+    if is_evaluating(&eval) {
         return;
     }
     if interaction_q.iter().any(|i| *i == Interaction::Pressed) {
@@ -6096,23 +6089,16 @@ fn start_over(state: &mut GraphState, pick: &mut PickState) {
 }
 
 /// Carry out the New that was asked about. See `start_over`.
+///
+/// No guard: the button only exists while the modal stands, and
+/// `handle_new_button` refuses to open that modal while a run owns the graph.
 fn handle_confirm_new_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<ConfirmNewButton>)>,
     mut state: ResMut<GraphState>,
     mut rebuild: ResMut<NeedsRebuild>,
     mut pick: ResMut<PickState>,
     mut eval: ResMut<EvalState>,
-    orbit: Res<camera::OrbitCamera>,
 ) {
-    // It had no guard until the read-only mode arrived, and did not need one:
-    // the button only exists while the modal stands, and `handle_new_button`
-    // refuses to open that modal while a run owns the graph. A modal left
-    // standing across a switch to `Explore` is the case that breaks the
-    // argument — the switch closes it, and this refuses it too, because a
-    // guarantee resting on nobody reaching the button is not a guarantee.
-    if exploring(&orbit) {
-        return;
-    }
     if interaction_q.iter().any(|i| *i == Interaction::Pressed) {
         discard_graph(&mut state, &mut pick, &mut rebuild, &mut eval);
     }
@@ -6134,17 +6120,16 @@ fn discard_graph(
 
 /// Load the example whose row was pressed. See `load_example`.
 ///
-/// The same guard as `handle_confirm_new_button`, for the same reason: the
-/// switch to `Explore` closes this list, and this refuses it as well.
+/// Only while the list stands; `Explore` does not refuse it, for the reason
+/// `handle_new_button` gives.
 fn handle_example_option(
     interaction_q: Query<(&Interaction, &ExampleOption), Changed<Interaction>>,
     mut state: ResMut<GraphState>,
     mut rebuild: ResMut<NeedsRebuild>,
     mut pick: ResMut<PickState>,
     mut eval: ResMut<EvalState>,
-    orbit: Res<camera::OrbitCamera>,
 ) {
-    if exploring(&orbit) || !matches!(eval.phase, EvalPhase::ExamplesPrompt { .. }) {
+    if !matches!(eval.phase, EvalPhase::ExamplesPrompt { .. }) {
         return;
     }
     let Some(entry) = interaction_q
