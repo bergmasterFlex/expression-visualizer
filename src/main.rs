@@ -5624,6 +5624,13 @@ fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>) {
                         ModalEntity,
                     ))
                     .with_children(|list| {
+                        // The font is monospaced, so padding the names to the
+                        // longest one puts the figure numbers in a column.
+                        let name_width = example::CATALOGUE
+                            .iter()
+                            .map(|entry| entry.name.chars().count())
+                            .max()
+                            .unwrap_or(0);
                         for (index, entry) in example::CATALOGUE.iter().enumerate() {
                             list.spawn((
                                 Button,
@@ -5646,7 +5653,11 @@ fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>) {
                             ))
                             .with_children(|row| {
                                 row.spawn((
-                                    Text::new(format!("{:<6}{}", entry.number, entry.title)),
+                                    Text::new(format!(
+                                        "{:<name_width$}  {}",
+                                        entry.name,
+                                        entry.figure_numbers()
+                                    )),
                                     text_font(font, 14.0),
                                     TextColor(INK_BRIGHT),
                                     ModalEntity,
@@ -6002,11 +6013,8 @@ fn handle_example_option(
     // bug in the example, not a state a user meets, and the half-built graph
     // is the quickest way to see which step it was.
     match (entry.build)(&mut state, &mut pick) {
-        Ok(()) => info!("loaded example {} ({})", entry.number, entry.label),
-        Err(step) => warn!(
-            "example {} ({}) stopped: {step}",
-            entry.number, entry.label
-        ),
+        Ok(()) => info!("loaded example {}", entry.name),
+        Err(step) => warn!("example {} stopped: {step}", entry.name),
     }
     // The builder walked the caret all over the program; a figure starts with
     // it at the origin, in the top-level volume, the way a New leaves it.

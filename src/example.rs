@@ -20,27 +20,51 @@
 
 use bevy::prelude::*;
 
-/// One row of the Examples list.
+/// One row of the Examples list: one program, and every figure that shows it.
 ///
-/// The thesis is searched by figure, not by program, so there is one entry per
-/// figure, and figures that share a program share its `build`.
+/// Many figures share a program — Chapter 3 to 5 take the finished demo
+/// program eight times — so the list is one row per program, not per figure,
+/// and the figures follow its name.
 pub(crate) struct Example {
-    /// The figure's LaTeX label, e.g. `fig:eval-before`. The stable key: a
-    /// figure keeps its label when the chapters around it change, and its
-    /// number does not.
-    pub(crate) label: &'static str,
-    /// The figure's number as it was when the entry was written. Shown, never
-    /// relied on — it drifts whenever a figure is added before this one.
-    pub(crate) number: &'static str,
-    /// The figure's short caption, as the list of figures prints it.
-    pub(crate) title: &'static str,
+    /// What the program is, as the list shows it.
+    pub(crate) name: &'static str,
+    /// The figures that need this program, in the order of the thesis.
+    pub(crate) figures: &'static [Figure],
     /// Builds the program onto a graph that has just been started over, the
     /// same fresh graph a New leaves behind, by walking the caret the way a
     /// user would. `Err` names the step the editor refused.
     pub(crate) build: fn(&mut crate::GraphState, &mut crate::PickState) -> Result<(), String>,
 }
 
-/// Every example, in the order of the thesis.
+/// A figure of the thesis that shows an example.
+pub(crate) struct Figure {
+    /// The figure's LaTeX label, e.g. `fig:eval-before`. The stable key: a
+    /// figure keeps its label when the chapters around it change, and its
+    /// number does not. Where one figure shows two programs, both carry it.
+    pub(crate) label: &'static str,
+    /// The figure's number as it was when the entry was written, with the
+    /// panel's letter where only that panel shows this program. Shown, never
+    /// relied on — it drifts whenever a figure is added before this one.
+    pub(crate) number: &'static str,
+}
+
+impl Example {
+    /// The figure numbers, as the list prints them after the name.
+    pub(crate) fn figure_numbers(&self) -> String {
+        self.figures
+            .iter()
+            .map(|figure| figure.number)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+const fn fig(label: &'static str, number: &'static str) -> Figure {
+    Figure { label, number }
+}
+
+/// Every example: the small programs of Chapter 3 in the order of their first
+/// figure, then the four states of the demo program in the order of its edits.
 ///
 /// Numbers as of the `.tex` sources on 2026-11-17. Chapter 3 and 4 take the
 /// finished demo program as well: 3.21 asks for the hotel bill of Chapter 5
@@ -48,149 +72,83 @@ pub(crate) struct Example {
 /// would be one built for the demonstration rather than for the program.
 pub(crate) const CATALOGUE: &[Example] = &[
     Example {
-        label: "fig:notation-frame",
-        number: "3.5",
-        title: "The three axes, and an expression drawn along them",
+        name: "a / b, along the three axes",
+        figures: &[fig("fig:notation-frame", "3.5")],
         build: division,
     },
     Example {
-        label: "fig:notation-nodekinds",
-        number: "3.11",
-        title: "The five standalone node kinds in 3D",
+        name: "The five standalone node kinds",
+        figures: &[fig("fig:notation-nodekinds", "3.11")],
         build: standalone_kinds,
     },
     Example {
-        label: "fig:notation-nodekinds-match",
-        number: "3.12",
-        title: "A Match with its branches in 3D",
+        name: "A Match with its branches",
+        figures: &[
+            fig("fig:notation-nodekinds-match", "3.12"),
+            fig("fig:walk-branch", "3.14"),
+        ],
         build: match_kinds,
     },
     Example {
-        label: "fig:walk-branch",
-        number: "3.14",
-        title: "What hands a value into a branch, and what consumes it",
-        build: match_kinds,
-    },
-    // One figure, two programs: the label is shared, the number tells the
-    // panels apart.
-    Example {
-        label: "fig:notation-typefan",
-        number: "3.15a",
-        title: "An exhaustive match",
+        name: "An exhaustive match",
+        figures: &[fig("fig:notation-typefan", "3.15a")],
         build: typefan_exhaustive,
     },
     Example {
-        label: "fig:notation-typefan",
-        number: "3.15b",
-        title: "A match that is not exhaustive",
+        name: "A match that is not exhaustive",
+        figures: &[fig("fig:notation-typefan", "3.15b")],
         build: typefan_not_exhaustive,
     },
     Example {
-        label: "fig:notation-normalisation",
-        number: "3.16",
-        title: "Branch results merging into a normalized sum type",
+        name: "Branch results into a sum type",
+        figures: &[fig("fig:notation-normalisation", "3.16")],
         build: normalisation,
     },
     Example {
-        label: "fig:caret-modes",
-        number: "3.17",
-        title: "The caret in its two modes",
-        build: demo_finished,
-    },
-    Example {
-        label: "fig:projection-default",
-        number: "3.18",
-        title: "An expression in the default projection",
-        build: demo_finished,
-    },
-    Example {
-        label: "fig:camera-query",
-        number: "3.19",
-        title: "One expression in explore mode",
-        build: demo_finished,
-    },
-    Example {
-        label: "fig:crossing-depth-cue",
-        number: "3.20",
-        title: "A crossing with the depth cue",
-        build: demo_finished,
-    },
-    Example {
-        label: "fig:contextual-clipping",
-        number: "3.21",
-        title: "Contextual clipping around the caret",
-        build: demo_finished,
-    },
-    Example {
-        label: "fig:eval-before",
-        number: "3.22",
-        title: "The hotel bill before its evaluation",
+        name: "The hotel bill, no Match",
+        figures: &[
+            fig("fig:eval-before", "3.22"),
+            fig("fig:example-eval-steps", "3.23"),
+        ],
         build: hotel_bill,
     },
     Example {
-        label: "fig:example-eval-steps",
-        number: "3.23",
-        title: "The bill evaluated in five steps",
-        build: hotel_bill,
-    },
-    Example {
-        label: "fig:example-eval-match",
-        number: "3.24",
-        title: "One step of two runs of the same match",
+        name: "A Match run on \"1\" and \"3\"",
+        figures: &[fig("fig:example-eval-match", "3.24")],
         build: eval_match,
     },
     Example {
-        label: "fig:implementation-depthcue",
-        number: "4.4",
-        title: "The same view without and with the depth cue",
-        build: demo_finished,
-    },
-    Example {
-        label: "fig:demo-program",
-        number: "5.1",
-        title: "The expression this chapter starts from",
+        name: "Demo: start, the type error",
+        figures: &[
+            fig("fig:demo-program", "5.1"),
+            fig("fig:demo-clipping", "5.3"),
+            fig("fig:demo-walk", "5.4"),
+            fig("fig:demo-fix-pattern", "5.5a"),
+        ],
         build: demo_start,
     },
     Example {
-        label: "fig:demo-clipping",
-        number: "5.3",
-        title: "Contextual clipping, from inside a branch",
-        build: demo_start,
-    },
-    Example {
-        label: "fig:demo-walk",
-        number: "5.4",
-        title: "From the reported error to its cause",
-        build: demo_start,
-    },
-    Example {
-        label: "fig:demo-fix-pattern",
-        number: "5.5a",
-        title: "The first edit: a pattern for the sad path",
-        build: demo_start,
-    },
-    Example {
-        label: "fig:demo-fix-constant",
-        number: "5.6a",
-        title: "The second edit: the value the sad path answers",
+        name: "Demo: after the None pattern",
+        figures: &[fig("fig:demo-fix-constant", "5.6a")],
         build: demo_after_pattern,
     },
     Example {
-        label: "fig:demo-fix-edge",
-        number: "5.7a",
-        title: "The third edit: the edge to the branch's output",
+        name: "Demo: after the Constant",
+        figures: &[fig("fig:demo-fix-edge", "5.7a")],
         build: demo_after_constant,
     },
     Example {
-        label: "fig:demo-steps",
-        number: "5.8",
-        title: "Evaluating is visibly narrowing",
-        build: demo_finished,
-    },
-    Example {
-        label: "fig:demo-runs",
-        number: "5.9",
-        title: "The two runs, finished",
+        name: "Demo: finished",
+        figures: &[
+            fig("fig:caret-modes", "3.17"),
+            fig("fig:projection-default", "3.18"),
+            fig("fig:camera-query", "3.19"),
+            fig("fig:crossing-depth-cue", "3.20"),
+            fig("fig:contextual-clipping", "3.21"),
+            fig("fig:implementation-depthcue", "4.4"),
+            fig("fig:demo-steps", "5.8"),
+            fig("fig:demo-runs", "5.9"),
+        ],
         build: demo_finished,
     },
 ];
@@ -1236,20 +1194,20 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     /// Build an example on a fresh graph, the way the Examples list does after
-    /// its New. By label; where a figure has two programs, the first.
-    fn built(example: &str) -> crate::GraphState {
-        let entry = super::CATALOGUE
-            .iter()
-            .find(|entry| entry.label == example)
-            .unwrap();
-        built_entry(entry)
+    /// its New. By figure label; where a figure has two programs, the first.
+    fn built(label: &str) -> crate::GraphState {
+        built_where(|figure| figure.label == label)
     }
 
     /// By the number shown, for the panels of a figure that share its label.
     fn built_number(number: &str) -> crate::GraphState {
+        built_where(|figure| figure.number == number)
+    }
+
+    fn built_where(matches: impl Fn(&super::Figure) -> bool) -> crate::GraphState {
         let entry = super::CATALOGUE
             .iter()
-            .find(|entry| entry.number == number)
+            .find(|entry| entry.figures.iter().any(&matches))
             .unwrap();
         built_entry(entry)
     }
@@ -1258,7 +1216,7 @@ mod tests {
         let mut state = crate::GraphState::default();
         let mut pick = crate::PickState::default();
         if let Err(step) = (entry.build)(&mut state, &mut pick) {
-            panic!("{} ({}) stopped: {step}", entry.label, entry.number);
+            panic!("{} stopped: {step}", entry.name);
         }
         state
     }
