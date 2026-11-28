@@ -14,14 +14,18 @@ struct GridParams {
     fade_start: f32,
     fade_end: f32,
     line_thickness: f32,
-    // Plane coordinates of the outer boundary.
+    // Plane coordinates of the surface's own outline. An empty rect (min not
+    // below max on both axes) draws none.
     border_min: vec2<f32>,
     border_max: vec2<f32>,
+    // The outline's colour while `border_active` is on; off, it is drawn in
+    // `line_color`.
     border_color: vec4<f32>,
     border_active: f32,
     border_thickness: f32,
     footprint_count: u32,
-    _pad2: f32,
+    // 1.0 = draw the interior grid lines, 0.0 = the bare plane.
+    lines_active: f32,
     // World axes the plane's 2D grid coordinates are read along.
     axis_u: vec4<f32>,
     axis_v: vec4<f32>,
@@ -87,13 +91,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let density = max(line_width.x, line_width.y);
     let density_blend = smoothstep(0.2, 0.6, density);
 
-    let grid_color = mix(params.plane_color, params.line_color, lines);
-    let avg_color = mix(params.plane_color, params.line_color, 0.3);
+    // Without lines the distant average has nothing to average either: both
+    // collapse to the bare plane, so a volume the caret is not in stays one
+    // flat grey surface at every distance.
+    let grid_color = mix(params.plane_color, params.line_color, lines * params.lines_active);
+    let avg_color = mix(params.plane_color, params.line_color, 0.3 * params.lines_active);
     var color = mix(grid_color, avg_color, density_blend);
 
-    // Outer boundary highlight for the current-context graph grid: paint the
-    // four mesh-edge grid lines in border_color instead of line_color.
-    if params.border_active > 0.5 {
+    // The surface's own outline: its four mesh edges, drawn whether or not the
+    // interior lines are. The planes blend and so never reach the depth
+    // buffer, which leaves the depth cue's rim and crease blind to them — this
+    // is the only thing that says where a volume ends. `border_color` marks
+    // the caret's own volume; every other one is outlined in its line colour.
+    if all(params.border_min < params.border_max) {
         let d_x = min(
             abs(world_pos.x - params.border_min.x),
             abs(world_pos.x - params.border_max.x),
@@ -107,9 +117,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             1.0 - saturate(d_x / bw.x),
             1.0 - saturate(d_y / bw.y),
         );
+        let edge_color = select(params.line_color, params.border_color, params.border_active > 0.5);
         color = vec4<f32>(
-            mix(color.rgb, params.border_color.rgb, on_border),
-            max(color.a, on_border * params.border_color.a),
+            mix(color.rgb, edge_color.rgb, on_border),
+            max(color.a, on_border * edge_color.a),
         );
     }
 

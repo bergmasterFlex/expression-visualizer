@@ -391,12 +391,14 @@ struct NodeEntity {
     node_id: model::node::Id,
 }
 
-/// Marker for a per-graph grid mesh (one per root graph / Pattern sub-graph).
+/// Marker for the grid surfaces of one scope's volume — all four of them: the
+/// floor, the back wall and the two Z faces.
 ///
 /// It used to carry the offset and bounds a raycast hit was mapped back
 /// through. Picking reads `PickIndex` now, which is written where the mesh is,
-/// so the only thing left to say is *which* scope this floor belongs to — and
-/// the one reader of that is the border marking the caret's own.
+/// so the only thing left to say is *which* scope a surface belongs to — and
+/// the one reader of that is `update_grid_material`, dressing the caret's own
+/// volume differently from every other (`SurfaceFocus`).
 #[derive(Component, Clone)]
 struct ScopeGridEntity {
     /// Owner path from the root graph down to this graph's LayoutGraph.
@@ -2495,6 +2497,10 @@ fn spawn_graph_nodes(
         &grading,
     );
 
+    // Which volume gets its grid lines and the white outline. Baked in at spawn
+    // so a rebuild never shows a frame without them; `update_grid_material`
+    // keeps it in step between rebuilds, through the same `SurfaceFocus::of`.
+    let caret_path = state.scope_of_caret(&pick).map(|scope| scope.path);
     for walked_graph in state.root_graph().walk_all_graphs() {
         let Some(bounds) = walked_graph.layout_graph.grid_bounds() else {
             continue;
@@ -2517,14 +2523,6 @@ fn spawn_graph_nodes(
             continue;
         }
         let offset = walked_graph.extra_offset;
-        // `layout_range_to_world` re-normalises min/max: LAYOUT_SCALE negates
-        // Z, so scaling the corners individually would yield an inverted rect
-        // and the shader would draw no border at all.
-        let (border_lo, border_hi) = render::layout_range_to_world(
-            (bounds.min + offset).as_vec3(),
-            (bounds.max + offset).as_vec3(),
-            0.0,
-        );
         // Collect multi-cell node footprints in this LayoutGraph and convert
         // to world-space XZ rects. Fed to the grid shader to suppress
         // interior grid lines inside merged fields.
@@ -2578,12 +2576,15 @@ fn spawn_graph_nodes(
             grading.tone(&walked_graph.context),
             grading.shell_color(&walked_graph.context),
             fog_origin,
-            InteractiveFloor {
+            ScopeSurfaces {
                 scope: ScopeGridEntity {
                     context: walked_graph.context.clone(),
                 },
-                border_min: Vec2::new(border_lo.x, border_lo.z),
-                border_max: Vec2::new(border_hi.x, border_hi.z),
+                focus: SurfaceFocus::of(
+                    &walked_graph.context,
+                    caret_path.as_deref(),
+                    !screenshot.active(),
+                ),
                 footprints,
                 footprint_count,
             },
@@ -7465,18 +7466,49 @@ pub struct WorldLabel {
     pub align: render::LabelAlign,
 }
 
-/// What a scope's floor carries beyond the plain surface: the component that
-/// makes it the mouse's pick target, the border rect marking the caret's own
-/// scope, and the footprint rects that flatten multi-cell nodes.
+/// What a scope's surfaces carry beyond the plain grey plane: the component
+/// naming their scope and the focus the caret gives it — both on all four —
+/// and the footprint rects that flatten multi-cell nodes, which only the floor
+/// takes.
 ///
 /// One struct rather than four more parameters on the spawner, which is the
 /// whole of why it exists.
-struct InteractiveFloor {
+struct ScopeSurfaces {
     scope: ScopeGridEntity,
-    border_min: Vec2,
-    border_max: Vec2,
+    focus: SurfaceFocus,
     footprints: [Vec4; grid::MAX_FOOTPRINTS],
     footprint_count: u32,
+}
+
+/// How a volume's surfaces are dressed for where the caret stands.
+///
+/// Only the caret's own volume draws its interior grid lines: that is the one
+/// whose cells are being addressed, and lines in every other volume were a
+/// lattice seen through a lattice. The others keep the bare grey plane and
+/// their outline, which is what still says where they are.
+///
+/// The caret's volume also outlines all four of its surfaces in white rather
+/// than in line colour — except in screenshot mode, where nothing on screen is
+/// being pointed at. Its lines stay there: they are how a cell is read, not a
+/// pointer.
+#[derive(Clone, Copy)]
+struct SurfaceFocus {
+    lines_active: f32,
+    border_active: f32,
+}
+
+impl SurfaceFocus {
+    fn of(
+        context: &[model::node::Id],
+        caret_path: Option<&[model::node::Id]>,
+        marking: bool,
+    ) -> Self {
+        let current = Some(context) == caret_path;
+        Self {
+            lines_active: if current { 1.0 } else { 0.0 },
+            border_active: if current && marking { 1.0 } else { 0.0 },
+        }
+    }
 }
 
 /// Spawn the four grid surfaces that frame one volume: the floor it stands on,
@@ -7497,7 +7529,7 @@ struct InteractiveFloor {
 /// inside a sealed volume, so the sub-graph reads as the one node-sized box it
 /// has become. `0.0` spawns none.
 ///
-/// A volume *is* a scope, and that is why this takes an `InteractiveFloor`
+/// A volume *is* a scope, and that is why this takes a `ScopeSurfaces`
 /// rather than an optional one. A Match used to be drawn as a volume too,
 /// without one, which put two nested rooms on screen for something that is one
 /// node: it owns no `LayoutGraph`, nothing addresses a cell in it, and its arms
@@ -7524,7 +7556,7 @@ fn spawn_volume_surfaces(
     tone: f32,
     shell: Srgba,
     fog_origin: Vec3,
-    floor: InteractiveFloor,
+    scope: ScopeSurfaces,
     index: &mut PickIndex,
 ) {
     let size_x = (max.x - min.x + 1) as f32 * render::LAYOUT_SCALE.x.abs();
@@ -7592,20 +7624,38 @@ fn spawn_volume_surfaces(
     }
     index.volumes.push(lifted);
 
+    // Every surface is outlined at its own four edges, so together they trace
+    // all twelve edges of the volume — which nothing else would: the surfaces
+    // blend, never reach the depth buffer, and so stay invisible to the depth
+    // cue's rim and crease. One world box, read on each surface along its own
+    // two axes; those are unit world axes, so a dot product just picks the
+    // coordinate and min stays min.
+    //
+    // `layout_range_to_world` re-normalises min/max: LAYOUT_SCALE negates Y and
+    // Z, so scaling the corners individually would yield an inverted rect and
+    // the shader would draw no outline at all.
+    let (world_lo, world_hi) =
+        render::layout_range_to_world((min + offset).as_vec3(), (max + offset).as_vec3(), 0.0);
+    let surface = |axis_u: Vec3, axis_v: Vec3| grid::GridMaterial {
+        border_min: Vec2::new(world_lo.dot(axis_u), world_lo.dot(axis_v)),
+        border_max: Vec2::new(world_hi.dot(axis_u), world_hi.dot(axis_v)),
+        border_active: scope.focus.border_active,
+        lines_active: scope.focus.lines_active,
+        ..grid::GridMaterial::scope_surface(axis_u, axis_v, fade, tone, fog_origin)
+    };
+
     // ── The floor: the lower bounding edge of the volume's last row, so what
     // stands in it stands *on* it rather than hanging under it.
     let floor_center = centre(mid_x, (max.y + 1) as f32, mid_z);
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(size_x, size_z).build())),
         MeshMaterial3d(materials_grid.add(grid::GridMaterial {
-            border_min: floor.border_min,
-            border_max: floor.border_max,
-            footprint_count: floor.footprint_count,
-            footprints: floor.footprints,
-            ..grid::GridMaterial::scope_surface(Vec3::X, Vec3::Z, fade, tone, fog_origin)
+            footprint_count: scope.footprint_count,
+            footprints: scope.footprints,
+            ..surface(Vec3::X, Vec3::Z)
         })),
         Transform::from_translation(floor_center),
-        floor.scope,
+        scope.scope.clone(),
         SceneEntity,
     ));
 
@@ -7627,14 +7677,9 @@ fn spawn_volume_surfaces(
         ),
         // `u` runs the way the volume does, `v` is its rows — the same reading
         // the Z faces' `(X, Y)` gives.
-        MeshMaterial3d(materials_grid.add(grid::GridMaterial::scope_surface(
-            Vec3::Z,
-            Vec3::Y,
-            fade,
-            tone,
-            fog_origin,
-        ))),
+        MeshMaterial3d(materials_grid.add(surface(Vec3::Z, Vec3::Y))),
         Transform::from_xyz(wall_center.x, wall_center.y, wall_center.z),
+        scope.scope.clone(),
         SceneEntity,
     ));
 
@@ -7653,14 +7698,9 @@ fn spawn_volume_surfaces(
                         .build(),
                 ),
             ),
-            MeshMaterial3d(materials_grid.add(grid::GridMaterial::scope_surface(
-                Vec3::X,
-                Vec3::Y,
-                fade,
-                tone,
-                fog_origin,
-            ))),
+            MeshMaterial3d(materials_grid.add(surface(Vec3::X, Vec3::Y))),
             Transform::from_xyz(face_center.x, face_center.y, face_z),
+            scope.scope.clone(),
             SceneEntity,
         ));
     }
@@ -10518,22 +10558,19 @@ fn update_grid_material(
     grid_q: Query<(&ScopeGridEntity, &MeshMaterial3d<grid::GridMaterial>)>,
     mut materials: ResMut<Assets<grid::GridMaterial>>,
 ) {
-    // The border says where something *is* rather than what the program does.
-    // In screenshot mode there is nothing on screen to point at, so it marks
-    // nothing.
+    // The same rule the spawn pass bakes in, so the two cannot disagree; this
+    // only keeps it in step between rebuilds. The border says where something
+    // *is* rather than what the program does, so in screenshot mode — nothing
+    // on screen to point at — it marks nothing.
     let marking = !screenshot.active();
-    // The bordered grid is the one the caret addresses.
     let caret_path = state.scope_of_caret(&pick).map(|s| s.path);
     for (scope_grid, mat_handle) in grid_q.iter() {
+        let focus = SurfaceFocus::of(&scope_grid.context, caret_path.as_deref(), marking);
         let Some(mat) = materials.get_mut(&mat_handle.0) else {
             continue;
         };
-        mat.border_active =
-            if marking && Some(scope_grid.context.as_slice()) == caret_path.as_deref() {
-                1.0
-            } else {
-                0.0
-            };
+        mat.lines_active = focus.lines_active;
+        mat.border_active = focus.border_active;
     }
 }
 
