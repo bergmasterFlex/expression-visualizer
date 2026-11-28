@@ -128,7 +128,7 @@ impl GridMaterial {
         Self {
             // Neutral, like the background it is laid over.
             plane_color: LinearRgba::new(0.075 * tone, 0.075 * tone, 0.075 * tone, 0.55 * fade),
-            line_color: LinearRgba::new(0.2 * tone, 0.2 * tone, 0.5 * tone, 0.4 * fade),
+            line_color: LinearRgba::new(0.22 * tone, 0.22 * tone, 0.22 * tone, 0.4 * fade),
             spacing: crate::render::CELL,
             fade_start: crate::render::CELL * 5.0,
             fade_end: crate::render::CELL * 34.0,
@@ -218,8 +218,8 @@ fn spawn_grid(
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(size, size).build())),
         MeshMaterial3d(materials.add(GridMaterial {
-            plane_color: LinearRgba::new(0.2, 0.2, 0.3, 0.08),
-            line_color: LinearRgba::new(0.2, 0.2, 0.5, 0.15),
+            plane_color: LinearRgba::new(0.21, 0.21, 0.21, 0.08),
+            line_color: LinearRgba::new(0.22, 0.22, 0.22, 0.15),
             spacing: config.spacing,
             fade_start: config.fade_start,
             fade_end: config.fade_end,
