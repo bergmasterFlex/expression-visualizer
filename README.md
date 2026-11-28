@@ -110,6 +110,7 @@ from the keyboard.
 | Wheel | pointing at the scene | step the pick deeper behind |
 | Drag | free camera | orbit — right pans, wheel zooms |
 | `Ctrl`+drag | any | orbit — right pans, wheel zooms |
+| Click | in a dialog | press the button, field or row |
 
 ### Evaluation
 
@@ -128,15 +129,23 @@ problem list unfolds, and blinks when the start was asked for from the keyboard.
 | `Ctrl`+`h` `←` | EVALUATE | take the last step back |
 | `Escape` | EVALUATE | end the run, back to NORMAL |
 
-A program with Inputs asks for their values first. That dialog, and the one that reports an error,
-take the keyboard while they are open; they are not part of `BINDINGS`.
+### Dialogs
+
+A program with Inputs asks for their values before it runs, and a run that cannot go on says why in
+a dialog of its own. **New** and **Examples** ask before they replace the graph. While a dialog is
+open its keys are the only ones alive, and the panel on the right lists them like any other.
 
 | Keys | When | What it does |
 |---|---|---|
 | `Tab`, `Shift`+`Tab` | values dialog | go to the next field, or the one before |
 | `Return` | values dialog | evaluate with these values |
-| `Escape` | values dialog | cancel |
+| `Escape` | values dialog | cancel the run |
 | `Return`, `Escape` | error dialog | close it |
+| `Return` | New dialog | discard the graph and start over |
+| `Escape` | New dialog | keep the graph |
+| `j` `k` `↑` `↓` | Examples list | light the next example, or the one before |
+| `Return` | Examples list | load it, in place of the graph |
+| `Escape` | Examples list | close the list, keep the graph |
 
 ## Defined Functions
 

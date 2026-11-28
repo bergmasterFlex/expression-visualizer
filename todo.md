@@ -1320,24 +1320,62 @@ Insert-Mode), das wird live ab H0/H1/H2 gefahren und nicht als Zustand hinterleg
 
 ---
 
-## 24. Die Modals sind nicht in `BINDINGS`, und zwei gehen nur mit der Maus
+## 24. ~~Die Modals sind nicht in `BINDINGS`, und zwei gehen nur mit der Maus~~ — erledigt im Prototyp
 
-**Gefunden am 2026-11-26** bei §10. Die Tabelle in `src/keymap.rs` kennt nur Orte im Graphen
-(`Context`), keine Modals. Was ein Modal mit der Tastatur macht, steht deshalb neben ihr:
+  **Erledigt am 2026-11-28, nach dem Vorschlag unten.** Die vier Dialoge stehen in `BINDINGS`,
+  `Group::Dialog`, und alle vier gehen per Tastatur:
 
-- **Werte-Modal und Fehler-Modal** gehen seit §10 per Tastatur (`handle_modal_keys`: `Tab`,
-  `Return`, `Escape`), aber ausserhalb von `BINDINGS`. Der README führt sie in einer eigenen,
-  handgeschriebenen Tabelle — genau die Drift, gegen die die Tabelle gebaut ist.
-- **„New"-Rückfrage und „Examples"-Liste** gehen nur mit der Maus: kein `Return`, kein `Escape`,
-  keine Pfeile durch die Liste. Anhang B (*„every possible action of the editor"*) ist dort weiter
-  unbelegt — sofern man die beiden zum Editor zählt und nicht zum Werkzeug fürs Aufnehmen.
+  | Taste | Dialog | Was |
+  |---|---|---|
+  | `Tab` / `Shift+Tab` | Werte | nächstes / voriges Feld |
+  | `Return` / `Escape` | Werte | auswerten / abbrechen |
+  | `Return`, `Escape` | Fehler | schliessen |
+  | `Return` / `Escape` | New | verwerfen und neu / Graph behalten |
+  | `j k ↑↓` | Examples | Zeile hell machen, gehalten wiederholt, an den Enden Halt |
+  | `Return` / `Escape` | Examples | laden / schliessen |
 
-### Zu tun
+  - **`Context.modal`** ist `crate::ModalKind`, das `sync_modal_ui` schon hatte — kein zweites
+    Enum. Alle Editor-Prädikate stehen auf `editor()` (= kein Modal), also sind unter einem Dialog
+    nur dessen Zeilen lebendig, im Panel wie im Dispatch. **Eine Ausnahme:** `Ctrl+drag` (neues
+    Prädikat `orbiting`), weil `camera::orbit_input` für kein Modal beiseitetritt — die Zeile
+    verschwinden zu lassen, während die Geste weiter geht, wäre wieder Drift.
+  - `handle_modal_keys` fragt `resolve` pro Nachricht wie die anderen Systeme. Taste und Knopf
+    rufen dieselbe Funktion: `submit_input_values`, `discard_graph`, `load_example` (die letzten
+    zwei neu, herausgezogen aus `handle_confirm_new_button` / `handle_example_option`).
+  - **Examples hat jetzt eine helle Zeile:** `EvalPhase::ExamplesPrompt { lit }`, öffnet auf der
+    ersten. `sync_example_lit` schreibt `HoverFill`/`HoverInk` der Zeilen um, nach dem Muster von
+    `menu_row_look`. Die Maus bewegt `lit` nicht; ein Klick lädt weiter die geklickte Zeile.
+  - **Das Panel bleibt unter einem Dialog stehen.** Es trug `EditorChrome` und ging mit jedem Modal
+    weg; jetzt schreibt `sync_which_key_frame` seine `display` (nur Screenshot-Modus blendet aus)
+    und hebt es über den Backdrop (`GlobalZIndex` 51 statt 10). Die Überschrift nennt den Dialog
+    (`keymap::place`). Unter einem Dialog steht in der Maus-Spalte eine Zeile „Click — press the
+    button, field or row".
+  - `Return` auf New und Examples verlangt `!read_only`, wie die Knöpfe. Erreichbar ist das nicht
+    (der Wechsel nach `Explore` schliesst die Dialoge), aber die Zeile soll nicht mehr versprechen
+    als der Knopf.
+  - README: Abschnitt „Dialogs" aus den Zeilen, die handgeschriebene Tabelle ist weg.
 
-- [ ] Entscheiden, ob Modals in die Tabelle gehören. Vorschlag: `Context` bekommt ein Feld für das
-      offene Modal (`None`, `Values`, `Error`, `ConfirmNew`, `Examples`), die Editor-Prädikate
-      verlangen `None`, und `handle_modal_keys` fragt `resolve` wie die anderen Systeme. Dann
-      kommen die Zeilen in die Leiste und der README wieder aus einer Quelle.
-- [ ] „New": `Return` bestätigt, `Escape` bricht ab.
-- [ ] „Examples": `↑`/`↓` (oder `j`/`k`) durch die Liste, `Return` lädt, `Escape` schliesst.
-- [ ] Danach die handgeschriebene Modal-Tabelle im README durch die extrahierte ersetzen.
+  **Offen:** New und Examples *öffnen* geht weiter nur mit der Maus (Knöpfe oben). Nach §24 nicht
+  verlangt; falls Anhang B das braucht, wäre es eine NORMAL-Zeile pro Knopf.
+
+  **Gefunden am 2026-11-26** bei §10. Die Tabelle in `src/keymap.rs` kennt nur Orte im Graphen
+  (`Context`), keine Modals. Was ein Modal mit der Tastatur macht, steht deshalb neben ihr:
+
+  - **Werte-Modal und Fehler-Modal** gehen seit §10 per Tastatur (`handle_modal_keys`: `Tab`,
+    `Return`, `Escape`), aber ausserhalb von `BINDINGS`. Der README führt sie in einer eigenen,
+    handgeschriebenen Tabelle — genau die Drift, gegen die die Tabelle gebaut ist.
+  - **„New"-Rückfrage und „Examples"-Liste** gehen nur mit der Maus: kein `Return`, kein `Escape`,
+    keine Pfeile durch die Liste. Anhang B (*„every possible action of the editor"*) ist dort weiter
+    unbelegt — sofern man die beiden zum Editor zählt und nicht zum Werkzeug fürs Aufnehmen.
+
+  ### Zu tun
+
+  - [x] Entscheiden, ob Modals in die Tabelle gehören. Vorschlag: `Context` bekommt ein Feld für das
+        offene Modal (`None`, `Values`, `Error`, `ConfirmNew`, `Examples`), die Editor-Prädikate
+        verlangen `None`, und `handle_modal_keys` fragt `resolve` wie die anderen Systeme. Dann
+        kommen die Zeilen in die Leiste und der README wieder aus einer Quelle.
+        → So umgesetzt, siehe oben.
+  - [x] „New": `Return` bestätigt, `Escape` bricht ab.
+  - [x] „Examples": `↑`/`↓` (oder `j`/`k`) durch die Liste, `Return` lädt, `Escape` schliesst.
+        → beides: `j k` und die Pfeile.
+  - [x] Danach die handgeschriebene Modal-Tabelle im README durch die extrahierte ersetzen.

@@ -1604,10 +1604,14 @@ enum EvalPhase {
     /// graph state when it runs, and the only thing this phase remembers is
     /// that the question is on screen.
     ConfirmNew,
-    /// The list of examples on screen. It carries nothing, for the reason
-    /// `ConfirmNew` carries nothing: the list is `example::CATALOGUE`, and the
-    /// row that is clicked says which entry it was.
-    ExamplesPrompt,
+    /// The list of examples on screen. The list itself is not carried — it is
+    /// `example::CATALOGUE`, and a row that is clicked says which entry it
+    /// was — but the keyboard needs a row to stand on, and that is `lit`: the
+    /// index into the catalogue that `Return` loads and `j`/`k` move. It opens
+    /// on the first, the way the values modal opens on its first field.
+    ExamplesPrompt {
+        lit: usize,
+    },
     InputPrompt {
         /// Stable node_id order; values mirror what the user has typed so far.
         inputs: Vec<(model::node::Id, String)>,
@@ -1657,7 +1661,7 @@ fn modal_is_open(eval: &EvalState) -> bool {
         eval.phase,
         EvalPhase::ErrorModal(_)
             | EvalPhase::ConfirmNew
-            | EvalPhase::ExamplesPrompt
+            | EvalPhase::ExamplesPrompt { .. }
             | EvalPhase::InputPrompt { .. }
     )
 }
@@ -3251,7 +3255,10 @@ fn handle_camera_menu_click(
                 &mut mode,
                 &mut rebuild,
             );
-            if matches!(eval.phase, EvalPhase::ConfirmNew | EvalPhase::ExamplesPrompt) {
+            if matches!(
+                eval.phase,
+                EvalPhase::ConfirmNew | EvalPhase::ExamplesPrompt { .. }
+            ) {
                 eval.phase = EvalPhase::Idle;
             }
         }
@@ -5418,6 +5425,11 @@ fn handle_evaluate_button(
 
 /// Identifier of the currently displayed modal kind, used by sync_modal_ui
 /// to detect phase transitions without comparing full enum payloads.
+///
+/// And by `keymap::Context`, for the same reason from the other side: which
+/// dialog stands is all a key binding asks, never what it holds — so moving
+/// the lit row of the Examples list neither respawns the modal nor rebuilds
+/// the panel.
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum ModalKind {
     #[default]
@@ -5432,7 +5444,7 @@ fn modal_kind(phase: &EvalPhase) -> ModalKind {
     match phase {
         EvalPhase::ErrorModal(_) => ModalKind::Error,
         EvalPhase::ConfirmNew => ModalKind::ConfirmNew,
-        EvalPhase::ExamplesPrompt => ModalKind::Examples,
+        EvalPhase::ExamplesPrompt { .. } => ModalKind::Examples,
         EvalPhase::InputPrompt { .. } => ModalKind::InputPrompt,
         _ => ModalKind::None,
     }
@@ -5463,8 +5475,8 @@ fn sync_modal_ui(
         EvalPhase::ConfirmNew => {
             spawn_confirm_new_modal(&mut commands, &ui_font.0);
         }
-        EvalPhase::ExamplesPrompt => {
-            spawn_examples_modal(&mut commands, &ui_font.0);
+        EvalPhase::ExamplesPrompt { lit } => {
+            spawn_examples_modal(&mut commands, &ui_font.0, *lit);
         }
         EvalPhase::InputPrompt { inputs } => {
             let root = state.root_graph();
@@ -5634,7 +5646,11 @@ fn spawn_confirm_new_modal(commands: &mut Commands, font: &Handle<Font>) {
 /// One text per row, number and title together: the UI font is monospaced, so
 /// padding the number is what lines the titles up, and a row with one text is
 /// one that `HoverInk` lights whole.
-fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>) {
+///
+/// `lit` is the row the keyboard stands on, drawn lit from the start so the
+/// first frame already says what `Return` would load; `sync_example_lit` keeps
+/// it so as `j`/`k` move it.
+fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>, lit: usize) {
     commands
         .spawn((
             backdrop_node(),
@@ -5682,6 +5698,7 @@ fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>) {
                     ))
                     .with_children(|list| {
                         for (index, entry) in example::CATALOGUE.iter().enumerate() {
+                            let (fill, ink) = example_row_look(index == lit);
                             list.spawn((
                                 Button,
                                 Node {
@@ -5689,15 +5706,9 @@ fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>) {
                                     border_radius: BorderRadius::all(Val::Px(3.0)),
                                     ..default()
                                 },
-                                BackgroundColor(FILL_NONE),
-                                HoverFill {
-                                    rest: FILL_NONE,
-                                    hot: ROW_HOT,
-                                },
-                                HoverInk {
-                                    rest: INK_BRIGHT,
-                                    hot: INK_HOT,
-                                },
+                                BackgroundColor(fill.rest),
+                                fill,
+                                ink,
                                 ExampleOption(index),
                                 ModalEntity,
                             ))
@@ -5705,7 +5716,7 @@ fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>) {
                                 row.spawn((
                                     Text::new(format!("{:<6}{}", entry.number, entry.title)),
                                     text_font(font, 14.0),
-                                    TextColor(INK_BRIGHT),
+                                    TextColor(ink.rest),
                                     ModalEntity,
                                 ));
                             });
@@ -5734,6 +5745,82 @@ fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>) {
                     });
             });
         });
+}
+
+/// How an Examples row answers the pointer, lit by the keyboard or not.
+///
+/// The lit row rests where a hovered one is lifted to, and lifts a little
+/// further under the pointer — `menu_row_look`'s arrangement, for its reason:
+/// a painter that sent the lit row back to transparent as the pointer left it
+/// would unlight the row `Return` is about to load.
+fn example_row_look(lit: bool) -> (HoverFill, HoverInk) {
+    if lit {
+        (
+            HoverFill {
+                rest: ROW_HOT,
+                hot: Color::srgba(0.26, 0.26, 0.36, 0.95),
+            },
+            HoverInk {
+                rest: INK_HOT,
+                hot: INK_HOT,
+            },
+        )
+    } else {
+        (
+            HoverFill {
+                rest: FILL_NONE,
+                hot: ROW_HOT,
+            },
+            HoverInk {
+                rest: INK_BRIGHT,
+                hot: INK_HOT,
+            },
+        )
+    }
+}
+
+/// Keep the Examples list lit on the row the keyboard stands on.
+///
+/// A second writer of these rows' colours beside `paint_hover`, and the one
+/// arrangement in which two writers cannot take turns: this rewrites the
+/// `HoverFill` and `HoverInk` that `paint_hover` reads, and paints from the
+/// same `Interaction` that it would. Whichever of the two runs last in a frame
+/// paints what the other would have.
+///
+/// Asked every frame rather than on a change of `EvalState`, which is written
+/// mutably all over and so changes far more often than the lit row does; a row
+/// that already looks right is compared and left alone.
+fn sync_example_lit(
+    eval: Res<EvalState>,
+    mut row_q: Query<(
+        &ExampleOption,
+        &Interaction,
+        &mut HoverFill,
+        &mut HoverInk,
+        &mut BackgroundColor,
+        &Children,
+    )>,
+    mut ink_q: Query<&mut TextColor>,
+) {
+    let EvalPhase::ExamplesPrompt { lit } = &eval.phase else {
+        return;
+    };
+    for (option, interaction, mut fill, mut ink, mut bg, children) in row_q.iter_mut() {
+        let (want_fill, want_ink) = example_row_look(option.0 == *lit);
+        if fill.rest == want_fill.rest && fill.hot == want_fill.hot && ink.rest == want_ink.rest {
+            continue;
+        }
+        *fill = want_fill;
+        *ink = want_ink;
+        let hot = matches!(*interaction, Interaction::Hovered | Interaction::Pressed);
+        bg.0 = if hot { fill.hot } else { fill.rest };
+        let wanted = if hot { ink.hot } else { ink.rest };
+        for child in children.iter() {
+            if let Ok(mut color) = ink_q.get_mut(child) {
+                color.0 = wanted;
+            }
+        }
+    }
 }
 
 fn spawn_input_modal(
@@ -5938,7 +6025,7 @@ fn handle_examples_button(
         return;
     }
     if interaction_q.iter().any(|i| *i == Interaction::Pressed) {
-        eval.phase = EvalPhase::ExamplesPrompt;
+        eval.phase = EvalPhase::ExamplesPrompt { lit: 0 };
     }
 }
 
@@ -6024,18 +6111,26 @@ fn handle_confirm_new_button(
     if exploring(&orbit) {
         return;
     }
-    for interaction in interaction_q.iter() {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
-        start_over(&mut state, &mut pick);
-        rebuild.0 = true;
-        eval.phase = EvalPhase::Idle;
+    if interaction_q.iter().any(|i| *i == Interaction::Pressed) {
+        discard_graph(&mut state, &mut pick, &mut rebuild, &mut eval);
     }
 }
 
-/// Load the example whose row was pressed: start over exactly as New does, then
-/// let the example build onto the fresh graph.
+/// What `Discard` and `Return` on the New question both do: start over, and
+/// close the question. One function, so that the key and the button beside it
+/// cannot come to mean two things.
+fn discard_graph(
+    state: &mut GraphState,
+    pick: &mut PickState,
+    rebuild: &mut NeedsRebuild,
+    eval: &mut EvalState,
+) {
+    start_over(state, pick);
+    rebuild.0 = true;
+    eval.phase = EvalPhase::Idle;
+}
+
+/// Load the example whose row was pressed. See `load_example`.
 ///
 /// The same guard as `handle_confirm_new_button`, for the same reason: the
 /// switch to `Explore` closes this list, and this refuses it as well.
@@ -6047,7 +6142,7 @@ fn handle_example_option(
     mut eval: ResMut<EvalState>,
     orbit: Res<camera::OrbitCamera>,
 ) {
-    if exploring(&orbit) || !matches!(eval.phase, EvalPhase::ExamplesPrompt) {
+    if exploring(&orbit) || !matches!(eval.phase, EvalPhase::ExamplesPrompt { .. }) {
         return;
     }
     let Some(entry) = interaction_q
@@ -6057,16 +6152,26 @@ fn handle_example_option(
     else {
         return;
     };
-    start_over(&mut state, &mut pick);
+    load_example(entry, &mut state, &mut pick, &mut rebuild, &mut eval);
+}
+
+/// Start over exactly as New does, then let the example build onto the fresh
+/// graph, and close the list. A pressed row and `Return` on the lit one both
+/// come here.
+fn load_example(
+    entry: &example::Example,
+    state: &mut GraphState,
+    pick: &mut PickState,
+    rebuild: &mut NeedsRebuild,
+    eval: &mut EvalState,
+) {
+    start_over(state, pick);
     // A step the editor refuses leaves the graph as far as it got. That is a
     // bug in the example, not a state a user meets, and the half-built graph
     // is the quickest way to see which step it was.
-    match (entry.build)(&mut state, &mut pick) {
+    match (entry.build)(state, pick) {
         Ok(()) => info!("loaded example {} ({})", entry.number, entry.label),
-        Err(step) => warn!(
-            "example {} ({}) stopped: {step}",
-            entry.number, entry.label
-        ),
+        Err(step) => warn!("example {} ({}) stopped: {step}", entry.number, entry.label),
     }
     // The builder walked the caret all over the program; a figure starts with
     // it at the origin, in the top-level volume, the way a New leaves it.
@@ -6176,43 +6281,69 @@ fn submit_input_values<'a>(
     }
 }
 
-/// The keyboard's half of the two modals that stand on the way into a run and
-/// out of one — the values modal and the error modal. Without it, `e` on a
-/// program with Inputs opened a modal only the mouse could answer.
+/// The keyboard's half of the four dialogs: the values modal and the error
+/// modal on the way into a run and out of one, and the New question and the
+/// Examples list in front of a fresh graph. Without it, `e` on a program with
+/// Inputs opened a modal only the mouse could answer, and New and Examples
+/// could not be answered from the keyboard at all.
 ///
-/// - values modal: `Tab`/`Shift+Tab` walk the fields, `Return` evaluates,
-///   `Escape` cancels;
-/// - error modal: `Return` or `Escape` closes it.
+/// Which key does what is `keymap::BINDINGS`' to say, as it is for every other
+/// system that reads the keyboard: the dialog is a field of `keymap::Context`,
+/// the editor's rows step aside while one stands, and the dialog's own rows
+/// are the only ones `resolve` can answer with. So the panel shows these keys
+/// while the dialog is open, and the README lists them from the same rows.
+///
+/// Every arm calls what the button beside it calls — `submit_input_values` for
+/// `Evaluate`, `discard_graph` for `Discard`, `load_example` for a row — so a
+/// key and its button cannot come to mean two things.
 ///
 /// After `text_input_keyboard`, so that what was typed in the same batch as
 /// the `Return` is in the fields when they are read.
 ///
-/// Not in `keymap::BINDINGS`: the table's `Context` is the editor's, and a
-/// modal is not a place in the graph. Which leaves these keys outside the
-/// single source the README is extracted from — see §24 in `todo.md`.
+/// The context is asked afresh per message, as the editor's systems ask it: a
+/// `Return` that answers one dialog may open another, and the keys behind it
+/// in the batch are that one's.
+#[allow(clippy::too_many_arguments)]
 fn handle_modal_keys(
     mut key_events: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
     mut eval: ResMut<EvalState>,
-    state: Res<GraphState>,
+    mode: Res<EditorMode>,
+    mut state: ResMut<GraphState>,
+    mut pick: ResMut<PickState>,
+    prompt: Res<InsertPrompt>,
+    draft: Res<DraftState>,
+    mut rebuild: ResMut<NeedsRebuild>,
+    orbit: Res<camera::OrbitCamera>,
     mut input_q: Query<(&ModalInputValue, &mut TextInput)>,
 ) {
-    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let mods = keymap::Mods {
+        shift: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
+        ctrl: keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight),
+    };
     for ev in key_events.read() {
-        if ev.state != bevy::input::ButtonState::Pressed || ev.repeat {
+        if ev.state != bevy::input::ButtonState::Pressed {
             continue;
         }
-        match (&eval.phase, &ev.logical_key) {
-            (
-                EvalPhase::ErrorModal(_),
-                bevy::input::keyboard::Key::Enter | bevy::input::keyboard::Key::Escape,
-            ) => {
-                eval.phase = EvalPhase::Idle;
-            }
-            (EvalPhase::InputPrompt { .. }, bevy::input::keyboard::Key::Escape) => {
-                eval.phase = EvalPhase::Idle;
-            }
-            (EvalPhase::InputPrompt { .. }, bevy::input::keyboard::Key::Enter) => {
+        let context = keymap::context(
+            mode_now(*mode, &eval),
+            modal_kind(&eval.phase),
+            &state,
+            &pick,
+            &prompt,
+            &draft,
+            alt_held(&keys),
+            exploring(&orbit),
+        );
+        let Some((action, binding)) = keymap::resolve(&context, &ev.logical_key, mods) else {
+            continue;
+        };
+        if binding.once && ev.repeat {
+            continue;
+        }
+        match action {
+            keymap::Action::CloseModal => eval.phase = EvalPhase::Idle,
+            keymap::Action::SubmitValues => {
                 let mut fields: Vec<(usize, model::node::Id, String)> = input_q
                     .iter()
                     .map(|(m, input)| (m.order, m.node_id.clone(), input.value.clone()))
@@ -6224,7 +6355,7 @@ fn handle_modal_keys(
                     fields.iter().map(|(_, id, typed)| (id, typed.as_str())),
                 );
             }
-            (EvalPhase::InputPrompt { .. }, bevy::input::keyboard::Key::Tab) => {
+            keymap::Action::FieldStep => {
                 let count = input_q.iter().count();
                 if count == 0 {
                     continue;
@@ -6236,7 +6367,7 @@ fn handle_modal_keys(
                     .iter()
                     .find(|(_, input)| input.focused)
                     .map(|(m, _)| m.order);
-                let to = match (from, shift) {
+                let to = match (from, mods.shift) {
                     (Some(at), false) => (at + 1) % count,
                     (Some(at), true) => (at + count - 1) % count,
                     (None, false) => 0,
@@ -6252,6 +6383,29 @@ fn handle_modal_keys(
                     }
                 }
             }
+            keymap::Action::DiscardGraph => {
+                discard_graph(&mut state, &mut pick, &mut rebuild, &mut eval);
+            }
+            // Stopping at either end rather than wrapping round, unlike `Tab`
+            // in the values modal: a held `j` is how the last row is reached,
+            // and a list that wrapped would carry it past and back to the top.
+            keymap::Action::ExampleStep(delta) => {
+                let last = example::CATALOGUE.len().saturating_sub(1);
+                if let EvalPhase::ExamplesPrompt { lit } = &mut eval.phase {
+                    *lit = lit.saturating_add_signed(delta).min(last);
+                }
+            }
+            keymap::Action::LoadExample => {
+                let EvalPhase::ExamplesPrompt { lit } = &eval.phase else {
+                    continue;
+                };
+                let Some(entry) = example::CATALOGUE.get(*lit) else {
+                    continue;
+                };
+                load_example(entry, &mut state, &mut pick, &mut rebuild, &mut eval);
+            }
+            // Everything else is the editor's, the caret's, the wiring's or
+            // the run's, and no dialog is open for it to be this system's.
             _ => {}
         }
     }
@@ -9278,14 +9432,54 @@ fn spawn_which_key(mut commands: Commands) {
         BackgroundColor(Color::srgba(0.10, 0.10, 0.16, 0.9)),
         BorderColor::all(Color::srgb(0.25, 0.25, 0.4)),
         // Above the run panel, which is spawned later and would otherwise
-        // cover it. Well below the modals, which own 50.
-        GlobalZIndex(10),
+        // cover it. Lifted above the modals while one stands, by
+        // `sync_which_key_frame`.
+        GlobalZIndex(WHICH_KEY_Z),
         // Carried with no handler, so a click on the panel does not fall
         // through and move the caret to whatever cell is behind it.
         Button,
         WhichKeyPanel,
-        EditorChrome,
+        // Not `EditorChrome`: the chrome steps aside for a modal, and this is
+        // the one piece of it that has something to say about a modal — its
+        // keys. `sync_which_key_frame` writes its `display` instead.
     ));
+}
+
+/// The panel's layer at rest: above the run panel, below the modals' 50.
+const WHICH_KEY_Z: i32 = 10;
+
+/// The panel's layer while a modal stands: above the modal's backdrop, so the
+/// dialog's keys are read in the place every other key is read.
+const WHICH_KEY_OVER_MODAL_Z: i32 = 51;
+
+/// Sole writer of the which-key panel's `display` and `GlobalZIndex`.
+///
+/// It used to wear `EditorChrome` and go with the rest of the chrome whenever
+/// a modal opened, which was right while a modal's keys were not in the table:
+/// the panel had nothing to say about one. Now it has, so a modal lifts it
+/// over the backdrop instead of taking it away. Screenshot mode still takes it
+/// away, for the reason it takes every other piece of the chrome.
+fn sync_which_key_frame(
+    eval: Res<EvalState>,
+    screenshot: Res<ScreenshotMode>,
+    mut panel_q: Query<(&mut Node, &mut GlobalZIndex), With<WhichKeyPanel>>,
+    mut last: Local<Option<(bool, bool)>>,
+) {
+    let now = (screenshot.active(), modal_is_open(&eval));
+    if *last == Some(now) {
+        return;
+    }
+    let Ok((mut node, mut z)) = panel_q.single_mut() else {
+        return;
+    };
+    *last = Some(now);
+    let (hidden, over_modal) = now;
+    node.display = if hidden { Display::None } else { Display::Flex };
+    z.0 = if over_modal {
+        WHICH_KEY_OVER_MODAL_Z
+    } else {
+        WHICH_KEY_Z
+    };
 }
 
 /// The header folds the list. The rows answer to nothing — they are a readout.
@@ -9337,6 +9531,7 @@ fn sync_which_key(
     let mode = mode_now(*mode, &eval);
     let context = keymap::context(
         mode,
+        modal_kind(&eval.phase),
         &state,
         &pick,
         &prompt,
@@ -10546,6 +10741,7 @@ fn handle_editor_keys(
         // would answer every key in a burst with the state the burst began in.
         let context = keymap::context(
             mode_now(*mode, &eval),
+            modal_kind(&eval.phase),
             &state,
             &pick,
             &prompt,
@@ -10841,6 +11037,15 @@ fn handle_editor_keys(
             keymap::Action::EnterEvaluate
             | keymap::Action::RunToEnd
             | keymap::Action::LeaveEvaluate => break,
+            // A dialog's keys, which `handle_modal_keys` answers. Unreachable
+            // from here twice over: `captured` skips the batch while a dialog
+            // stands, and without one no dialog row is alive to resolve to.
+            keymap::Action::FieldStep
+            | keymap::Action::SubmitValues
+            | keymap::Action::CloseModal
+            | keymap::Action::DiscardGraph
+            | keymap::Action::ExampleStep(_)
+            | keymap::Action::LoadExample => {}
         }
     }
 }
@@ -10893,6 +11098,7 @@ fn handle_eval_keys(
         }
         let context = keymap::context(
             mode_now(*mode, &eval),
+            modal_kind(&eval.phase),
             &state,
             &pick,
             &prompt,
@@ -11293,6 +11499,7 @@ fn handle_arrow_keys(
     // EVALUATE's.
     let context = keymap::context(
         mode_now(*mode, &eval),
+        modal_kind(&eval.phase),
         &state,
         &pick,
         &prompt,
@@ -11761,6 +11968,7 @@ fn handle_edge_hop_keys(
     let direction = arrow.or(letter).and_then(|struck| {
         let context = keymap::context(
             mode_now(*mode, &eval),
+            modal_kind(&eval.phase),
             &state,
             &pick,
             &prompt,
@@ -12892,6 +13100,10 @@ fn main() {
                 // draws it has to see the fold in the same frame it was asked
                 // for — the same argument the diagnostics pair below makes.
                 (handle_which_key_click, sync_which_key).chain(),
+                // Unordered for `paint_hover`'s reason: each reads a resource
+                // and writes a look, and a frame late is a frame of a look.
+                sync_which_key_frame,
+                sync_example_lit,
                 // Chained: the click may fold the list, and the sync that draws
                 // it has to see the fold in the same frame it was asked for.
                 (
