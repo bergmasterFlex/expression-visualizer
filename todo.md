@@ -1113,7 +1113,7 @@ um den Kasten in der Abbildung lesen zu können.
 
 ---
 
-## 19. `04:41` druckt eine Downloadgrösse, die kein Artefakt im Repo hat
+## 19. ~~`04:41` druckt eine Downloadgrösse, die kein Artefakt im Repo hat~~ — erledigt
 
   **Gefunden am 2026-10-24** bei der Faktenprüfung von Kapitel 6 gegen den Prototyp. `04:41` sagt:
   *„The WebAssembly download of the browser target is 26 megabytes compressed."*
@@ -1145,20 +1145,21 @@ um den Kasten in der Abbildung lesen zu können.
 
   - [x] Einen **Release**-Build machen (`trunk build --release`) und die gzip-Grösse des `.wasm`
         messen. → siehe oben, 9,0 MB.
-  - [ ] `04:41` (heute `04:40`) auf die gemessene Zahl setzen **und `index.html:63` mitziehen**,
+  - [x] `04:41` (heute `04:40`) auf die gemessene Zahl setzen **und `index.html:63` mitziehen**,
         damit der Ladebalken denselben Nenner hat wie die Arbeit.
         → Prototyp-Seite erledigt: `APPROX_TOTAL = 9 * 1000 * 1000`, die MB-Anzeige zählt jetzt
         dezimal wie die Arbeit, der zweite Kommentar (*„some twenty-six megabytes"*) und
-        `README.md` (*„about twenty-six megabytes"*) sind mitgezogen. **Offen: die Zeile in der
-        Arbeit** (*„… is nine megabytes compressed."*).
+        `README.md` (*„about twenty-six megabytes"*) sind mitgezogen. Die Arbeit sagt seit
+        2026-11-29 *„… is nine megabytes compressed."*
   - [x] Dabei an `app:build` denken: der Anhang nennt die Versionen, also dort prüfen, ob die
         Angabe eine Build-Variante benennen muss.
         → Nein. `app:build` nennt keine Versionen (die stehen im README), und *„the download of
         the browser target"* ist das, was die laufende Instanz ausliefert — und die ist der
         Release-Build aus dem Flake (crane, `--release=true`). Eine Debug-Variante wird nie
         heruntergeladen, also gibt es nichts zu unterscheiden.
-  - [ ] Nebenbefund, anderes Repo: `nix-configuration/modules/services/expression-visualizer.nix:41`
-        sagt *„~89 MB raw; gzip brings it down to ~25 MB"* — derselbe veraltete Stand.
+  - [x] Nebenbefund, anderes Repo: `nix-configuration/modules/services/expression-visualizer.nix:41`
+        sagte *„~89 MB raw; gzip brings it down to ~25 MB"* — derselbe veraltete Stand. Mitgezogen
+        auf *„~31 MB raw; gzip (level 5) … ~9 MB"*.
 
 ---
 
