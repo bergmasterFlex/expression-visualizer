@@ -320,7 +320,7 @@ Here the gap is the statement."* Das Argument gilt für eine gewöhnliche Kante 
 
 ---
 
-## 5. Der Subtyp-Übergang wird als Zeilenwechsel gezeichnet, nicht als Verbreiterung
+## 5. ~~Der Subtyp-Übergang wird als Zeilenwechsel gezeichnet, nicht als Verbreiterung~~ — erledigt
 
 Kap. 3.2.3: *„Where a literal type meets its base type, the thin line broadens into the full band
 over the course of the edge, and several literal types can merge into the same band."*
@@ -351,7 +351,7 @@ und `build_tapered_ribbon_mesh` baut die passende Geometrie. Es wird im Kantenla
       einer Basistyp-Zeile, und die zeigt einen Wert nur, wenn ihre Quelle einen schickt — dann
       wäre schon der Strang eine Linie). Nur ein Draft auf einen Eingang, den noch etwas anderes
       speist, kann es; er wird gleich behandelt und verjüngt sich auf die Linie, die dort steht.
-- [ ] Prüfen, was das für den Fall *mehrere Literale in dasselbe Band* heisst: laufen dann zwei
+- [x] Prüfen, was das für den Fall *mehrere Literale in dasselbe Band* heisst: laufen dann zwei
       sich öffnende Stränge übereinander? Falls ja, ist entweder die Regel in 3.2.3 gemeint als
       „sie treffen sich am Band und öffnen gemeinsam", oder sie braucht dort einen Halbsatz.
       **Erst am Bild entscheiden, dann schreiben.**
@@ -363,6 +363,7 @@ und `build_tapered_ribbon_mesh` baut die passende Geometrie. Es wird im Kantenla
       deckungsgleich sind und nur eines vom Hop weiss gemalt wird; und bei ausgeblendeten
       Scopes (`opacity < 1`, geblendet), ob die Überlagerung dichter wirkt als ein Band. Danach
       den Halbsatz in 3.2.3 schreiben.
+      → **Erledigt am 2026-11-29** (vom Autor bestätigt).
 
 ---
 
