@@ -127,6 +127,28 @@ impl Lod {
             .collect()
     }
 
+    /// The Match volume an arm stands in: the arm's path with its last step,
+    /// the arm, swapped for the Match that holds it. `None` where the path does
+    /// not end in an arm.
+    ///
+    /// Where a Tunnel's input is graded. That anchor hangs in front of its
+    /// branch rather than in it — inside the Match's envelope, one wall short
+    /// of the arm — so grading it with the arm would fade an edge from outside
+    /// as if it had already crossed both walls.
+    pub fn envelope_of(
+        &self,
+        context: &[crate::model::node::Id],
+    ) -> Option<Vec<crate::model::node::Id>> {
+        let (arm, rest) = context.split_last()?;
+        let match_id = self.arms.get(arm)?;
+        Some(
+            rest.iter()
+                .cloned()
+                .chain(std::iter::once(match_id.clone()))
+                .collect(),
+        )
+    }
+
     /// `(out, into)` for a scope: the walls climbed out of the caret's volume to
     /// reach the nearest common ancestor, and the walls descended from there.
     /// `None` when there is nothing to measure against.

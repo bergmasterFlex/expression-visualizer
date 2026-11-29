@@ -2273,10 +2273,25 @@ fn spawn_graph_nodes(
             opacity,
         );
 
+        // A Tunnel's input hangs in front of its branch, in the Match's volume
+        // and not the arm's, so it is graded there (`lod::Lod::envelope_of`).
+        // An edge into it then dims no further than that one wall in, until
+        // the caret has gone in after it.
+        let tunnel_input = match node {
+            model::node::ENode::Tunnel { input_anchor, .. } => grading
+                .envelope_of(scope)
+                .map(|envelope| (input_anchor.clone(), grading.content(&envelope))),
+            _ => None,
+        };
+
         render_node
             .anchors
             .into_iter()
             .for_each(|(anchor_id, render_anchor)| {
+                let opacity = match &tunnel_input {
+                    Some((input, envelope_opacity)) if *input == anchor_id => *envelope_opacity,
+                    _ => opacity,
+                };
                 let render::RenderAnchor {
                     pick_center,
                     strands,
