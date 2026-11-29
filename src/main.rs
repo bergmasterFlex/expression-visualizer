@@ -2497,7 +2497,10 @@ fn spawn_graph_nodes(
     // Which volume gets its grid lines and the white outline. Baked in at spawn
     // so a rebuild never shows a frame without them; `update_grid_material`
     // keeps it in step between rebuilds, through the same `SurfaceFocus::of`.
+    // Two paths, because lines and outline may part inside a Match's envelope.
     let caret_path = state.scope_of_caret(&pick).map(|scope| scope.path);
+    let standing_in = graded_caret_path(&state, &pick);
+    let marking = !screenshot.active();
     for walked_graph in state.root_graph().walk_all_graphs() {
         let Some(bounds) = walked_graph.layout_graph.grid_bounds() else {
             continue;
@@ -2580,7 +2583,8 @@ fn spawn_graph_nodes(
                 focus: SurfaceFocus::of(
                     &walked_graph.context,
                     caret_path.as_deref(),
-                    !screenshot.active(),
+                    standing_in.as_deref(),
+                    marking,
                 ),
                 footprints,
                 footprint_count,
@@ -2623,7 +2627,12 @@ fn spawn_graph_nodes(
                 grading.tone(&context),
                 grading.shell_color(&context),
                 fog_origin,
-                VolumeKind::Match,
+                VolumeKind::Match(SurfaceFocus::of(
+                    &context,
+                    caret_path.as_deref(),
+                    standing_in.as_deref(),
+                    marking,
+                )),
                 &mut pick_index,
             );
         }
@@ -7526,9 +7535,11 @@ enum VolumeKind {
     /// and nests the branch volumes inside the Match's, so the Match is drawn as
     /// one — but it is no scope: it owns no `LayoutGraph`, its cells between
     /// the arms belong to the scope around it, and nothing addresses a cell in
-    /// it. So it gets no `ScopeGridEntity`, no grid lines, no focus, and no
-    /// place in the pick index beyond blocking what its closed box hides.
-    Match,
+    /// it. So it gets no `ScopeGridEntity`, no grid lines, and no place in the
+    /// pick index beyond blocking what its closed box hides. Its focus can only
+    /// ever be the outline: it is the volume the caret stands in while in its
+    /// envelope and outside its arms (`SurfaceFocus`).
+    Match(SurfaceFocus),
 }
 
 /// How a volume's surfaces are dressed for where the caret stands.
@@ -7542,6 +7553,13 @@ enum VolumeKind {
 /// than in line colour — except in screenshot mode, where nothing on screen is
 /// being pointed at. Its lines stay there: they are how a cell is read, not a
 /// pointer.
+///
+/// The two answer different questions, so they may land on different volumes.
+/// The lines go with the scope whose cells the caret *addresses*
+/// (`GraphState::scope_of_caret`); the outline goes with the volume the caret
+/// *stands in* (`graded_caret_path`), which is the same one except inside a
+/// Match's envelope: there the cells are still the scope's, but the volume the
+/// caret has stepped into is the Match's.
 #[derive(Clone, Copy)]
 struct SurfaceFocus {
     lines_active: f32,
@@ -7551,13 +7569,15 @@ struct SurfaceFocus {
 impl SurfaceFocus {
     fn of(
         context: &[model::node::Id],
-        caret_path: Option<&[model::node::Id]>,
+        addressed: Option<&[model::node::Id]>,
+        standing_in: Option<&[model::node::Id]>,
         marking: bool,
     ) -> Self {
-        let current = Some(context) == caret_path;
+        let lines = Some(context) == addressed;
+        let border = Some(context) == standing_in && marking;
         Self {
-            lines_active: if current { 1.0 } else { 0.0 },
-            border_active: if current && marking { 1.0 } else { 0.0 },
+            lines_active: if lines { 1.0 } else { 0.0 },
+            border_active: if border { 1.0 } else { 0.0 },
         }
     }
 }
@@ -7614,11 +7634,12 @@ fn spawn_volume_surfaces(
             scope.footprints,
             scope.footprint_count,
         ),
-        VolumeKind::Match => (
+        VolumeKind::Match(focus) => (
             None,
             SurfaceFocus {
+                // No lattice: no cell is addressed in a Match's volume.
                 lines_active: 0.0,
-                border_active: 0.0,
+                ..focus
             },
             [Vec4::ZERO; grid::MAX_FOOTPRINTS],
             0,
@@ -10660,10 +10681,20 @@ fn update_grid_material(
     // only keeps it in step between rebuilds. The border says where something
     // *is* rather than what the program does, so in screenshot mode — nothing
     // on screen to point at — it marks nothing.
+    //
+    // Scope surfaces only: a Match's volume carries no `ScopeGridEntity`, so its
+    // outline is the one the spawn baked in — and every caret move and every
+    // switch in or out of screenshot mode rebuilds the scene anyway.
     let marking = !screenshot.active();
     let caret_path = state.scope_of_caret(&pick).map(|s| s.path);
+    let standing_in = graded_caret_path(&state, &pick);
     for (scope_grid, mat_handle) in grid_q.iter() {
-        let focus = SurfaceFocus::of(&scope_grid.context, caret_path.as_deref(), marking);
+        let focus = SurfaceFocus::of(
+            &scope_grid.context,
+            caret_path.as_deref(),
+            standing_in.as_deref(),
+            marking,
+        );
         let Some(mat) = materials.get_mut(&mat_handle.0) else {
             continue;
         };
