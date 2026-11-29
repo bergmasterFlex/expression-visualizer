@@ -337,7 +337,7 @@ Then open <http://localhost:8080>. For a production build:
 trunk build --release
 ```
 
-Output is in `dist/`. The compressed download is about twenty-six megabytes.
+Output is in `dist/`. The compressed download is about nine megabytes.
 
 ### Native desktop
 

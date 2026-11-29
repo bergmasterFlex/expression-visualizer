@@ -1134,14 +1134,31 @@ um den Kasten in der Abbildung lesen zu können.
   die Messung ohne Umstände, die die Hausregel verbietet. Kein Mangel am Verhalten; ein gedruckter
   Satz ohne Deckung.
 
+  **Gemessen am 2026-11-29** am Release-Build in `dist/` (`trunk build --release` vom 28.11.,
+  `data-wasm-opt="s"`, keine `.debug_*`-Sections): 30.869.172 Bytes roh. gzip je Stufe:
+  `-1` 10.033.697 · **`-5` 8.988.873** · `-6` 8.893.878 · `-9` 8.862.022. Massgeblich ist `-5`:
+  der Server (`nix-configuration/modules/nginx-acme.nix`) setzt `recommendedGzipSettings`, und das
+  ist `gzip_comp_level 5`. **Die Angabe ist damit neun (dezimale) Megabyte** — die 26 waren fast
+  das Dreifache, vermutlich aus der Zeit vor `opt-level = "s"`/wasm-opt.
+
 ### Zu tun
 
-  - [ ] Einen **Release**-Build machen (`trunk build --release`) und die gzip-Grösse des `.wasm`
-        messen.
-  - [ ] `04:41` auf die gemessene Zahl setzen **und `index.html:63` mitziehen**, damit der
-        Ladebalken denselben Nenner hat wie die Arbeit.
-  - [ ] Dabei an `app:build` denken: der Anhang nennt die Versionen, also dort prüfen, ob die
+  - [x] Einen **Release**-Build machen (`trunk build --release`) und die gzip-Grösse des `.wasm`
+        messen. → siehe oben, 9,0 MB.
+  - [ ] `04:41` (heute `04:40`) auf die gemessene Zahl setzen **und `index.html:63` mitziehen**,
+        damit der Ladebalken denselben Nenner hat wie die Arbeit.
+        → Prototyp-Seite erledigt: `APPROX_TOTAL = 9 * 1000 * 1000`, die MB-Anzeige zählt jetzt
+        dezimal wie die Arbeit, der zweite Kommentar (*„some twenty-six megabytes"*) und
+        `README.md` (*„about twenty-six megabytes"*) sind mitgezogen. **Offen: die Zeile in der
+        Arbeit** (*„… is nine megabytes compressed."*).
+  - [x] Dabei an `app:build` denken: der Anhang nennt die Versionen, also dort prüfen, ob die
         Angabe eine Build-Variante benennen muss.
+        → Nein. `app:build` nennt keine Versionen (die stehen im README), und *„the download of
+        the browser target"* ist das, was die laufende Instanz ausliefert — und die ist der
+        Release-Build aus dem Flake (crane, `--release=true`). Eine Debug-Variante wird nie
+        heruntergeladen, also gibt es nichts zu unterscheiden.
+  - [ ] Nebenbefund, anderes Repo: `nix-configuration/modules/services/expression-visualizer.nix:41`
+        sagt *„~89 MB raw; gzip brings it down to ~25 MB"* — derselbe veraltete Stand.
 
 ---
 
