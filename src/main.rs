@@ -12785,10 +12785,35 @@ fn draft_candidates(
 /// reason, so this is the one place a `Lod` is built.
 fn caret_grading(state: &GraphState, pick: &PickState, clipping: &lod::Clipping) -> lod::Lod {
     lod::Lod::new(
-        state.scope_of_caret(pick).map(|scope| scope.path),
+        graded_caret_path(state, pick),
         clipping.0,
         state.root_graph().arm_matches(),
     )
+}
+
+/// The volume the grading measures from: the caret's scope, and inside it the
+/// Match whose envelope the caret stands in, if it stands in one.
+///
+/// A Match is drawn as a volume and counted as a wall (`lod::Lod`), so stepping
+/// into its envelope — onto its input band, a pattern, the rows between two
+/// arms — is stepping into a volume, and the picture has to say so then and
+/// not only one wall later, on entering an arm. The scope path alone could not:
+/// the cells of an envelope that no arm holds are the scope's own, so it names
+/// the scope around the Match there.
+///
+/// Only the grading reads this. What the caret *addresses* is still the scope's
+/// cell (`GraphState::scope_of_caret`), and so are its grid lines and outline.
+fn graded_caret_path(state: &GraphState, pick: &PickState) -> Option<Vec<model::node::Id>> {
+    let scope = state.scope_of_caret(pick)?;
+    let mut path = scope.path;
+    if let Some(match_id) = state
+        .root_graph()
+        .resolve_context(&path)
+        .match_containing(scope.local)
+    {
+        path.push(match_id);
+    }
+    Some(path)
 }
 
 /// Make the edge the draft stands for. Returns whether the graph changed, so

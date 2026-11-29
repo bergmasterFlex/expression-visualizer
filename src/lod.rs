@@ -87,9 +87,11 @@ pub const OUTER_TONE: [f32; 5] = [1.0, 0.6, 0.4, 0.25, 0.15];
 /// What a rebuild pass reads to grade one scope against another. Fixed for the
 /// whole pass: the caret cannot move inside one.
 pub struct Lod {
-    /// Owner path of the scope the caret stands in. `None` when the caret is
-    /// outside every volume — there is then nothing to measure a distance from,
-    /// and measuring anyway would be a fiction.
+    /// Owner path of the volume the caret stands in — its scope, ending in a
+    /// Match's id where the caret stands in that Match's envelope but in none
+    /// of its arms. `None` when the caret is outside every volume — there is
+    /// then nothing to measure a distance from, and measuring anyway would be a
+    /// fiction.
     caret: Option<Vec<crate::model::node::Id>>,
     enabled: bool,
     /// Every arm's Match, by the arm's Pattern id: the wall a path does not
@@ -98,7 +100,7 @@ pub struct Lod {
 }
 
 impl Lod {
-    /// `caret` is `GraphState::scope_of_caret`'s path; `enabled` the checkbox;
+    /// `caret` is `graded_caret_path` in `main`; `enabled` the checkbox;
     /// `arms` is `LayoutGraph::arm_matches` of the root graph.
     pub fn new(
         caret: Option<Vec<crate::model::node::Id>>,
