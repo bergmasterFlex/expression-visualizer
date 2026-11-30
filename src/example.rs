@@ -317,6 +317,18 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     let s3 = s.output_of("s3", &outer)?;
     s.wire("f5 -> s3", &f5, &s3, 0)?;
 
+    // The root Output two cells further back, so the last edge into it is
+    // long enough to read: a depth insert on its own cell takes it along.
+    for step in ["first", "second"] {
+        let cell = s
+            .scope_graph(&root)
+            .layout_nodes
+            .get(&s0)
+            .map(|node| node.pos)
+            .ok_or_else(|| "root output: it has no cell".to_string())?;
+        s.open_cell(&format!("{step} cell in front of the root output"), &root, cell)?;
+    }
+
     Ok(DemoStart {
         outer_integer_arm: p_integer,
     })
