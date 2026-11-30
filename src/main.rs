@@ -2067,8 +2067,7 @@ fn spawn_graph_nodes(
     pick: Res<PickState>,
     editor_mode: Res<EditorMode>,
     screenshot: Res<ScreenshotMode>,
-    clipping: Res<lod::Clipping>,
-    input_captions: Res<InputCaptions>,
+    toggles: SceneToggles,
     draft: Res<DraftState>,
     mut pick_index: ResMut<PickIndex>,
 ) {
@@ -2085,7 +2084,7 @@ fn spawn_graph_nodes(
     // Baked in at spawn rather than followed per frame, because a caret move
     // already rebuilds the scene — the caret's own mesh is built from
     // `pick.selected_pos` further down, and would not move otherwise.
-    let grading = caret_grading(&state, &pick, &clipping);
+    let grading = caret_grading(&state, &pick, &toggles.clipping);
     // Where the grid surfaces' distance fade hangs from — the same reading as
     // above, one step finer. `grading` asks which volume the caret is in and
     // grades a whole scope by the answer; this asks which cell, so the fade can
@@ -2362,7 +2361,7 @@ fn spawn_graph_nodes(
         // A node's own labels are its input anchors' captions — the `[i]` on
         // an Input, the `[i]:name` on a FunctionCall's parameters — and
         // nothing else, so the checkbox can leave them out wholesale.
-        if input_captions.0 {
+        if toggles.input_captions.0 {
             render_node.labels.into_iter().for_each(|l| {
                 spawn_world_label(&mut commands, &ui_font.0, l, SceneEntity, opacity);
             });
@@ -3727,6 +3726,16 @@ impl Default for InputCaptions {
     fn default() -> Self {
         Self(true)
     }
+}
+
+/// The view-bar switches the spawn pass reads, as one parameter.
+///
+/// Bundled because `rebuild_scene` stands at Bevy's sixteen-parameter limit:
+/// each new switch joins this struct instead of growing the system.
+#[derive(bevy::ecs::system::SystemParam)]
+struct SceneToggles<'w> {
+    clipping: Res<'w, lod::Clipping>,
+    input_captions: Res<'w, InputCaptions>,
 }
 
 /// Marker for the checkbox that turns the input anchors' captions on.
@@ -7522,8 +7531,9 @@ fn clear_scene(
 ///
 /// Note this sits at exactly sixteen system parameters, which is Bevy's limit
 /// for one system. Anything `spawn_graph_nodes` needs next has to arrive
-/// bundled rather than as a parameter of its own — or this wrapper has to go,
-/// in favour of a run condition on `spawn_graph_nodes` itself.
+/// bundled rather than as a parameter of its own — a view-bar switch joins
+/// `SceneToggles` — or this wrapper has to go, in favour of a run condition on
+/// `spawn_graph_nodes` itself.
 fn rebuild_scene(
     commands: Commands,
     meshes: ResMut<Assets<Mesh>>,
@@ -7537,7 +7547,7 @@ fn rebuild_scene(
     pick: Res<PickState>,
     editor_mode: Res<EditorMode>,
     screenshot: Res<ScreenshotMode>,
-    clipping: Res<lod::Clipping>,
+    toggles: SceneToggles,
     draft: Res<DraftState>,
     pick_index: ResMut<PickIndex>,
     mut rebuild: ResMut<NeedsRebuild>,
@@ -7556,7 +7566,7 @@ fn rebuild_scene(
             pick,
             editor_mode,
             screenshot,
-            clipping,
+            toggles,
             draft,
             pick_index,
         );
