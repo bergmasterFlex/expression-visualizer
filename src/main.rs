@@ -2068,6 +2068,7 @@ fn spawn_graph_nodes(
     editor_mode: Res<EditorMode>,
     screenshot: Res<ScreenshotMode>,
     clipping: Res<lod::Clipping>,
+    input_captions: Res<InputCaptions>,
     draft: Res<DraftState>,
     mut pick_index: ResMut<PickIndex>,
 ) {
@@ -2358,9 +2359,14 @@ fn spawn_graph_nodes(
 
         node_entites.insert(node_id.clone(), node_entity.clone());
 
-        render_node.labels.into_iter().for_each(|l| {
-            spawn_world_label(&mut commands, &ui_font.0, l, SceneEntity, opacity);
-        });
+        // A node's own labels are its input anchors' captions — the `[i]` on
+        // an Input, the `[i]:name` on a FunctionCall's parameters — and
+        // nothing else, so the checkbox can leave them out wholesale.
+        if input_captions.0 {
+            render_node.labels.into_iter().for_each(|l| {
+                spawn_world_label(&mut commands, &ui_font.0, l, SceneEntity, opacity);
+            });
+        }
     }
 
     // The wiring the editor is proposing, if it is proposing one. Read once
@@ -3628,6 +3634,13 @@ fn spawn_view_bar(mut commands: Commands, ui_font: Res<UiFont>) {
                 ClippingCheckbox,
                 ClippingCheckboxBox,
             );
+            spawn_inline_checkbox(
+                bar,
+                &font,
+                "Input labels",
+                InputCaptionsCheckbox,
+                InputCaptionsCheckboxBox,
+            );
             spawn_inline_checkbox(bar, &font, "Guides", GuidesCheckbox, GuidesCheckboxBox);
             spawn_inline_checkbox(bar, &font, "Depth", DepthCueCheckbox, DepthCueCheckboxBox);
         });
@@ -3698,6 +3711,32 @@ struct ClippingCheckbox;
 #[derive(Component)]
 struct ClippingCheckboxBox;
 
+/// Whether the input anchors' captions are drawn: the `[i]` beside an Input
+/// and the `[i]:name` beside each of a FunctionCall's parameters.
+///
+/// On to begin with. The type letters on the strands are not on it — they say
+/// what flows, the captions only which slot it flows into, and that is the
+/// part a reader who already knows the call can do without.
+///
+/// Baked into the scene like `lod::Clipping`: the captions are spawned with the
+/// nodes, so flipping it asks for a rebuild.
+#[derive(Resource)]
+struct InputCaptions(bool);
+
+impl Default for InputCaptions {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// Marker for the checkbox that turns the input anchors' captions on.
+#[derive(Component)]
+struct InputCaptionsCheckbox;
+
+/// Marker on that checkbox's swatch.
+#[derive(Component)]
+struct InputCaptionsCheckboxBox;
+
 /// Marker for the checkbox that turns the carets' guides on.
 #[derive(Component)]
 struct GuidesCheckbox;
@@ -3717,10 +3756,11 @@ struct DepthCueCheckboxBox;
 
 /// Toggle the depth darkening.
 ///
-/// The odd one of the three, and only in where it writes: `Clipping` and
-/// `Guides` each own a resource, while the cue is a component on the camera —
-/// that is what puts it in front of the render world, where the pass reaches
-/// it as a uniform. So this is a query and not a `ResMut`.
+/// The odd one of the four, and only in where it writes: `Clipping`,
+/// `InputCaptions` and `Guides` each own a resource, while the cue is a
+/// component on the camera — that is what puts it in front of the render
+/// world, where the pass reaches it as a uniform. So this is a query and not a
+/// `ResMut`.
 ///
 /// No rebuild: nothing about the cue is baked into a material. The pass reads
 /// the uniform every frame and simply reads a different number.
@@ -3805,6 +3845,37 @@ fn handle_clipping_checkbox(
         if *interaction == Interaction::Pressed {
             clipping.0 = !clipping.0;
             rebuild.0 = true;
+        }
+    }
+}
+
+/// Toggle the input captions. A rebuild, for the same reason as clipping: they
+/// are spawned with the scene and only a fresh scene leaves them out.
+fn handle_input_captions_checkbox(
+    interaction_q: Query<&Interaction, (Changed<Interaction>, With<InputCaptionsCheckbox>)>,
+    mut captions: ResMut<InputCaptions>,
+    mut rebuild: ResMut<NeedsRebuild>,
+) {
+    for interaction in interaction_q.iter() {
+        if *interaction == Interaction::Pressed {
+            captions.0 = !captions.0;
+            rebuild.0 = true;
+        }
+    }
+}
+
+fn sync_input_captions_checkbox(
+    captions: Res<InputCaptions>,
+    mut box_q: Query<&mut BackgroundColor, With<InputCaptionsCheckboxBox>>,
+) {
+    let wanted = if captions.0 {
+        CHECKED_COLOR
+    } else {
+        UNCHECKED_COLOR
+    };
+    for mut color in box_q.iter_mut() {
+        if color.0 != wanted {
+            color.0 = wanted;
         }
     }
 }
@@ -13440,6 +13511,7 @@ fn main() {
         .init_resource::<ScreenshotMode>()
         .init_resource::<lod::Clipping>()
         .init_resource::<guide::Guides>()
+        .init_resource::<InputCaptions>()
         .init_resource::<Diagnostics>()
         .init_resource::<DiagnosticsOpen>()
         .init_resource::<DiagnosticsAlarm>()
@@ -13623,6 +13695,7 @@ fn main() {
                 // that reads what it wrote.
                 (handle_clipping_checkbox, sync_clipping_checkbox).chain(),
                 (handle_guides_checkbox, sync_guides_checkbox).chain(),
+                (handle_input_captions_checkbox, sync_input_captions_checkbox).chain(),
                 (handle_depth_cue_checkbox, sync_depth_cue_checkbox).chain(),
                 handle_modal_ok_button,
                 handle_modal_cancel_button,
