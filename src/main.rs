@@ -2067,7 +2067,7 @@ fn spawn_graph_nodes(
     pick: Res<PickState>,
     editor_mode: Res<EditorMode>,
     screenshot: Res<ScreenshotMode>,
-    clipping: Res<lod::Clipping>,
+    toggles: SceneToggles,
     draft: Res<DraftState>,
     mut pick_index: ResMut<PickIndex>,
 ) {
@@ -2084,7 +2084,7 @@ fn spawn_graph_nodes(
     // Baked in at spawn rather than followed per frame, because a caret move
     // already rebuilds the scene — the caret's own mesh is built from
     // `pick.selected_pos` further down, and would not move otherwise.
-    let grading = caret_grading(&state, &pick, &clipping);
+    let grading = caret_grading(&state, &pick, &toggles.clipping);
     // Where the grid surfaces' distance fade hangs from — the same reading as
     // above, one step finer. `grading` asks which volume the caret is in and
     // grades a whole scope by the answer; this asks which cell, so the fade can
@@ -2358,9 +2358,14 @@ fn spawn_graph_nodes(
 
         node_entites.insert(node_id.clone(), node_entity.clone());
 
-        render_node.labels.into_iter().for_each(|l| {
-            spawn_world_label(&mut commands, &ui_font.0, l, SceneEntity, opacity);
-        });
+        // A node's own labels are its input anchors' captions — the `[i]` on
+        // an Input, the `[i]:name` on a FunctionCall's parameters — and
+        // nothing else, so the checkbox can leave them out wholesale.
+        if toggles.input_captions.0 {
+            render_node.labels.into_iter().for_each(|l| {
+                spawn_world_label(&mut commands, &ui_font.0, l, SceneEntity, opacity);
+            });
+        }
     }
 
     // The wiring the editor is proposing, if it is proposing one. Read once
@@ -3628,6 +3633,13 @@ fn spawn_view_bar(mut commands: Commands, ui_font: Res<UiFont>) {
                 ClippingCheckbox,
                 ClippingCheckboxBox,
             );
+            spawn_inline_checkbox(
+                bar,
+                &font,
+                "Input labels",
+                InputCaptionsCheckbox,
+                InputCaptionsCheckboxBox,
+            );
             spawn_inline_checkbox(bar, &font, "Guides", GuidesCheckbox, GuidesCheckboxBox);
             spawn_inline_checkbox(bar, &font, "Depth", DepthCueCheckbox, DepthCueCheckboxBox);
         });
@@ -3698,6 +3710,42 @@ struct ClippingCheckbox;
 #[derive(Component)]
 struct ClippingCheckboxBox;
 
+/// Whether the input anchors' captions are drawn: the `[i]` beside an Input
+/// and the `[i]:name` beside each of a FunctionCall's parameters.
+///
+/// On to begin with. The type letters on the strands are not on it — they say
+/// what flows, the captions only which slot it flows into, and that is the
+/// part a reader who already knows the call can do without.
+///
+/// Baked into the scene like `lod::Clipping`: the captions are spawned with the
+/// nodes, so flipping it asks for a rebuild.
+#[derive(Resource)]
+struct InputCaptions(bool);
+
+impl Default for InputCaptions {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The view-bar switches the spawn pass reads, as one parameter.
+///
+/// Bundled because `rebuild_scene` stands at Bevy's sixteen-parameter limit:
+/// each new switch joins this struct instead of growing the system.
+#[derive(bevy::ecs::system::SystemParam)]
+struct SceneToggles<'w> {
+    clipping: Res<'w, lod::Clipping>,
+    input_captions: Res<'w, InputCaptions>,
+}
+
+/// Marker for the checkbox that turns the input anchors' captions on.
+#[derive(Component)]
+struct InputCaptionsCheckbox;
+
+/// Marker on that checkbox's swatch.
+#[derive(Component)]
+struct InputCaptionsCheckboxBox;
+
 /// Marker for the checkbox that turns the carets' guides on.
 #[derive(Component)]
 struct GuidesCheckbox;
@@ -3717,10 +3765,11 @@ struct DepthCueCheckboxBox;
 
 /// Toggle the depth darkening.
 ///
-/// The odd one of the three, and only in where it writes: `Clipping` and
-/// `Guides` each own a resource, while the cue is a component on the camera —
-/// that is what puts it in front of the render world, where the pass reaches
-/// it as a uniform. So this is a query and not a `ResMut`.
+/// The odd one of the four, and only in where it writes: `Clipping`,
+/// `InputCaptions` and `Guides` each own a resource, while the cue is a
+/// component on the camera — that is what puts it in front of the render
+/// world, where the pass reaches it as a uniform. So this is a query and not a
+/// `ResMut`.
 ///
 /// No rebuild: nothing about the cue is baked into a material. The pass reads
 /// the uniform every frame and simply reads a different number.
@@ -3805,6 +3854,37 @@ fn handle_clipping_checkbox(
         if *interaction == Interaction::Pressed {
             clipping.0 = !clipping.0;
             rebuild.0 = true;
+        }
+    }
+}
+
+/// Toggle the input captions. A rebuild, for the same reason as clipping: they
+/// are spawned with the scene and only a fresh scene leaves them out.
+fn handle_input_captions_checkbox(
+    interaction_q: Query<&Interaction, (Changed<Interaction>, With<InputCaptionsCheckbox>)>,
+    mut captions: ResMut<InputCaptions>,
+    mut rebuild: ResMut<NeedsRebuild>,
+) {
+    for interaction in interaction_q.iter() {
+        if *interaction == Interaction::Pressed {
+            captions.0 = !captions.0;
+            rebuild.0 = true;
+        }
+    }
+}
+
+fn sync_input_captions_checkbox(
+    captions: Res<InputCaptions>,
+    mut box_q: Query<&mut BackgroundColor, With<InputCaptionsCheckboxBox>>,
+) {
+    let wanted = if captions.0 {
+        CHECKED_COLOR
+    } else {
+        UNCHECKED_COLOR
+    };
+    for mut color in box_q.iter_mut() {
+        if color.0 != wanted {
+            color.0 = wanted;
         }
     }
 }
@@ -7451,8 +7531,9 @@ fn clear_scene(
 ///
 /// Note this sits at exactly sixteen system parameters, which is Bevy's limit
 /// for one system. Anything `spawn_graph_nodes` needs next has to arrive
-/// bundled rather than as a parameter of its own — or this wrapper has to go,
-/// in favour of a run condition on `spawn_graph_nodes` itself.
+/// bundled rather than as a parameter of its own — a view-bar switch joins
+/// `SceneToggles` — or this wrapper has to go, in favour of a run condition on
+/// `spawn_graph_nodes` itself.
 fn rebuild_scene(
     commands: Commands,
     meshes: ResMut<Assets<Mesh>>,
@@ -7466,7 +7547,7 @@ fn rebuild_scene(
     pick: Res<PickState>,
     editor_mode: Res<EditorMode>,
     screenshot: Res<ScreenshotMode>,
-    clipping: Res<lod::Clipping>,
+    toggles: SceneToggles,
     draft: Res<DraftState>,
     pick_index: ResMut<PickIndex>,
     mut rebuild: ResMut<NeedsRebuild>,
@@ -7485,7 +7566,7 @@ fn rebuild_scene(
             pick,
             editor_mode,
             screenshot,
-            clipping,
+            toggles,
             draft,
             pick_index,
         );
@@ -13440,6 +13521,7 @@ fn main() {
         .init_resource::<ScreenshotMode>()
         .init_resource::<lod::Clipping>()
         .init_resource::<guide::Guides>()
+        .init_resource::<InputCaptions>()
         .init_resource::<Diagnostics>()
         .init_resource::<DiagnosticsOpen>()
         .init_resource::<DiagnosticsAlarm>()
@@ -13623,6 +13705,7 @@ fn main() {
                 // that reads what it wrote.
                 (handle_clipping_checkbox, sync_clipping_checkbox).chain(),
                 (handle_guides_checkbox, sync_guides_checkbox).chain(),
+                (handle_input_captions_checkbox, sync_input_captions_checkbox).chain(),
                 (handle_depth_cue_checkbox, sync_depth_cue_checkbox).chain(),
                 handle_modal_ok_button,
                 handle_modal_cancel_button,
