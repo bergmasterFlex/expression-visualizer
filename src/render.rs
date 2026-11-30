@@ -651,7 +651,7 @@ const ANCHOR_CAPTION_FONT_SIZE: f32 = 12.0;
 /// Colour of every word floated beside the graph: type letters, literals and
 /// anchor captions. Grey, so they stay a step behind the names printed white
 /// on the bodies instead of competing with them for the eye.
-const LABEL_COLOR: Color = Color::srgb(0.62, 0.62, 0.66);
+const LABEL_COLOR: Color = Color::srgb(0.78, 0.78, 0.82);
 /// How far the words on an anchor stand from the middle of the row they name,
 /// in screen-space pixels: the type's letter this far below it, the caption
 /// this far above.
