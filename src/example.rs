@@ -178,9 +178,11 @@ struct DemoStart {
 /// H0. Columns of the root scope: the three Inputs on the entry row; the cast
 /// and the outer Match behind `nights`.
 ///
-/// Columns of the outer `Integer` branch: `b1`, `guests` (`t2`), three empty
-/// ones, `isPremium` (`t1`). The nested Match stands behind `t1` in the sixth
-/// with `nights * rate` behind it, and the `+` right behind that. The tax
+/// Columns of the outer `Integer` branch: `b1`, four empty ones, `guests`
+/// (`t2`), one empty, `isPremium` (`t1`) — each Tunnel in the column of the
+/// Input it reads. The nested Match stands behind `t1` in the eighth with
+/// `nights * rate` behind it one column to the left, and the `+` right behind
+/// that. The tax
 /// `nights * guests * 3` runs down the first two columns and ends right in
 /// front of the `+`, the 3 in the second column just before `* 3`. Each inner
 /// branch holds only its rate, so the nested Match answers `70 | 50`.
@@ -196,7 +198,7 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     //
     // `guests` stands left of `isPremium`, in the order their Tunnels take in
     // the branch (`t2` before `t1`), so the two edges into it do not cross.
-    // `nights` at x = 0, `guests` at 3, `isPremium` at 5.
+    // `nights` at x = 0, `guests` at 5, `isPremium` at 7.
     let n2 = s.input(&root, "isPremium", crate::TypeChoice::Bool)?;
     for column in ["empty column", "column for guests"] {
         s.open_column(column, &root, 0)?;
@@ -205,6 +207,8 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     for column in [
         "first empty column",
         "second empty column",
+        "third empty column",
+        "fourth empty column",
         "column for nights",
     ] {
         s.open_column(column, &root, 0)?;
@@ -230,18 +234,22 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     // ── The outer `Integer` branch ──
     let outer = vec![p_integer.clone()];
     let b1 = s.branch_input("b1", &outer)?;
+    // Each Tunnel in the column of the Input it reads, so its edge comes in
+    // straight: `t2` at x = 5 under `guests`, `t1` at 7 under `isPremium`.
     for column in [
+        "gap 1 before t2",
+        "gap 2 before t2",
+        "gap 3 before t2",
+        "gap 4 before t2",
         "t2",
-        "gap 1 before t1",
-        "gap 2 before t1",
-        "gap 3 before t1",
+        "gap before t1",
         "t1",
     ] {
         s.open_column(&format!("column for {column}"), &outer, 0)?;
     }
-    let t2 = s.tunnel(&outer, 1, crate::TypeChoice::Int)?;
+    let t2 = s.tunnel(&outer, 5, crate::TypeChoice::Int)?;
     s.wire("guests -> t2", &n3, &t2, 0)?;
-    let t1 = s.tunnel(&outer, 5, crate::TypeChoice::Bool)?;
+    let t1 = s.tunnel(&outer, 7, crate::TypeChoice::Bool)?;
     s.wire("isPremium -> t1", &n2, &t1, 0)?;
 
     // ── The nested Match on isPremium ──
