@@ -41,6 +41,8 @@ pub(crate) struct Figure {
     /// The figure's LaTeX label, e.g. `fig:eval-before`. The stable key: a
     /// figure keeps its label when the chapters around it change, and its
     /// number does not. Where one figure shows two programs, both carry it.
+    /// Only the tests look a figure up by it so far; the list shows numbers.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) label: &'static str,
     /// The figure's number as it was when the entry was written, with the
     /// panel's letter where only that panel shows this program. Shown, never
