@@ -3708,7 +3708,7 @@ struct ClippingCheckboxBox;
 /// Whether the input anchors' captions are drawn: the `[i]` beside an Input
 /// and the `[i]:name` beside each of a FunctionCall's parameters.
 ///
-/// On to begin with. The type letters on the strands are not on it — they say
+/// Off to begin with. The type letters on the strands are not on it — they say
 /// what flows, the captions only which slot it flows into, and that is the
 /// part a reader who already knows the call can do without.
 ///
@@ -3719,7 +3719,7 @@ struct InputCaptions(bool);
 
 impl Default for InputCaptions {
     fn default() -> Self {
-        Self(true)
+        Self(false)
     }
 }
 
