@@ -2547,21 +2547,16 @@ fn spawn_graph_nodes(
         // to world-space XZ rects. Fed to the grid shader to suppress
         // interior grid lines inside merged fields.
         //
-        // A Match is not one of those. Its footprint is an envelope and not a
-        // field — the arms standing in it have their own volumes and the space
-        // between them is the scope's own floor — so flattening it would leave
-        // a blank rectangle with boxes floating in it. It is the one node whose
-        // `node_footprint` reaches past its own cells, and this is the one
-        // place that has to say so.
+        // A Match is one of those too, through its envelope: `node_footprint`
+        // answers with `match_footprint`, which reaches over every arm. The
+        // envelope stands on this floor as a volume of its own — its own four
+        // surfaces, its arms' volumes inside — so the floor under it merges into
+        // one field the way it does under a node, rather than drawing a lattice
+        // underneath a volume that frames itself. Every nested volume is an arm
+        // of some Match, so the envelopes are the whole of what stands here.
         let mut footprints = [Vec4::ZERO; grid::MAX_FOOTPRINTS];
         let mut footprint_count: u32 = 0;
         for id in walked_graph.layout_graph.layout_nodes.keys() {
-            if matches!(
-                walked_graph.layout_graph.graph.nodes.get(id),
-                Some(model::node::ENode::Match { .. })
-            ) {
-                continue;
-            }
             let Some(fp) = walked_graph.layout_graph.node_footprint(id) else {
                 continue;
             };
