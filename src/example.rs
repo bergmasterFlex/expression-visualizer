@@ -320,16 +320,8 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
     s.wire("f5 -> s3", &f5, &s3, 0)?;
 
     // The root Output two cells further back, so the last edge into it is
-    // long enough to read: a depth insert on its own cell takes it along.
-    for step in ["first", "second"] {
-        let cell = s
-            .scope_graph(&root)
-            .layout_nodes
-            .get(&s0)
-            .map(|node| node.pos)
-            .ok_or_else(|| "root output: it has no cell".to_string())?;
-        s.open_cell(&format!("{step} cell in front of the root output"), &root, cell)?;
-    }
+    // long enough to read.
+    s.push_output_back(&root, 2)?;
 
     Ok(DemoStart {
         outer_integer_arm: p_integer,
@@ -524,15 +516,18 @@ fn match_kinds(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Re
     // One empty row above the `None` arm, so its volume stands clear of the
     // `Integer` branch and the Tunnel on that branch's wall does not cover it.
     s.open_arm_row("row above the None arm", &root, &p_none)?;
+    // The message at z = 2, as in the demo: one empty cell between it and the
+    // BranchInput, so its label does not lie on the BranchInput's.
     let none = vec![p_none];
     let message = s.constant(
         &none,
-        IVec3::new(0, 0, 1),
+        IVec3::new(0, 0, 2),
         crate::TypeChoice::String,
         "not a number",
     )?;
     let none_output = s.output_of("None branch output", &none)?;
-    s.wire("message -> None branch output", &message, &none_output, 0)
+    s.wire("message -> None branch output", &message, &none_output, 0)?;
+    s.push_output_back(&root, 2)
 }
 
 /// F, 3.22 and 3.23: the simplest hotel bill, which 3.3.3 steps for four
@@ -622,8 +617,9 @@ fn cast_and_match(
 }
 
 /// G, 3.24, read off `eval-match-1.png` and `eval-match-integer.png`: arms
-/// `1`, `Integer`, `None`. The `1` arm answers 70 and the `None` arm 0, each
-/// from a Constant, and their BranchInputs read nothing; the `Integer` arm
+/// `1`, `Integer`, `None`. The `1` arm answers 70 and the `None` arm the
+/// message `"not a number"` — not `0`, which would look like a value of zero —
+/// each from a Constant, and their BranchInputs read nothing; the `Integer` arm
 /// hands its BranchInput straight to its Output. The two runs, `"1"` and
 /// `"3"`, show that the first arm that takes the value wins.
 ///
@@ -645,7 +641,17 @@ fn eval_match(state: &mut crate::GraphState, pick: &mut crate::PickState) -> Res
     )?;
     s.answer_with("arm 1", &arms[0], "70")?;
     s.pass_through("arm Integer", &arms[1])?;
-    s.answer_with("arm None", &arms[2], "0")
+    // The message at z = 2, as in C and the demo.
+    let none = vec![arms[2].clone()];
+    let message = s.constant(
+        &none,
+        IVec3::new(0, 0, 2),
+        crate::TypeChoice::String,
+        "not a number",
+    )?;
+    let none_output = s.output_of("arm None", &none)?;
+    s.wire("arm None", &message, &none_output, 0)?;
+    s.push_output_back(&root, 2)
 }
 
 /// E, 3.16: three arms whose Outputs produce `3`, `Integer` and `None`, and
@@ -945,6 +951,27 @@ impl Session<'_> {
         )
         .then_some(())
         .ok_or_else(|| format!("{what}: no cell could be opened at {local}"))
+    }
+
+    /// The scope's Output `cells` further back: a depth insert on its own
+    /// cell takes it along, one cell each.
+    fn push_output_back(
+        &mut self,
+        scope: &[crate::model::node::Id],
+        cells: usize,
+    ) -> Result<(), String> {
+        let what = "output pushed back";
+        let output = self.output_of(what, scope)?;
+        for step in 1..=cells {
+            let cell = self
+                .scope_graph(scope)
+                .layout_nodes
+                .get(&output)
+                .map(|node| node.pos)
+                .ok_or_else(|| format!("{what}: the Output has no cell"))?;
+            self.open_cell(&format!("{what}, step {step}"), scope, cell)?;
+        }
+        Ok(())
     }
 
     /// Make `local` a cell a node can be built on, opening it in depth where
@@ -1489,7 +1516,10 @@ mod tests {
             crate::eval::EValue::Int(70)
         ));
         assert!(matches!(run_text(&state, "3"), crate::eval::EValue::Int(3)));
-        assert!(matches!(run_text(&state, "x"), crate::eval::EValue::Int(0)));
+        assert!(matches!(
+            run_text(&state, "x"),
+            crate::eval::EValue::String(text) if text == "not a number"
+        ));
     }
 
     #[test]
