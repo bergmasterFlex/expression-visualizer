@@ -1503,4 +1503,38 @@ mod tests {
         );
         assert!(matches!(total, crate::eval::EValue::Int(224)));
     }
+
+    /// A new arm leaves the caret on the type it matches, with INSERT owed
+    /// that answer — also below an arm taller than one row, where the settle
+    /// puts the new arm further down than it was built. The demo's outer
+    /// `Integer` arm holds a nested Match of two arms, which is edit 1's case.
+    #[test]
+    fn caret_follows_a_new_arm_below_a_tall_branch() {
+        let mut state = crate::GraphState::default();
+        let mut pick = crate::PickState::default();
+        let mut s = super::Session {
+            state: &mut state,
+            pick: &mut pick,
+        };
+        let start = super::build_demo_start(&mut s).unwrap();
+        let root: Vec<crate::model::node::Id> = vec![];
+        let above = start.outer_integer_arm;
+        let gap = s.scope_graph(&root).layout_nodes.get(&above).unwrap().pos;
+        s.caret("caret on the Integer arm", &root, gap).unwrap();
+        let outcome = crate::insert_node_kind(s.state, s.pick, &crate::AddKind::Pattern);
+        let Some(crate::Inserted::Pending(edit)) = outcome else {
+            panic!("the new arm is meant to be owed its type");
+        };
+        let new_arm = crate::arm_after(s.scope_graph(&root), &above).unwrap();
+        assert_eq!(edit.node, new_arm);
+        let cell = crate::cell_of_node(s.state, &new_arm).unwrap();
+        assert!(
+            cell.y > gap.y + 1,
+            "the Integer arm is meant to be taller than one row"
+        );
+        assert_eq!(
+            s.pick.selected_pos,
+            cell + bevy::math::IVec3::Z * crate::layout::PATTERN_TYPE_LOCAL_Z
+        );
+    }
 }
