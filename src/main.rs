@@ -2793,7 +2793,7 @@ fn spawn_ui(mut commands: Commands, ui_font: Res<UiFont>) {
         ))
         .with_children(|row| {
             row.spawn((
-                Text::new("Expression Visualizer"),
+                Text::new("SemGrid Prototype"),
                 text_font(&ui_font.0, 18.0),
                 TextColor(Color::srgb(0.95, 0.95, 1.0)),
             ));
@@ -13486,7 +13486,7 @@ fn main() {
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
-                    title: "Expression Visualizer 3D".into(),
+                    title: "SemGrid Prototype".into(),
                     canvas: Some("#bevy-canvas".into()),
                     fit_canvas_to_parent: true,
                     prevent_default_event_handling: true,

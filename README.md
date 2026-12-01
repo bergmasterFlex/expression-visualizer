@@ -1,4 +1,4 @@
-# Expression Visualizer 3D — Bevy
+# SemGrid
 
 A 3D editor for expression graphs: nodes are placed on a grid whose axes carry meaning —
 evaluation order, conjunction, disjunction — and edges show the types travelling along them.
