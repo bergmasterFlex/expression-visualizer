@@ -1499,3 +1499,128 @@ Insert-Mode), das wird live ab H0/H1/H2 gefahren und nicht als Zustand hinterleg
   - [x] „Examples": `↑`/`↓` (oder `j`/`k`) durch die Liste, `Return` lädt, `Escape` schliesst.
         → beides: `j k` und die Pfeile.
   - [x] Danach die handgeschriebene Modal-Tabelle im README durch die extrahierte ersetzen.
+
+---
+
+## 25. Zwei neue Examples für Kap. 3/4: Gruppenbuchung und die Rechnung mit zwei Zimmerkategorien
+
+**Angelegt am 2026-11-30.** [!] HEBT EINE ENTSCHEIDUNG AUS §23 AUF: dort steht
+„3.17–3.21 und 4.4 verwenden H3 → Ja". Neu entschieden (Autor, 30.11.): das
+Demoprogramm wird erst in Kap. 5 erklärt; in Kap. 3 gezeigt, verlangt es eine
+Caption, die nicht sagen kann, was der Ausdruck tut. Und für die Projektion
+passt seine Form nicht — sie braucht viele parallele Spuren in X.
+Das Argument aus `contextual-clipping.tex` („ein eigens gebautes Beispiel wäre
+ein Ausdruck FÜR DIE VORFÜHRUNG") bleibt respektiert: beide neuen Programme sind
+die Hotelrechnung aus §3.1, einmal schon als Abb. 3.2 eingeführt (I), einmal in
+einem Halbsatz erklärbar (J).
+
+Knotenzahlen und Laufergebnisse unten sind von Hand gerechnet, nicht im
+Prototyp gelaufen — die Tests sind die Kontrolle.
+
+### I — die Rechnung mit zwei Zimmerkategorien (`fig:example-dag-if`, Abb. 3.2, jetzt in 3D)
+
+    match isPremium { true => nights * 70, false => nights * 50 } + nights * guests * 3
+
+- Inputs: `isPremium : Bool`, `nights : Integer`, `guests : Integer`.
+- Jeder Zweig: `BranchInput` (liest nichts), `Tunnel nights : Integer`,
+  `Constant 70` bzw. `50`, `*`, `Output`. Die Tunnel sind Pflicht, weil die
+  Zweige `nights` aus dem umgebenden Graphen lesen — genau das Bild von Abb. 3.2.
+- Ausserhalb: `nights * guests`, `Constant 3`, `* 3`, `+`, Output.
+- **19 Knoten** (3 Input, 1 Match, 2×5 im Zweig, 3 Steuer, 1 `+`, 1 Output).
+- Lauf zum Test: `isPremium = true, nights = 4, guests = 2` → `4*70 + 4*2*3 = 304`.
+- Für: `fig:contextual-clipping` (3.21). Ebenen: oberste → `Match`-Volumen → Zweig.
+  Caret im `Match`-Volumen (mittlere Ebene): nach aussen verblasst die oberste
+  Ebene, nach innen füllen sich die Zweigwände.
+  **[!] ZU PRÜFEN, BEVOR GEBAUT WIRD:** ob der Caret im `Match`-Volumen selbst
+  stehen kann (zwischen den Mustern) und `lod.rs` das als eigenen Scope zählt
+  (seit `e925b1d` ist das `Match`-Volumen eine Wand). Wenn nicht, hat I keine
+  mittlere Ebene mit Inhalt nach innen, und die Frage geht an den Autor zurück —
+  nicht eigenmächtig auf H3 ausweichen.
+
+### J — die Gruppenbuchung, vier Zimmer
+
+    nights * ( match p1 {true => 70, false => 50} + match p2 {…}
+             + match p3 {…} + match p4 {…} )
+    + nights * (g1 + g2 + g3 + g4) * 3
+
+- Inputs (9): `nights : Integer`, `p1`..`p4 : Bool`, `g1`..`g4 : Integer`.
+- Vier `Match` auf `pN`, jeder mit `true`/`false`, jeder Zweig `Constant 70`/`50`
+  → `Output` (Muster wie `build_rate_branch`; BranchInput liest nichts). Der
+  Ausgang ist `70 | 50` und passt als Subtyp in `+` (wie `n6 → f1` im Demo).
+- Summen als **balancierte Bäume** `(a + b) + (c + d)`, nicht als Kette: das
+  hält Z kurz und die vier Spuren parallel.
+- **49 Knoten**: 9 Input, 4 Match, 8 BranchInput, 8 + 1 Constant, 9 Output
+  (8 Zweige + oben), 10 FuncCall (3 `+` Preise, `nights *`, 3 `+` Gäste,
+  `nights *`, `* 3`, `+`).
+- Lauf zum Test: `nights = 3`, `p = true, false, false, true`, `g = 2, 1, 2, 3`
+  → `3 * 240 + 3 * 8 * 3 = 720 + 72 = 792`.
+- `nights` hat zwei Abnehmer — der DAG bleibt sichtbar, eine Kante, keine Kopie.
+- Zu gross? Drei Zimmer statt vier: 37 Knoten, X schrumpft auf etwa 15.
+
+**Layoutziel, und es ist der Grund für das Beispiel:** grob **X ≈ 20, Z ≈ 20,
+Y = 2** (die zwei Zweigebenen je `Match`). Die vier Zimmer sind vier
+**parallele Spuren entlang Z auf verschiedenem X**, mit Leerspalten dazwischen
+(`open_column`) — an genau solchen Kanten wird die Konvergenz am Bildrand
+sichtbar. Die vier `Match` stehen nebeneinander in X auf gleicher Z.
+Regeln aus §23 gelten: Input-Reihenfolge nach Lage der Erzeuger, keine
+Kreuzung am Knoten. Wo sich eine Kreuzung im Projektionsbild nicht vermeiden
+lässt, ist sie willkommen: sie ist das Motiv für 3.20 und 4.4.
+
+Für: `fig:projection-default` (3.18), `fig:camera-query` (3.19, derselbe Ausdruck,
+Explore-Mode), `fig:crossing-depth-cue` (3.20, eine Kreuzung daraus in
+Nahaufnahme), `fig:implementation-depthcue` (4.4, dieselbe Stelle, F9).
+
+### Zu tun
+
+- [ ] I bauen, mit Test (Knotenzahl 19, Lauf → 304), vorher die Caret-Frage oben.
+- [ ] J bauen, mit Test (Knotenzahl 49, Lauf → 792, keine Lint-Fehler).
+- [ ] `CATALOGUE`: Einträge I und J; aus H3 („Demo: finished") die Figuren 3.18,
+      3.19, 3.20, 3.21 und 4.4 **herausnehmen**, ebenso 3.17 `fig:caret-modes`
+      (aufgenommen am 30.11. auf einem leeren Ausdruck aus „New", siehe dessen
+      Kopf in der Arbeit). H3 behält 5.8 und 5.9.
+- [ ] Kopfkommentar von `CATALOGUE` („Chapter 3 and 4 take the finished demo
+      program as well …") an die neue Entscheidung anpassen.
+- [ ] In §23 die Zeile „Entscheiden: ob 3.17–3.21 und 4.4 H3 verwenden" auf §25
+      verweisen lassen, nicht löschen.
+- [ ] Nebenbei: `README.md:156` sagt noch `Sink` statt `Output`.
+
+**Nicht Teil dieses Tasks** (macht die Thesis-Session): die Captions von 3.18
+und 3.21 nennen dann, was der Ausdruck rechnet; der Kopf von
+`contextual-clipping.tex` (Anforderung (3)) wird umgeschrieben.
+
+## 26. String- und Char-Literale werden ohne Anführungszeichen beschriftet
+
+**Angelegt am 2026-12-01** aus dem Kap.-5-Audit der Thesis-Session; Entscheidung
+des Autors: Prototyp fixen und neu aufnehmen. Die Arbeit sagt in §3.2.3
+(`03:282`): *„string literals in double quotes and character literals in single
+quotes"*. Der Prototyp tut das nur in `model::r#type::EType` (`Display`, setzt
+`"…"` bzw. `'…'`). An zwei anderen Stellen fehlen die Zeichen:
+
+- `eval.rs:827`, `impl Display for EValue`: `EValue::String(value) =>
+  write!(f, "{}", value)`, ebenso `Char`. Daraus kommen die gelben
+  Ergebnis-Labels (`main.rs:7130`, `main.rs:7218`) — in Kap. 5 steht
+  `nights = "3"` deshalb als gelbe `3` da und liest sich wie die `Integer` 3.
+- `infer.rs:38`, `impl ToString for infer::EType`: `EType::String(value) =>
+  value.clone().unwrap_or(…)`, ebenso `Char`. Daraus kommen (vermutlich) die
+  Labels abgeleiteter Literaltypen an Kanten und Ankern — die Konstante
+  `"not a number"` ist in den Aufnahmen ohne Anführungszeichen beschriftet.
+
+[!] VOR DEM AENDERN PRUEFEN, wer `to_string()` dieser zwei Typen ausser der
+Beschriftung liest: `lint.rs:394`, `lint.rs:689`, `main.rs:1284`, `main.rs:4699`,
+`main.rs:4768` und `EValue::parse` / `literal_type` (`eval.rs:860`, `:881ff`)
+— wenn ein Wert als Text zurueckgeparst oder verglichen wird, bricht ein Quote
+dort die Logik. Im Zweifel eine eigene `fn label()` einfuehren und nur die
+Beschriftung umstellen. `none`, `true`, `false` und Zahlen bleiben unquotiert.
+
+### Neu aufzunehmen, sobald der Fix steht
+
+Alle Aufnahmen, in denen ein String- oder Char-Literal beschriftet ist:
+- Kap. 5: `demo-fix-constant-d`, `demo-fix-edge-a/b/c` (Label der Konstante),
+  `demo-steps-a`, `demo-steps-b` (gelbe `3` an `nights`, Kante `3`),
+  `demo-runs-happy`, `demo-runs-sad`.
+- Kap. 3: `nodekind-match` (`"not a number"` zweimal), `eval-match-1` und
+  `eval-match-integer` (Eingabe `"1"` bzw. `"3"`).
+- Zu pruefen: `demo-fix-pattern-*` und `demo-walk-*` (dort vermutlich kein
+  String-Literal), `eval-step*` der Hotelrechnung (nur Zahlen).
+Die Rechtecke stehen in `../bsc-thesis/figures/screenshots/crops.tsv`; bei
+gleicher Kamera bleiben sie gueltig.
