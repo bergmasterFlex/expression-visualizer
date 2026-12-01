@@ -40,8 +40,14 @@ impl ToString for EType {
         match self {
             EType::Int(value) => value.clone().unwrap_or_else(|| "Integer".to_string()),
             EType::Bool(value) => value.clone().unwrap_or_else(|| "Bool".to_string()),
-            EType::String(value) => value.clone().unwrap_or_else(|| "String".to_string()),
-            EType::Char(value) => value.clone().unwrap_or_else(|| "Char".to_string()),
+            EType::String(value) => value
+                .as_deref()
+                .map(|literal| spell_literal(self, literal))
+                .unwrap_or_else(|| "String".to_string()),
+            EType::Char(value) => value
+                .as_deref()
+                .map(|literal| spell_literal(self, literal))
+                .unwrap_or_else(|| "Char".to_string()),
             EType::Pending => "pending".to_string(),
             EType::None => "None".to_string(),
             EType::SumType(sub_types) => sub_types
@@ -50,6 +56,22 @@ impl ToString for EType {
                 .collect::<Vec<_>>()
                 .join("|"),
         }
+    }
+}
+
+/// A literal as it is written on screen, the way the leaf's kind spells it
+/// (Kap. 3.2.3): string literals in double quotes, character literals in single
+/// quotes, everything else bare.
+///
+/// `literal` is the text the leaf is pinned to, or the node's word for it when
+/// the leaf itself carries none (`render::leaf_value_text`) — kept apart from
+/// the leaf for that reason, and unquoted everywhere it is compared or parsed.
+/// The quotes are for the reader and go on only here, at the last step.
+pub fn spell_literal(leaf: &EType, literal: &str) -> String {
+    match leaf {
+        EType::String(_) => format!("\"{}\"", literal),
+        EType::Char(_) => format!("'{}'", literal),
+        _ => literal.to_string(),
     }
 }
 

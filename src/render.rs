@@ -1244,7 +1244,7 @@ fn build_anchor_strands(
                 let (label_text, label_world, label_offset) =
                     match leaf_value_text(&leaf, graph_value) {
                         Some(value) => (
-                            value,
+                            crate::infer::spell_literal(&leaf, &value),
                             Vec3::new(
                                 anchor_world_pos.x,
                                 y_center,

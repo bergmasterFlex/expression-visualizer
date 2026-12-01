@@ -829,8 +829,10 @@ impl std::fmt::Display for EValue {
         match self {
             EValue::Bool(value) => write!(f, "{}", value),
             EValue::Int(value) => write!(f, "{}", value),
-            EValue::String(value) => write!(f, "{}", value),
-            EValue::Char(value) => write!(f, "{}", value),
+            // Quoted the way their literal types are (`infer::spell_literal`),
+            // so a String "3" never reads as the Integer 3.
+            EValue::String(value) => write!(f, "\"{}\"", value),
+            EValue::Char(value) => write!(f, "'{}'", value),
             EValue::None => write!(f, "none"),
         }
     }
