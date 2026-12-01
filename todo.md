@@ -1588,7 +1588,19 @@ Nahaufnahme), `fig:implementation-depthcue` (4.4, dieselbe Stelle, F9).
 und 3.21 nennen dann, was der Ausdruck rechnet; der Kopf von
 `contextual-clipping.tex` (Anforderung (3)) wird umgeschrieben.
 
-## 26. String- und Char-Literale werden ohne Anführungszeichen beschriftet
+## 26. ~~String- und Char-Literale werden ohne Anführungszeichen beschriftet~~ — erledigt im Prototyp
+
+  **Erledigt am 2026-12-01** (`f43ddab`). Gequotet wird an drei Stellen:
+  `EValue`'s `Display` (gelbe Ergebnis-Labels), `infer::EType::to_string`
+  (Lint-Meldungen, Typspalte im Vorschlags-Popup) und das Strand-Label in
+  `render::build_anchor_strands` über die neue `infer::spell_literal`. Die
+  Vermutung unten stimmte nicht ganz: die Labels an Kanten und Ankern kommen
+  nicht aus `infer::EType::to_string`, sondern roh aus `render::leaf_value_text`;
+  das bleibt roh, weil `leaf_is_drawn_as_line` nur nach `is_some()` fragt.
+  Keiner der unten genannten Aufrufer parst den Text zurück oder vergleicht ihn.
+  Dazu (`590345f`): im Demo steht die Konstante `"not a number"` jetzt auf
+  z = 2 im `None`-Zweig statt auf z = 1.
+  **Offen:** die Neuaufnahmen unten.
 
 **Angelegt am 2026-12-01** aus dem Kap.-5-Audit der Thesis-Session; Entscheidung
 des Autors: Prototyp fixen und neu aufnehmen. Die Arbeit sagt in §3.2.3
