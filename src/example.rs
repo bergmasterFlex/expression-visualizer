@@ -337,7 +337,7 @@ fn build_demo_start(s: &mut Session) -> Result<DemoStart, String> {
 }
 
 /// One arm of the nested Match: the rate, and nothing else — directly behind
-/// the BranchInput, as the `None` arm's Constant is in edit 2. The BranchInput
+/// the BranchInput. The BranchInput
 /// (`b2`, `b3`) reads nothing — the half of the mandatory-BranchInput rule the
 /// notes want shown.
 fn build_rate_branch(
@@ -361,7 +361,7 @@ fn edit_pattern(s: &mut Session, start: &DemoStart) -> Result<crate::model::node
 }
 
 /// Edit 2: the Constant `"not a number"` in the new branch, not wired yet.
-/// Directly behind the BranchInput, on the branch's one free cell.
+/// At z = 2 in the branch, one empty cell between it and the BranchInput.
 fn edit_constant(
     s: &mut Session,
     p_none: &crate::model::node::Id,
@@ -369,7 +369,7 @@ fn edit_constant(
     let branch = vec![p_none.clone()];
     s.constant(
         &branch,
-        IVec3::new(0, 0, 1),
+        IVec3::new(0, 0, 2),
         crate::TypeChoice::String,
         "not a number",
     )
