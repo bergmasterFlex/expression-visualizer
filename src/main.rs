@@ -4150,6 +4150,21 @@ fn kind_allowed(
     }
 }
 
+/// The arm listed directly after `arm` in its Match — the order the Match
+/// decides by, and the one `plus_pattern_below` inserts a new arm into. `None`
+/// for the last arm, or for anything that is not a Pattern of `graph`.
+fn arm_after(graph: &layout::LayoutGraph, arm: &model::node::Id) -> Option<model::node::Id> {
+    let Some(model::node::ENode::Pattern { parent_match, .. }) = graph.graph.nodes.get(arm) else {
+        return None;
+    };
+    let Some(model::node::ENode::Match { patterns, .. }) = graph.graph.nodes.get(parent_match)
+    else {
+        return None;
+    };
+    let index = patterns.iter().position(|pattern| pattern == arm)?;
+    patterns.get(index + 1).cloned()
+}
+
 /// Create a node of this kind at the caret. `None` when nothing was built.
 ///
 /// For most kinds the caret does not follow: it keeps addressing the cell,
@@ -4175,6 +4190,10 @@ fn insert_node_kind(
         return None;
     }
     let new_pos = scope.local;
+    // What stands under the caret before anything is built. Only a Pattern
+    // reads it: it is the arm the new one goes below, and after the settle it
+    // is still how the new arm is found — as the one listed right behind it.
+    let arm_above = scope_graph.node_at(scope.local);
     let (new_layout, new_node_id_domain, new_anchor_id_domain) = match kind {
         AddKind::Constant(choice, value) => scope_graph.plus_constant(
             make_etype(*choice, value.clone()),
@@ -4209,7 +4228,7 @@ fn insert_node_kind(
             // Pattern — on its gap cell, which is the address for this. The
             // selected arm keeps its row and the new one goes below it, which
             // is where the caret follows to.
-            let id = scope_graph.node_at(scope.local)?;
+            let id = arm_above.clone()?;
             scope_graph.plus_pattern_below(&id, node_id_domain, anchor_id_domain)
         }
     };
@@ -4220,24 +4239,37 @@ fn insert_node_kind(
     state.anchor_id_domain = new_anchor_id_domain;
     state.resettle();
 
-    // Where the property that is still missing is edited, relative to the cell
-    // the node was built on. All four sit in the scope it was built in, so no
-    // descent into a branch is needed.
+    // Where the property that is still missing is edited. All of them sit in
+    // the scope the node was built in, so no descent into a branch is needed.
     //
-    // Two of the steps are `2 * Z` for the same reason: both a TypeCast and a
-    // Match hold a gap open after their input anchor, so what names the type is
-    // the second cell behind it, not the first. A new Pattern goes one row
-    // below the gap the caret was standing on, and one cell further back again
-    // to reach its own type. An Input and a Tunnel need no step at all: each is
-    // built on the very cell that declares its type, so the caret is already
-    // standing on the question.
-    let step = match kind {
-        AddKind::TypeCast | AddKind::Match => IVec3::Z * 2,
-        AddKind::Pattern => IVec3::Y + IVec3::Z,
-        AddKind::Input | AddKind::Tunnel => IVec3::ZERO,
+    // Two are `2 * Z` from the cell the node was built on for the same reason:
+    // both a TypeCast and a Match hold a gap open after their input anchor, so
+    // what names the type is the second cell behind it, not the first. An
+    // Input and a Tunnel need no step at all: each is built on the very cell
+    // that declares its type, so the caret is already standing on the
+    // question.
+    //
+    // A new Pattern is the one that cannot be stepped to. It is built one row
+    // below the arm the caret stood on, but the settle re-spaces the arms by
+    // their heights, so it ends up below that arm's *whole branch* — one row
+    // only while that branch is empty. Its cell is read back instead, and the
+    // caret goes one cell further on to the type the arm matches.
+    let target = match kind {
+        AddKind::TypeCast | AddKind::Match => caret_before + IVec3::Z * 2,
+        AddKind::Pattern => {
+            let settled = state.root_graph().resolve_context(&scope.path);
+            let Some(cell) = arm_above
+                .and_then(|above| arm_after(settled, &above))
+                .and_then(|new_arm| cell_of_node(state, &new_arm))
+            else {
+                return Some(Inserted::Done);
+            };
+            cell + IVec3::Z * layout::PATTERN_TYPE_LOCAL_Z
+        }
+        AddKind::Input | AddKind::Tunnel => caret_before,
         _ => return Some(Inserted::Done),
     };
-    pick.selected_pos = state.root_graph().clamp_to_volume(caret_before + step);
+    pick.selected_pos = state.root_graph().clamp_to_volume(target);
     // Read back rather than threaded out of the builders: every one of them
     // mints its ids internally, and the node standing on the property cell is
     // the node that was just built — for a Match that is its Pattern, which is
