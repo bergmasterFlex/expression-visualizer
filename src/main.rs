@@ -7623,7 +7623,15 @@ fn sync_eval_rebuild(
     }
 }
 
+/// Where every label pinned into the scene stacks among the UI roots: below all
+/// of them. A label names something in the scene and so belongs to it, under
+/// whatever panel is drawn over that scene — the suggestions, the editor, a
+/// menu. Without it labels stack by spawn order, and a rebuild spawns them
+/// after every panel, printing them across the panels' opaque backgrounds.
+const WORLD_LABEL_Z: i32 = -1;
+
 #[derive(Component)]
+#[require(GlobalZIndex = GlobalZIndex(WORLD_LABEL_Z))]
 pub struct WorldLabel {
     pub world_pos: Vec3,
     pub offset: Vec2, // screen-space pixel offset
