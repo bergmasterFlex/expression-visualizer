@@ -1636,3 +1636,79 @@ Alle Aufnahmen, in denen ein String- oder Char-Literal beschriftet ist:
   String-Literal), `eval-step*` der Hotelrechnung (nur Zahlen).
 Die Rechtecke stehen in `../bsc-thesis/figures/screenshots/crops.tsv`; bei
 gleicher Kamera bleiben sie gueltig.
+
+**[!] 2026-12-01, an den Bildern geprüft (Thesis-Session):** die Liste oben
+stimmt, mit zwei Ergänzungen. `demo-fix-constant-a` muss ebenfalls neu, weil
+der Caret dort jetzt auf z = 2 des `None`-Zweigs steht (`590345f`).
+`demo-steps-c/d` zeigen kein String-Literal und auch den `None`-Zweig nicht,
+sollen aber im selben Lauf wie (a)/(b) neu, damit Anhang B einen einzigen
+Commit für alle Aufnahmen nennen kann. Ergebnis der „Zu prüfen"-Zeile:
+`demo-fix-pattern-*`, `demo-walk-*`, `demo-program`, `demo-clipping` und
+`eval-step*` bleiben, weil sie kein String- oder Char-Literal zeigen. Das gilt
+auch für `demo-fix-constant-b/c`: Das ist nur die Completion-Liste, und dort
+ist `"not a number"` schon gequotet.
+Vor `nodekind-match` und `eval-match-*` erst §27 erledigen.
+
+## 27. Example C und G vor der Neuaufnahme aus §26 anpassen
+
+**Angelegt am 2026-12-01** auf Entscheidung des Autors (Thesis-Session). Beide
+Programme werden für §26 ohnehin neu aufgenommen, deshalb jetzt.
+
+### C — `fig:notation-nodekinds-match`: die Konstante `"not a number"` auf z = 2
+
+`590345f` hat nur das Demo geändert (`edit_constant`). Example C setzt die
+Konstante im `None`-Zweig weiter auf `IVec3::new(0, 0, 1)` (`example.rs:530`),
+also direkt hinter den `BranchInput`. Ihr Label liegt deshalb auf dem `n` am
+Eingang des Zweigs. Das ist Mangel (3) im Kopf von
+`../bsc-thesis/figures/notation-nodekinds-match.tex`.
+- `IVec3::new(0, 0, 1)` → `IVec3::new(0, 0, 2)`, wie im Demo.
+- Prüfen, ob der Zweig dadurch länger wird und das Volumen des `Match` nach
+  rechts wächst. Wenn ja, wird das Rechteck für `nodekind-match.png` in
+  `crops.tsv` breiter: die ganze Szene war schon 1722 px, der Ausschnitt
+  1223 px.
+- Die Mängel (1), (2) und (4) aus demselben Kopf sind nicht Teil dieses Tasks.
+
+### G — `fig:example-eval-match`: der `None`-Arm antwortet mit `"not a number"` statt `0`
+
+`eval_match` (`example.rs:648`) lässt den `None`-Arm mit `0` antworten. Das
+widerspricht einer stehenden Entscheidung der Arbeit: Der sad path antwortet
+mit einer Meldung, nicht mit einem neutral aussehenden Wert. Eine `0` lässt
+„kein Wert" und „ein Wert von null" gleich aussehen. Kap. 5 und
+`fig:example-nodekinds-match` antworten deshalb mit `"not a number"`.
+- `answer_with` (`example.rs:1215`) legt `TypeChoice::Int` fest und nimmt kein
+  String-Literal. Entweder einen Typ-Parameter ergänzen oder den `None`-Arm
+  direkt mit `s.constant(..., TypeChoice::String, "not a number")`
+  bauen — dann auch auf z = 2, aus demselben Grund wie bei C.
+- Den Test `eval_match_takes_the_first_arm_that_fits` anpassen: `example.rs:1492`
+  erwartet `EValue::Int(0)` für die Eingabe `"x"`.
+- Den Doc-Kommentar von `eval_match` anpassen („the `None` arm 0").
+- Der Ausgangstyp des `Match` wird damit `Integer | "not a number"`, also zwei
+  Zellen am Ausgangsanker und am obersten `Output`. Wenn das Bild dadurch höher
+  wird, ändert sich das gemeinsame Rechteck der zwei `eval-match`-Aufnahmen in
+  `crops.tsv` (jetzt 1464 × 316 px).
+- Die Thesis-Seite (Kopf von `example-eval-match.tex`, Zeile in `crops.tsv`)
+  zieht die Thesis-Session nach der Aufnahme nach.
+
+
+## 28. Der Kameramodus heißt in der Oberfläche `Edit`, in der Arbeit `bound mode`
+
+**Angelegt am 2026-12-02** auf Entscheidung des Autors (Thesis-Session). Die
+Arbeit bleibt bei `bound mode`, der Prototyp zieht nach.
+
+§3.2.7 der Arbeit nennt die zwei Kameramodi `bound mode` und `explore mode`.
+Der Prototyp zeigt im Kamera-Menü `Camera: Edit` / `Camera: Explore`. Intern
+heißt der Modus schon `camera::CameraMode::Bound`; abweichend ist nur
+`CameraEntry`.
+
+**Warum nicht die Arbeit an `Edit` anpassen:** die Terminologie-Tabelle der
+Arbeit lehnt `edit mode` ausdrücklich ab. Neben den drei Caret-Modi (`normal`,
+`insert`, `evaluate`) wäre es ein vierter Modusname, und `edit` verspricht ein
+Bearbeiten, das ein Kameramodus nicht leistet.
+
+- `src/main.rs:3033`: das Label `"Edit"` → `"Bound"`.
+- Die Variante `CameraEntry::Edit` → `CameraEntry::Bound` (`main.rs:3029`,
+  `:3040`, `:3070`) und den Doc-Kommentar von `CameraEntry` („`Edit` keeps the
+  camera on the caret…") mitziehen, damit Code und Label nicht auseinanderlaufen.
+- Kein Screenshot betroffen: die Kamera-Schaltfläche steht in keiner gedruckten
+  Abbildung (geprüft 2026-12-02; die einzige UI-Aufnahme ist
+  `demo-walk-report.png`, Problems-Panel und Run-Controls).
