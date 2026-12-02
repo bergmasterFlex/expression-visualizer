@@ -12,9 +12,9 @@ pub enum EType {
     SumType(Vec<EType>),
 }
 
-impl ToString for EType {
-    fn to_string(&self) -> String {
-        match self {
+impl std::fmt::Display for EType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
             EType::Int(value) => value.clone().unwrap_or_else(|| "Integer".to_string()),
             EType::Bool(value) => value.clone().unwrap_or_else(|| "Bool".to_string()),
             EType::String(value) => value
@@ -32,7 +32,8 @@ impl ToString for EType {
                 .map(|sub_type| sub_type.to_string())
                 .collect::<Vec<_>>()
                 .join("|"),
-        }
+        };
+        f.write_str(&text)
     }
 }
 
@@ -224,7 +225,7 @@ pub fn normalize_leaves(leaves: Vec<EType>) -> Vec<EType> {
                 .collect();
             spans_cover_band(&spans)
         })
-        .map(|leaf| base_type_of(leaf))
+        .map(base_type_of)
         .collect();
     out.extend(covered);
     // Rule 2.

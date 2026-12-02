@@ -421,7 +421,7 @@ fn unreachable_tails(
         if graph
             .anchor_to_node
             .get(to)
-            .is_some_and(|consumer| speaks_for_itself(consumer))
+            .is_some_and(&speaks_for_itself)
         {
             feeds_the_dead.insert(producer.clone());
         }

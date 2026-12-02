@@ -1308,7 +1308,6 @@ fn setup_scene(
         OrderIndependentTransparencySettings {
             alpha_threshold: 1.0 / 255.0,
             layer_count: 12,
-            ..default()
         },
         Msaa::Off,
         // Reads the main depth texture back (OIT makes it bindable); no depth prepass needed.
@@ -1365,6 +1364,7 @@ fn node_cells_global(shape: &layout::NodeShape, origin: IVec3) -> Vec<IVec3> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_graph_nodes(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1612,7 +1612,7 @@ fn spawn_graph_nodes(
                 anchor_world_positions.insert(anchor_id, pick_center);
             });
 
-        node_entites.insert(node_id.clone(), node_entity.clone());
+        node_entites.insert(node_id.clone(), node_entity);
 
         // A node's own labels are its input anchors' captions.
         if toggles.input_captions.0 {
@@ -2007,6 +2007,7 @@ struct HoverInk {
 
 /// Paint every `HoverFill`/`HoverInk` by pointer state; `Pressed` reads as `Hovered`.
 /// Ink goes to every child that has a `TextColor`.
+#[allow(clippy::type_complexity)]
 fn paint_hover(
     mut control_q: Query<
         (
@@ -2227,7 +2228,7 @@ fn apply_view_entry(
         camera::ViewProjection::Perspective => orbit.radius,
         _ => camera::bound_radius(&*orbit, height),
     };
-    tween.to_view(&*orbit, theta, phi, radius, caret);
+    tween.turn_to(&*orbit, theta, phi, radius, caret);
 }
 
 /// Hand the camera over, or take it back. Going free fades out the oblique shear while
@@ -2255,7 +2256,7 @@ fn apply_camera_entry(
                 orbit.free_fov = camera::matched_fov(orbit.cell_pixels, orbit.radius, height);
             }
             let (theta, phi) = camera::oblique_view_angles();
-            tween.to_view(&*orbit, theta, phi, orbit.radius, orbit.target);
+            tween.turn_to(&*orbit, theta, phi, orbit.radius, orbit.target);
         }
         camera::CameraMode::Bound => {
             let (theta, phi) = camera::view_angles(orbit.view);
@@ -2263,7 +2264,7 @@ fn apply_camera_entry(
                 camera::ViewProjection::Perspective => orbit.radius,
                 _ => camera::bound_radius(&*orbit, height),
             };
-            tween.to_view(&*orbit, theta, phi, radius, caret);
+            tween.turn_to(&*orbit, theta, phi, radius, caret);
         }
     }
 }
@@ -2438,6 +2439,7 @@ fn menu_row_look(chosen: bool) -> (impl Bundle, Color) {
 
 /// Write the trigger's caption and build or clear the list.
 /// The list is despawned rather than hidden: `sync_editor_chrome` would reopen it.
+#[allow(clippy::too_many_arguments)]
 fn sync_view_menu(
     mut commands: Commands,
     open: Res<MenuOpen>,
@@ -2503,6 +2505,7 @@ fn sync_view_menu(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_camera_menu(
     mut commands: Commands,
     open: Res<MenuOpen>,
@@ -2701,14 +2704,8 @@ struct ClippingCheckbox;
 struct ClippingCheckboxBox;
 
 /// Whether the input anchors' captions are drawn; baked into the scene, so toggling rebuilds.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 struct InputCaptions(bool);
-
-impl Default for InputCaptions {
-    fn default() -> Self {
-        Self(false)
-    }
-}
 
 /// The view-bar switches the spawn pass reads, bundled because `rebuild_scene` is at
 /// Bevy's sixteen-parameter limit.
@@ -3261,6 +3258,7 @@ fn handle_mode_toggle(
 }
 
 /// Clicking a suggestion is the same as `Enter` on it.
+#[allow(clippy::too_many_arguments)]
 fn handle_insert_prompt_click(
     interaction_q: Query<(&Interaction, &InsertPromptOption), Changed<Interaction>>,
     eval: Res<EvalState>,
@@ -3841,6 +3839,7 @@ struct EditorPanelFingerprint {
 /// The panel beside the caret: the node it stands on, its properties, and the addressed
 /// one outlined (NORMAL) or typed into (INSERT); also hosts the create prompt.
 /// Sole writer of the panel's `display`; contents respawn only when the fingerprint moves.
+#[allow(clippy::too_many_arguments)]
 fn sync_editor_panel(
     mut commands: Commands,
     state: Res<GraphState>,
@@ -4762,6 +4761,7 @@ fn handle_examples_button(
 
 /// The top bar's buttons, greyed out while a run owns the graph. One writer for all
 /// three states; no `Changed<Interaction>` filter, since the phase moves independently.
+#[allow(clippy::type_complexity)]
 fn sync_chrome_buttons(
     eval: Res<EvalState>,
     mut button_q: Query<
@@ -5077,10 +5077,8 @@ fn end_screenshot_mode(
     mut screenshot: ResMut<ScreenshotMode>,
     mut rebuild: ResMut<NeedsRebuild>,
 ) {
-    // `fold` and `count`, not `any`/`next`: the whole queue has to be drained.
-    let moved = motion
-        .read()
-        .fold(false, |seen, m| seen || m.delta != Vec2::ZERO);
+    // `count`, not `any`/`next`: the whole queue has to be drained.
+    let moved = motion.read().filter(|m| m.delta != Vec2::ZERO).count() > 0;
     let scrolled = wheel.read().count() > 0;
     if !screenshot.listening(time.elapsed_secs()) {
         return;
@@ -5327,6 +5325,7 @@ fn apply_run_to_end(mut eval: ResMut<EvalState>, state: Res<GraphState>) {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn update_step_button_visuals(
     eval: Res<EvalState>,
     state: Res<GraphState>,
@@ -5403,7 +5402,7 @@ fn update_step_button_visuals(
             true
         };
         if let Ok(mut c) = text_color_q.get_mut(children[0]) {
-            apply(enabled, interaction, &mut *bg, &mut *c);
+            apply(enabled, interaction, &mut bg, &mut c);
         }
     }
 }
@@ -5803,6 +5802,7 @@ fn clear_scene(
 }
 /// Run the spawn pass once when requested.
 /// At Bevy's sixteen-parameter limit; new switches go into `SceneToggles`.
+#[allow(clippy::too_many_arguments)]
 fn rebuild_scene(
     commands: Commands,
     meshes: ResMut<Assets<Mesh>>,
@@ -5881,6 +5881,7 @@ struct ScopeSurfaces {
 }
 
 /// Which kind of volume `spawn_volume_surfaces` frames; both are drawn alike.
+#[allow(clippy::large_enum_variant)] // short-lived, built and consumed per volume
 enum VolumeKind {
     /// A scope: a `LayoutGraph` whose cells are addressed and can be pointed into.
     Scope(ScopeSurfaces),
@@ -7293,6 +7294,7 @@ fn diagnostics_tallies(diagnostics: &Diagnostics) -> Vec<(lint::Severity, String
     .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_diagnostics_ui(
     mut commands: Commands,
     diagnostics: Res<Diagnostics>,
@@ -7724,7 +7726,7 @@ fn handle_which_key_click(
 /// Write what the keys mean here, in as many rows as fit. The free height is measured via
 /// `ComputedNode`, so it lags a fold of the problems list by a frame.
 /// Each column pages on its own.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_which_key(
     mut commands: Commands,
     // One parameter for both: the system is at the sixteen-parameter limit.
@@ -8159,6 +8161,7 @@ fn update_address_lines(
 /// What the pointer is on, as the ordered list of cells along the ray through drawn
 /// volumes, empty cells included; the wheel steps back along it.
 /// Reads `PickIndex`, so the frame after a rebuild answers against the previous layout.
+#[allow(clippy::too_many_arguments)]
 fn pick_cells(
     camera_q: Query<(&Camera, &GlobalTransform), With<camera::OrbitCameraTag>>,
     windows: Query<&Window>,
@@ -8461,6 +8464,7 @@ fn text_input_focus(
 /// Keep the prompt standing on the property the caret addresses (opening on its value),
 /// and unmake an unfinished node the caret moved off. Re-seeds only when the mode or
 /// the target changes, so typing is safe.
+#[allow(clippy::too_many_arguments)]
 fn sync_prompt_seed(
     mode: Res<EditorMode>,
     mut state: ResMut<GraphState>,
@@ -8670,6 +8674,7 @@ fn apply_room_insert(
 /// The editor's own keys in one pass (mode switch, room-makers, draft aiming, prompt), so
 /// the `i` that enters INSERT is not also typed. Keys come from `logical_key`
 /// (layout-aware); while something else owns the keyboard the batch is drained.
+#[allow(clippy::too_many_arguments)]
 fn handle_editor_keys(
     mut key_events: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -10126,6 +10131,7 @@ fn ray_box_span(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<(
 
 /// A press on an anchor opens a draft there, overruling a caret draft and leaving INSERT.
 /// Guarded against modals too, whose backdrop is not a `Button`.
+#[allow(clippy::too_many_arguments)]
 fn drag_start_system(
     mouse: Res<ButtonInput<MouseButton>>,
     hovered: Query<&EAnchor, With<AnchorHovered>>,
@@ -10164,6 +10170,7 @@ fn drag_start_system(
 }
 
 /// Aim the pointer's draft at the nearest reachable anchor on screen, with no radius.
+#[allow(clippy::too_many_arguments)]
 fn drag_update_system(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform)>,
@@ -10237,7 +10244,7 @@ fn drag_update_system(
             continue;
         };
         let distance = cursor.distance(screen_pos);
-        if closest.as_ref().map_or(true, |(_, best)| distance < *best) {
+        if closest.as_ref().is_none_or(|(_, best)| distance < *best) {
             closest = Some((anchor_id, distance));
         }
     }

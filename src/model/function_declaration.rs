@@ -15,6 +15,13 @@ pub struct FunctionParameterDeclaration {
     pub r#type: Option<crate::infer::EType>,
 }
 
+/// Name, parameters (name and constraint), result type.
+type CatalogueRow = (
+    &'static str,
+    Vec<(&'static str, Option<crate::infer::EType>)>,
+    crate::infer::EType,
+);
+
 /// The defined function set; a declaration's id is its row index, so only append rows.
 pub fn catalogue() -> std::collections::HashMap<FunctionDeclarationId, FunctionDeclaration> {
     let integer = || crate::infer::EType::Int(None);
@@ -27,11 +34,7 @@ pub fn catalogue() -> std::collections::HashMap<FunctionDeclarationId, FunctionD
     let any = || None;
     let int2 = |a: &'static str, b: &'static str| vec![(a, Some(integer())), (b, Some(integer()))];
 
-    let table: Vec<(
-        &str,
-        Vec<(&str, Option<crate::infer::EType>)>,
-        crate::infer::EType,
-    )> = vec![
+    let table: Vec<CatalogueRow> = vec![
         // Arithmetic
         ("+", int2("summand1", "summand2"), integer()),
         ("-", int2("minuend", "subtrahend"), integer()),

@@ -134,7 +134,7 @@ impl CameraTween {
         self.elapsed = 0.0;
     }
 
-    pub fn to_view(
+    pub fn turn_to(
         &mut self,
         orbit: &OrbitCamera,
         theta: f32,
@@ -178,6 +178,7 @@ impl Plugin for OrbitCameraPlugin {
 }
 
 /// Mouse camera control: always in the free mode; in the bound mode only Ctrl + scroll zooms.
+#[allow(clippy::too_many_arguments)]
 fn orbit_input(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,

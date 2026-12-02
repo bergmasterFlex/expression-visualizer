@@ -11,14 +11,8 @@ use bevy::render::render_resource::*;
 use bevy::shader::ShaderRef;
 
 /// Whether the guides are drawn (a checkbox, off by default).
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct Guides(pub bool);
-
-impl Default for Guides {
-    fn default() -> Self {
-        Self(false)
-    }
-}
 
 pub const GUIDE_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("47554944-4500-4000-8000-000000000001");

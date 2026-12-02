@@ -45,13 +45,13 @@ impl NodeShape {
     }
 
     /// Node-local bounding box; never empty.
-    pub fn bbox(&self) -> AABB {
+    pub fn bbox(&self) -> Aabb {
         self.cells
             .iter()
             .fold(None, |acc, (c, _)| {
-                AABB::union_opt(acc, Some(AABB::point(*c)))
+                Aabb::union_opt(acc, Some(Aabb::point(*c)))
             })
-            .unwrap_or(AABB::point(IVec3::ZERO))
+            .unwrap_or(Aabb::point(IVec3::ZERO))
     }
 
     /// What the node-local cell `local` stands for, if it belongs to the node.
@@ -237,7 +237,7 @@ struct Intruder {
     /// Its own position lies inside the footprint, not just one of its cells.
     inside: bool,
     pos: IVec3,
-    footprint: AABB,
+    footprint: Aabb,
 }
 
 /// Whether a displacement may push the volume's far face outward.
@@ -267,7 +267,7 @@ pub enum Blocked {
 
 /// Inclusive 3D bounding box in grid cells.
 #[derive(Debug, Clone, Copy)]
-pub struct AABB {
+pub struct Aabb {
     pub min: IVec3,
     pub max: IVec3,
 }
@@ -281,7 +281,7 @@ fn debug_assert_non_negative(min: IVec3) {
     );
 }
 
-impl AABB {
+impl Aabb {
     pub fn point(p: IVec3) -> Self {
         debug_assert_non_negative(p);
         Self { min: p, max: p }
@@ -319,7 +319,7 @@ impl AABB {
     }
 
     /// Do the two boxes share at least one cell? Inclusive on both faces.
-    pub fn intersects(&self, other: &AABB) -> bool {
+    pub fn intersects(&self, other: &Aabb) -> bool {
         self.min.x <= other.max.x
             && other.min.x <= self.max.x
             && self.min.y <= other.max.y
@@ -545,7 +545,7 @@ impl LayoutGraph {
     }
 
     /// Local AABB a node claims; a Match's also covers its Patterns and branches.
-    pub fn node_footprint(&self, id: &crate::model::node::Id) -> Option<AABB> {
+    pub fn node_footprint(&self, id: &crate::model::node::Id) -> Option<Aabb> {
         if matches!(
             self.graph.nodes.get(id),
             Some(crate::model::node::ENode::Match { .. })
@@ -853,8 +853,8 @@ impl LayoutGraph {
     }
 
     /// Union of all visible cells in local coords, including reserved extent and sub-layouts.
-    pub fn inner_footprint(&self) -> Option<AABB> {
-        let mut bbox: Option<AABB> = (self.extent != IVec3::ZERO).then(|| AABB {
+    pub fn inner_footprint(&self) -> Option<Aabb> {
+        let mut bbox: Option<Aabb> = (self.extent != IVec3::ZERO).then_some(Aabb {
             min: IVec3::ZERO,
             max: self.extent,
         });
@@ -864,12 +864,12 @@ impl LayoutGraph {
             } else {
                 Some(ln.shape.bbox().translated(ln.pos))
             };
-            bbox = AABB::union_opt(bbox, node_bbox);
+            bbox = Aabb::union_opt(bbox, node_bbox);
         }
         for (owner_id, sub) in &self.sub_layouts {
             let owner_pos = self.sub_layout_origin(owner_id);
             let sub_bbox = sub.inner_footprint().map(|b| b.translated(owner_pos));
-            bbox = AABB::union_opt(bbox, sub_bbox);
+            bbox = Aabb::union_opt(bbox, sub_bbox);
         }
         bbox
     }
@@ -983,12 +983,12 @@ impl LayoutGraph {
     }
 
     /// Local AABB a Match claims: its own cells plus every arm out to the back of its branch.
-    pub fn match_footprint(&self, match_id: &crate::model::node::Id) -> Option<AABB> {
+    pub fn match_footprint(&self, match_id: &crate::model::node::Id) -> Option<Aabb> {
         if !self.is_match(match_id) {
             return None;
         }
         let pattern_ids = self.match_pattern_ids(match_id);
-        let mut bbox: Option<AABB> = self
+        let mut bbox: Option<Aabb> = self
             .layout_nodes
             .get(match_id)
             .map(|ln| ln.shape.bbox().translated(ln.pos));
@@ -1004,7 +1004,7 @@ impl LayoutGraph {
                 Some(b) => (b.min.x, b.max.x, b.max.z),
                 None => (0, 0, 0),
             };
-            let arm = AABB {
+            let arm = Aabb {
                 // One padding cell behind the branch for the Match's output.
                 min: IVec3::new(p_pos.x + x_min, p_pos.y, p_pos.z),
                 max: IVec3::new(
@@ -1013,7 +1013,7 @@ impl LayoutGraph {
                     p_pos.z + BRANCH_LOCAL_Z + z_max + 1,
                 ),
             };
-            bbox = AABB::union_opt(bbox, Some(arm));
+            bbox = Aabb::union_opt(bbox, Some(arm));
         }
         bbox
     }
@@ -1372,7 +1372,7 @@ impl LayoutGraph {
                     break;
                 };
                 // Exit from the intruder's own cell if it stands inside, else from its extent.
-                let from = if inside { AABB::point(ipos) } else { ibox };
+                let from = if inside { Aabb::point(ipos) } else { ibox };
                 // Entry-row kinds are pinned to Y=0, Z=0, so X is their only way out.
                 let on_entry_row = matches!(
                     layout.graph.nodes.get(&intruder_id),
@@ -2453,7 +2453,7 @@ impl LayoutGraph {
 
     /// Move every `lane` node at or beyond `cut` one cell outward on `axis`; extent grows by one.
     /// `None` if a selected footprint straddles `cut`. Patterns ride with their Match.
-    fn plus_empty_layer(&self, axis: Axis, cut: i32, lane: impl Fn(&AABB) -> bool) -> Option<Self> {
+    fn plus_empty_layer(&self, axis: Axis, cut: i32, lane: impl Fn(&Aabb) -> bool) -> Option<Self> {
         let mut moved: Vec<crate::model::node::Id> = Vec::new();
         for id in self.layout_nodes.keys() {
             if self.is_pattern(id) {
