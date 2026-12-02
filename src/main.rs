@@ -2213,8 +2213,7 @@ fn apply_view_entry(
         return;
     }
     // Pick the field of view that keeps the picture its current size (bound camera only).
-    if projection == camera::ViewProjection::Perspective
-        && orbit.mode == camera::CameraMode::Bound
+    if projection == camera::ViewProjection::Perspective && orbit.mode == camera::CameraMode::Bound
     {
         orbit.free_fov = camera::matched_fov(orbit.cell_pixels, orbit.radius, height);
     }
@@ -5953,11 +5952,7 @@ fn spawn_volume_surfaces(
         ),
     };
     // A scope's surfaces also name the scope, for `update_grid_material`.
-    fn spawn_surface(
-        commands: &mut Commands,
-        tag: Option<&ScopeGridEntity>,
-        surface: impl Bundle,
-    ) {
+    fn spawn_surface(commands: &mut Commands, tag: Option<&ScopeGridEntity>, surface: impl Bundle) {
         let mut entity = commands.spawn((surface, SceneEntity));
         if let Some(tag) = tag {
             entity.insert(tag.clone());

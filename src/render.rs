@@ -282,7 +282,7 @@ impl FaceBackground {
             .mix(&pick(a + 1, c).mix(&pick(a + 1, c + 1), fc), fa)
     }
 
-/// Cache key: grid size and the samples as sRGB bytes.
+    /// Cache key: grid size and the samples as sRGB bytes.
     pub fn key(&self) -> (usize, usize, Vec<[u8; 4]>) {
         (
             self.along,

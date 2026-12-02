@@ -196,8 +196,7 @@ fn check_node(
                         node: Some(id.clone()),
                         message: format!(
                             "Tunnel lets through {} but {} arrives",
-                            declared,
-                            arriving
+                            declared, arriving
                         ),
                     });
                 }
@@ -229,10 +228,7 @@ fn check_node(
                         node: Some(id.clone()),
                         message: format!(
                             "{}: \"{}\" takes {} but {} arrives",
-                            name,
-                            parameter.name,
-                            expected,
-                            arriving
+                            name, parameter.name, expected, arriving
                         ),
                     });
                 }
@@ -278,9 +274,7 @@ fn check_cast(
             node: Some(id.clone()),
             message: format!(
                 "{}: nothing arriving as {} can become {}",
-                name,
-                arriving,
-                target
+                name, arriving, target
             ),
         });
     }
@@ -345,8 +339,7 @@ fn check_match(
                     node: Some(arms[index].0.clone()),
                     message: format!(
                         "Arm {} is never reached: an arm above it already takes every {}",
-                        arms[index].1,
-                        row
+                        arms[index].1, row
                     ),
                 });
             }
@@ -418,11 +411,7 @@ fn unreachable_tails(
         if !speaks_for_itself(producer) {
             continue;
         }
-        if graph
-            .anchor_to_node
-            .get(to)
-            .is_some_and(&speaks_for_itself)
-        {
+        if graph.anchor_to_node.get(to).is_some_and(&speaks_for_itself) {
             feeds_the_dead.insert(producer.clone());
         }
     }
