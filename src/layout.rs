@@ -7,11 +7,7 @@ type FunctionDeclarations = std::collections::HashMap<
     crate::model::function_declaration::FunctionDeclaration,
 >;
 
-/// What a single cell of a node stands for.
-///
-/// The whole point of the per-part cell layout is that an address names at
-/// most one thing: a specific anchor row, or the node's own property. That is
-/// what lets the caret alone decide what an edit acts on.
+/// What a single cell of a node stands for; an address names at most one thing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CellRole {
     /// Row `leaf` of input anchor number `index`.
@@ -19,41 +15,16 @@ pub enum CellRole {
     /// Row `leaf` of the output anchor.
     OutputAnchor { leaf: usize },
     /// The node's own property: the type it declares, or the function it calls.
-    ///
-    /// Without exception, now that an Input's declared type stands on a cell of
-    /// its own: what used to make the Input the one kind whose `Body` meant
-    /// something else is `Name` below.
     Body,
-    /// The name written along a node's body.
-    ///
-    /// Only an Input has it as a role of its own, because only an Input lets it
-    /// be typed. A FunctionCall writes a name along its body too, but that name
-    /// belongs to the declaration it calls and re-pointing a call is not on
-    /// offer (see `EditTarget`), so its cells stay `Body` — naming the function
-    /// the way every other `Body` names what its node declares.
+    /// The name written along an Input's body (a FunctionCall's name cells stay `Body`).
     Name,
-    /// A cell the node claims without it naming a property: room held open.
-    ///
-    /// It is what gives a Match its rhythm — input anchor, gap, arm — and a
-    /// TypeCast the same one, so a cast reads as a one-armed Match rather than
-    /// as a node kind of its own. A resemblance of *shape*: what the two do
-    /// with that arm is opposite, and `infer::cast_kind` says how.
-    ///
-    /// A Pattern's gap does a second job: it is the address the *next* arm is
-    /// added at, which is why the Pattern has to **own** it rather than leave it
-    /// as free space. `kind_allowed` asks "is the caret standing on a Pattern",
-    /// and its catch-all refuses every other kind on an occupied cell — a cell
-    /// belonging to nobody would answer no to the first and yes to the second,
-    /// so a Constant could be built inside the Match's envelope.
+    /// A cell the node claims without naming a property: room held open.
+    /// A Pattern owns its gap because that is where the next arm is added.
     Gap,
 }
 
 /// Node-local cell layout: every cell a node claims, and what each one means.
-///
-/// Built by `LayoutGraph::with_shapes` from the node kind plus its anchor types,
-/// and cached on the `LayoutNode`. It never depends on positions, only on
-/// types and wiring — which is why it stays valid across a whole
-/// `settle_footprints` pass.
+/// Depends only on types and wiring, never on positions.
 #[derive(Debug, Clone)]
 pub struct NodeShape {
     cells: Vec<(IVec3, CellRole)>,
@@ -64,9 +35,7 @@ impl NodeShape {
         Self { cells }
     }
 
-    /// Placeholder for a node whose shape has not been computed yet: a single
-    /// body cell at the origin. Every edit path ends in `with_shapes`, so this
-    /// only ever survives between a builder and the next re-settle.
+    /// A single body cell at the origin, for a node not shaped yet.
     pub fn placeholder() -> Self {
         Self::new(vec![(IVec3::ZERO, CellRole::Body)])
     }
@@ -75,8 +44,7 @@ impl NodeShape {
         &self.cells
     }
 
-    /// Node-local bounding box. Never empty — a shape always has at least one
-    /// cell.
+    /// Node-local bounding box; never empty.
     pub fn bbox(&self) -> AABB {
         self.cells
             .iter()
@@ -87,7 +55,6 @@ impl NodeShape {
     }
 
     /// What the node-local cell `local` stands for, if it belongs to the node.
-    /// This is the lookup an edit acts on.
     pub fn role_at(&self, local: IVec3) -> Option<&CellRole> {
         self.cells
             .iter()
@@ -100,34 +67,15 @@ impl NodeShape {
 pub struct LayoutNode {
     pub node_id: crate::model::node::Id,
     pub pos: IVec3,
-    /// Cell layout, refreshed by `LayoutGraph::with_shapes` whenever types or
-    /// wiring change. Independent of `pos`, so it survives the settle pass.
+    /// Refreshed by `LayoutGraph::with_shapes`; independent of `pos`.
     pub shape: NodeShape,
-    /// Empty rows held open above this node, in cells. A Pattern's alone, and
-    /// zero on everything else.
-    ///
-    /// Layout and not model: how far apart two arms stand says nothing about
-    /// what the program means, and a `Match` that reads differently because
-    /// its branches were spaced out would be a `Match` whose picture had
-    /// started deciding things.
-    ///
-    /// It has to be *held* rather than read back out of `pos.y`, and that is
-    /// the whole reason it exists. `respace_match_patterns` derives every
-    /// arm's row from the arms above it, so a row is an answer and never a
-    /// question: space inferred from the gap between two rows would be eaten
-    /// the moment a branch grew into it, and would not come back when the
-    /// branch shrank again. Stated outright, it survives both.
-    ///
-    /// The topmost arm's is never read. There is no arm above it for the
-    /// space to be between, and giving it one would move the Match's own
-    /// origin — see `recompute_match_pos`, which pins the Match to its lowest
-    /// arm.
+    /// Empty rows held open above this node, in cells; non-zero only on a Pattern.
+    /// Held rather than derived from `pos.y` so it survives a branch growing into it.
+    /// The topmost arm's is never read.
     pub gap_above: i32,
 }
 
 impl LayoutNode {
-    /// A node at `pos` whose shape is not known yet (see
-    /// `NodeShape::placeholder`).
     pub fn unshaped(node_id: crate::model::node::Id, pos: IVec3) -> Self {
         Self {
             node_id,
@@ -138,79 +86,36 @@ impl LayoutNode {
     }
 }
 
-/// Match-local Z where a Pattern begins. The Match's own input anchor owns
-/// local Z=0, so the arms start one cell behind it.
-///
-/// That first cell of a Pattern is its gap, not its type — see
-/// `PATTERN_TYPE_LOCAL_Z`.
+/// Match-local Z where a Pattern begins, one cell behind the Match's input anchor.
 pub const PATTERN_LOCAL_Z: i32 = 1;
-/// Pattern-local Z of the cell that names the arm's type. Local 0 is the gap
-/// the Pattern holds open in front of it, which is where the next arm is added.
+/// Pattern-local Z of the arm's type cell; local 0 is the gap where the next arm is added.
 pub const PATTERN_TYPE_LOCAL_Z: i32 = 1;
-/// Pattern-local Z where the branch volume begins: one cell behind the type, so
-/// the `BranchInput` adjoins the arm whose value it carries.
+/// Pattern-local Z where the branch volume begins, directly behind the type.
 const BRANCH_LOCAL_Z: i32 = PATTERN_TYPE_LOCAL_Z + 1;
 
-/// A `TypeCast` borrows the Match's rhythm — input anchor, gap, arm — with one
-/// arm and no branch behind it. These are its node-local Z addresses, named
-/// once so its cell layout and the mesh drawn on it cannot drift apart.
-///
-/// Borrowed for the eye alone. What the two nodes do with that middle cell is
-/// opposite, and `infer::cast_kind` is where the difference is stated.
+/// Node-local Z addresses of a `TypeCast`: the Match's rhythm with one arm and no branch.
 pub const CAST_TYPE_Z: i32 = 2;
 /// One cell behind the arm, where a Match would start its branch.
 pub const CAST_OUTPUT_Z: i32 = CAST_TYPE_Z + 1;
 
-/// Node-local Z of the cell an `Input` declares its type on, and of the first
-/// cell of the name behind it. Named once so the cell layout and the bands
-/// drawn on it cannot drift apart, the way a TypeCast's are.
-///
-/// The type comes *first*, in front of the name, because it is what the value
-/// arriving from outside is a value of: read along +Z the node says what it
-/// carries, then what it is called, then hands it on. It also leaves the output
-/// anchor saying nothing but "an edge starts here", which is the whole reason
-/// the cell exists — an anchor is for wiring and for nothing else.
+/// Node-local Z of an `Input`'s declared type; the name starts directly behind it.
 pub const INPUT_TYPE_Z: i32 = 0;
-/// Where the name begins: directly behind the declared type.
 pub const INPUT_NAME_Z: i32 = INPUT_TYPE_Z + 1;
 
-/// Node-local Z of the cell a `Tunnel` declares its type on, and of the output
-/// behind it. The same arrangement an Input has, and for the same reason: the
-/// declaration comes first, and the anchor behind it says nothing but "an edge
-/// starts here".
-///
-/// The input is not in this list because it claims no cell — it hangs at local
-/// Z = −1, outside the scope, against the face the enclosing graph reaches.
-/// Read along +Z a Tunnel therefore goes: what arrives, what it must be, what
-/// leaves.
+/// Node-local Z of a `Tunnel`'s declared type; its input claims no cell (it hangs at Z = -1).
 pub const TUNNEL_TYPE_Z: i32 = 0;
-/// Directly behind the declared type.
 pub const TUNNEL_OUTPUT_Z: i32 = TUNNEL_TYPE_Z + 1;
-/// Monospace characters that fit across one cell along the axis a name is
-/// written on. The rasteriser steps by `1/N` of a cell, which is what makes a
-/// body's length *a count of characters* rather than a guess.
+/// Monospace characters that fit across one cell along the axis a name is written on.
 pub const NAME_CHARS_PER_CELL: usize = 3;
 
-/// Cells a body claims along +Z to carry a name: one per `NAME_CHARS_PER_CELL`
-/// characters, never fewer than the one cell it has always owned.
-///
-/// Two kinds write a name along their body and are therefore as long as it
-/// needs — an Input its own, a FunctionCall the name of the function it calls —
-/// and they share the rule because it is the same rule: the length of the word
-/// *is* the extent of the node.
-///
-/// `chars().count()`, not `len()`: the name is user text and the prompt it is
-/// typed into counts characters, so an umlaut is one character here and two
-/// bytes there — `len()` would hand that name a cell it does not fill.
-/// Counting scalar values is still not counting glyphs, but it is exactly what
-/// the rasteriser walks, so length and pitch cannot disagree.
+/// Cells a body claims along +Z to carry a name, at least one.
+/// Counts chars, not bytes, to match the prompt and the rasteriser.
 pub fn name_body_cells(name: &str) -> i32 {
     // On `usize`, because `i32::div_ceil` is not stable.
     name.chars().count().div_ceil(NAME_CHARS_PER_CELL).max(1) as i32
 }
 
-/// Cells an anchor claims: `infer::anchor_rows` of them, growing along +Y from
-/// row 0, all in column `x` at depth `z`.
+/// Cells an anchor claims: one per `infer::anchor_rows`, growing along +Y from row 0.
 fn anchor_cells(
     flat_graph: &crate::model::expr_graph::ExprGraph,
     function_declarations: &FunctionDeclarations,
@@ -224,19 +129,8 @@ fn anchor_cells(
         .collect()
 }
 
-/// The node-local cells `anchor` claims, read back out of the shape that put
-/// them there.
-///
-/// The inverse of `anchor_cells`, and it has to stay its inverse: the shape is
-/// the one statement about where an anchor is, so this asks the shape rather
-/// than repeating the per-kind Z constants a second time. `InputAnchor`'s
-/// `order_num` is the column index the shape used — a FunctionCall's parameters
-/// are numbered there and every other kind has exactly one input at zero — so
-/// the role can be rebuilt and looked up.
-///
-/// The Tunnel input answers before the lookup, because there is nothing in the
-/// shape to find: see `LayoutGraph::anchor_cells_of` for why it has an address
-/// all the same.
+/// The node-local cells `anchor` claims, read back from the shape (inverse of `anchor_cells`).
+/// A Tunnel input has no cell in the shape and answers Z = -1 directly.
 fn anchor_local_cells(
     node: &crate::model::node::ENode,
     shape: &NodeShape,
@@ -287,43 +181,31 @@ pub struct LayoutAnchor {
     pub anchor: crate::model::anchor::EAnchor,
 }
 
-/// A single entry produced by `LayoutGraph::walk_all`. Groups a LayoutNode with
-/// enough context (its owning LayoutGraph for anchor lookups and the accumulated
-/// grid-space offset) so the render layer can place pattern sub-graph nodes
-/// correctly without re-doing the traversal.
+/// A node from `LayoutGraph::walk_all`, with its owning graph and accumulated grid offset.
 pub struct WalkedNode<'a> {
     pub layout_graph: &'a LayoutGraph,
     pub layout_node: &'a LayoutNode,
-    /// Owner path from the walk root to the graph this node sits in — the same
-    /// path `WalkedGraph::context` carries, and the one a scope *is*. Empty at
-    /// the outermost LayoutGraph.
+    /// Owner path from the walk root to this node's graph; empty at the outermost graph.
     pub context: Vec<crate::model::node::Id>,
     pub extra_offset: IVec3,
 }
 
-/// One entry per LayoutGraph reached from a root. Used by the per-graph grid
-/// renderer to place a dedicated grid mesh per Root/Pattern sub-graph.
 pub struct WalkedGraph<'a> {
     pub layout_graph: &'a LayoutGraph,
-    /// Owner path from the walk root to this graph. Empty at the outermost
-    /// LayoutGraph (the one `walk_all_graphs` was called on).
+    /// Owner path from the walk root to this graph; empty at the outermost graph.
     pub context: Vec<crate::model::node::Id>,
     /// Accumulated grid-space offset from the root to this graph's origin.
     pub extra_offset: IVec3,
 }
 
-/// Bounds of an graph grid in that graph's local grid coordinates. Both corners
-/// are inclusive. X/Z size the drawn grid plane and X/Y its Z faces; the Y
-/// span is the rows the scope owns, which is also what bounds a caret
-/// address to its scope.
+/// Bounds of a graph grid in its local coordinates, both corners inclusive.
+/// The Y span is the rows the scope owns, which also bounds a caret address.
 #[derive(Debug, Clone, Copy)]
 pub struct GridBounds {
     pub min: IVec3,
     pub max: IVec3,
 }
 
-/// One of the three grid axes, as a value. Lets the INSERT-mode inserts
-/// share one implementation instead of one copy per axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Axis {
     X,
@@ -332,7 +214,6 @@ pub enum Axis {
 }
 
 impl Axis {
-    /// This axis' component of `v`.
     fn of(self, v: IVec3) -> i32 {
         match self {
             Axis::X => v.x,
@@ -341,7 +222,6 @@ impl Axis {
         }
     }
 
-    /// One cell along this axis, in layout space.
     fn unit(self) -> IVec3 {
         match self {
             Axis::X => IVec3::X,
@@ -352,53 +232,24 @@ impl Axis {
 }
 
 /// A node standing where another node's footprint is.
-///
-/// Named rather than returned as a tuple because the four parts answer four
-/// different questions further down — see `LayoutGraph::footprint_intruder`,
-/// which is the one place the rule lives.
 struct Intruder {
     id: crate::model::node::Id,
-    /// Its own position lies inside the footprint, rather than only a cell of
-    /// it reaching across the line. Which of the two it is decides how far the
-    /// way out is: from the cell it stands on, or from the whole of it.
+    /// Its own position lies inside the footprint, not just one of its cells.
     inside: bool,
     pos: IVec3,
     footprint: AABB,
 }
 
 /// Whether a displacement may push the volume's far face outward.
-///
-/// Two answers, and which of them applies is the edit's to say. An edit that
-/// *asks* for room — building a node, opening a cell or a layer, adding an arm,
-/// declaring a type or a name that makes a node bigger — may have what it
-/// displaces widen the scope: the displacement is part of granting the request,
-/// and bounding it would refuse the request rather than the side effect.
-///
-/// A move may not. The rule
-/// `clamp_to_volume` states for the caret — *widening it is an explicit action,
-/// never a side effect of moving* — holds for what moves just as it does for
-/// what addresses. Under `Refused` the cascade stops at the boundary instead of
-/// pushing through it, and a plan that cannot be placed inside the volume is
-/// dropped whole, the way a plan reaching back through the origin already was.
+/// Edits that ask for room allow it; a move does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Widening {
     Allowed,
     Refused,
 }
 
-/// Whether a settle keeps the Z order of the dataflow itself, by pushing
-/// consumers back behind what they read (`LayoutGraph::restore_flow`).
-///
-/// Like `Widening`, the edit's to say. An edit that asks for room keeps it: a
-/// node that grows displaces its neighbours, and a neighbour displaced past
-/// its consumer takes the consumer along, because the edit is granted and the
-/// rule still holds. A normal shove does not: it is refused instead, by
-/// `GraphState::resettle_bounded`, if it turned an edge backwards — the user
-/// moved one node and is not handed a different picture than the one asked
-/// for. A forced shove keeps it again.
-///
-/// `Kept` carries the edge table, which only the root graph records
-/// (`ExprGraph::merged_with`), so every scope is handed the root's.
+/// Whether a settle pushes consumers back behind what they read (`LayoutGraph::restore_flow`).
+/// `Kept` carries the root's edge table, since only the root records edges.
 #[derive(Debug, Clone, Copy)]
 pub enum Flow<'a> {
     Kept(&'a std::collections::HashMap<crate::model::anchor::Id, crate::model::anchor::Id>),
@@ -406,38 +257,22 @@ pub enum Flow<'a> {
 }
 
 /// Why the volume put a move back, under `Widening::Refused`.
-///
-/// Returned rather than only logged, because on screen a refusal is nothing
-/// happening, and so is a move nobody asked for: the user is owed the reason,
-/// and only the layout knows it. `move_node_delta` can tell which face of the
-/// volume it ran into, and `blocked` which of the two checks a settle failed —
-/// a caller reading an unchanged layout could only guess.
-///
-/// Two answers and not one, because they ask different things of the user.
-/// An edge wants room opened in that direction; no room wants room somewhere
-/// behind what the move pushes, which may be nowhere near the node moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocked {
-    /// Some cell of what moves would stand outside the volume — the move
-    /// itself, the cascade it set off, or an arm stack or Output the settle
-    /// moved after it.
+    /// Some cell of what moves would stand outside the volume.
     Volume,
-    /// Something the settle had to push out of a footprint had nowhere inside
-    /// the volume to go, and two nodes on one cell is not a layout to keep.
+    /// Something the settle pushed out of a footprint had nowhere inside the volume to go.
     Room,
 }
 
-/// Inclusive 3D bounding box in grid cells. Used for match footprint math.
+/// Inclusive 3D bounding box in grid cells.
 #[derive(Debug, Clone, Copy)]
 pub struct AABB {
     pub min: IVec3,
     pub max: IVec3,
 }
 
-/// Layout space is the non-negative octant. Constructing a box that reaches
-/// below the origin means some placement or displacement rule leaked a
-/// negative address; fail loudly in debug builds rather than propagating it
-/// silently into grid bounds, picking and the caret.
+/// Layout space is the non-negative octant; a negative address is a placement bug.
 fn debug_assert_non_negative(min: IVec3) {
     debug_assert!(
         min.x >= 0 && min.y >= 0 && min.z >= 0,
@@ -483,9 +318,7 @@ impl AABB {
         }
     }
 
-    /// Do the two boxes share at least one cell? Inclusive on both faces, the
-    /// same way `contains` is: these are cells and not real intervals, so
-    /// touching faces are the same cell and not a shared boundary.
+    /// Do the two boxes share at least one cell? Inclusive on both faces.
     pub fn intersects(&self, other: &AABB) -> bool {
         self.min.x <= other.max.x
             && other.min.x <= self.max.x
@@ -512,52 +345,25 @@ impl AABB {
     }
 }
 
-/// Depth the program scope is born with: its Output on Z=4, so three working
-/// layers stand between the entry row and the terminal from the start.
-///
-/// Written into the extent *and* into the Output's position, because the two have
-/// to agree: the Output sits on the volume's last layer, and a volume stopping
-/// short of its own Output would hide it.
+/// Depth the program scope is born with: its Output on Z=4, three working layers in front.
 const ROOT_SCOPE_DEPTH: i32 = 4;
-/// Depth a fresh branch is born with — see `initial_pattern_sub_layout` for why
-/// two is the smallest depth that is worth anything.
+/// Depth a fresh branch is born with (see `initial_pattern_sub_layout`).
 const BRANCH_SCOPE_DEPTH: i32 = 2;
 
 #[derive(Clone)]
 pub struct LayoutGraph {
     pub graph: crate::model::expr_graph::ExprGraph,
     pub layout_nodes: std::collections::HashMap<crate::model::node::Id, LayoutNode>,
-    /// Per-owner nested layouts. Keyed by the container node id (Root in
-    /// Step 1; Pattern in later steps). The `sub_layouts[root_id]` LayoutGraph
-    /// is the source of truth for the top-level context — the ENode::Root's
-    /// own `graph` field is unused in Step 1 and stays empty.
+    /// Per-owner nested layouts, keyed by the Root or Pattern node id.
+    /// `sub_layouts[root_id]` is the top-level scope; the Root's own `graph` stays empty.
     pub sub_layouts: std::collections::HashMap<crate::model::node::Id, LayoutGraph>,
-    /// How far this scope reaches: the inclusive maximum cell address, on all
-    /// three axes. `min` is the origin and is fixed, so this is the whole of
-    /// the volume's extent.
-    ///
-    /// Stored and not derived, because whitespace is a first-class part of a
-    /// scope: the room an INSERT-mode cell, column or row opened stays open
-    /// while nothing stands in it. An extent read back out of the nodes alone
-    /// would renormalise, and the graph would merely look shifted, not wider.
-    ///
-    /// Z is in here for the same reason X and Y are, and it had to be: it used
-    /// to be read off the Output, which made the depth of the volume a property
-    /// of a node rather than of the volume. The Output now *sits* on the last
-    /// layer instead of defining it — `settle_output` pulls it there and writes
-    /// the layer it landed on back here.
-    ///
-    /// X and Y are still a lower bound rather than a bound: `grid_bounds`
-    /// unions them with the node footprints, so a node reaching past them
-    /// widens the scope without anyone having asked. That is the open half of
-    /// the same question.
+    /// Inclusive maximum cell address of this scope; `min` is always the origin.
+    /// Stored rather than derived so opened whitespace stays open.
     pub extent: IVec3,
 }
 
 impl LayoutGraph {
-    /// A LayoutGraph whose graph already holds its terminating `Output` (via
-    /// `ExprGraph::new`), with a matching LayoutNode placed at the Output's default
-    /// grid position. Replaces the former `empty()` + `plus_output()` pairing.
+    /// A LayoutGraph holding only its terminating `Output`, placed at the default depth.
     pub fn new(
         node_id_domain: NodeIdDomain,
         anchor_id_domain: AnchorIdDomain,
@@ -575,16 +381,12 @@ impl LayoutGraph {
         (layout, node_id_domain, anchor_id_domain)
     }
 
-    /// Build a root LayoutGraph that holds a single Root node plus a
-    /// `sub_layouts` entry keyed by the Root's id. The inner LayoutGraph is
-    /// where user-visible nodes live, and starts with its own terminating Output.
+    /// A root LayoutGraph holding a single Root node whose sub-layout is the program scope.
     pub fn empty_with_root() -> (Self, crate::model::node::Id, NodeIdDomain, AnchorIdDomain) {
         let node_id_domain = NodeIdDomain::new();
         let anchor_id_domain = AnchorIdDomain::new();
         let (node_id_domain, root_id) = node_id_domain.next_id();
-        // The outer wrapper only carries the Root node; the Output `ExprGraph::new`
-        // mandates goes unused here (this graph is never rendered or evaluated —
-        // rendering and eval both operate on `sub_layouts[root_id]`).
+        // The outer wrapper's Output is never rendered or evaluated.
         let (outer_graph, node_id_domain, anchor_id_domain) =
             crate::model::expr_graph::ExprGraph::new(node_id_domain, anchor_id_domain);
         let outer_graph =
@@ -694,30 +496,11 @@ impl LayoutGraph {
     }
 
     /// Drop every edge whose ends are no longer in the scene.
-    ///
-    /// The sweep that has to follow a removal, and the reason is one asymmetry:
-    /// a node lives in the scope that owns it — a branch's nodes in
-    /// `sub_layouts[pattern_id]` — while *every* edge is recorded on the root,
-    /// because `plus_edge` is only ever called there. `minus_node` takes the
-    /// edges it can see with it, and from a branch it can see none of them.
-    ///
-    /// A Tunnel is where this shows first and always: its input anchor stands
-    /// outside its own scope and the edge reaching it is by definition one the
-    /// branch's graph never held. Deleting one left the root pointing at an
-    /// anchor that no longer existed, and the next walk over `edges()` met that
-    /// as a panic. But it is not the Tunnel's problem — any node in a branch
-    /// strands its edges the same way, and a Match strands every edge inside
-    /// every arm it takes with it.
-    ///
-    /// Run from the root, because that is where the edges are; the recursion
-    /// into sub-layouts is for the anchors, which are everywhere.
+    /// Run from the root: every edge is recorded there, but nodes live in their own scopes.
     pub fn minus_dangling_edges(&self) -> Self {
         self.retaining_edges_of(&self.all_anchor_ids())
     }
 
-    /// Every anchor in this scope and in every scope nested inside it. The
-    /// question `minus_dangling_edges` asks the scene before deciding what an
-    /// edge may still point at.
     fn all_anchor_ids(&self) -> std::collections::HashSet<crate::model::anchor::Id> {
         self.graph
             .anchors
@@ -747,17 +530,8 @@ impl LayoutGraph {
         }
     }
 
-    /// Returns the node whose footprint contains `pos`, if any.
-    /// `Match` containers are excluded — only their `Pattern` children are
-    /// selectable, so a click on the envelope never picks the container.
-    /// Multi-cell nodes (matches implicitly, function calls with the
-    /// minimum-extent rule) are selectable from any cell inside their
-    /// `node_footprint`.
-    ///
-    /// Where several footprints share `pos`, `claim_precedence` picks the one,
-    /// the same rule `occupancy_map` holds cells by. Taking the first claim
-    /// the hash map yields instead would put a click or the caret on a shared
-    /// cell on one node in one run and on the other in the next.
+    /// The node whose footprint contains `pos`, if any; a `Match` itself is never picked.
+    /// Shared cells are resolved by `claim_precedence`, like in `occupancy_map`.
     pub fn node_at(&self, pos: IVec3) -> Option<crate::model::node::Id> {
         self.layout_nodes
             .keys()
@@ -770,12 +544,7 @@ impl LayoutGraph {
             .cloned()
     }
 
-    /// AABB (in this LayoutGraph's local grid coords) that a node claims: the
-    /// bounding box of its `NodeShape`, translated to its position.
-    ///
-    /// A Match delegates to `match_footprint` instead, because its extent also
-    /// covers its Patterns and their branch volumes — separate nodes and
-    /// sub-layouts that its own shape knows nothing about.
+    /// Local AABB a node claims; a Match's also covers its Patterns and branches.
     pub fn node_footprint(&self, id: &crate::model::node::Id) -> Option<AABB> {
         if matches!(
             self.graph.nodes.get(id),
@@ -787,28 +556,8 @@ impl LayoutGraph {
         Some(ln.shape.bbox().translated(ln.pos))
     }
 
-    /// Every global cell an anchor claims, in row order.
-    ///
-    /// Asked of the root, and answered in the root's coordinates: an anchor is
-    /// reachable from anywhere in the program — an edge may cross into a branch
-    /// — so a scope-local answer would have to be lifted by every caller.
-    ///
-    /// It has to be derived rather than read, because nothing stores it. A
-    /// `LayoutAnchor` carries no address of its own, and the world positions the
-    /// renderer computes live in a map local to one spawn pass.
-    /// What *is* stored is the node's position and its `NodeShape`, and an
-    /// anchor's cells are the cells of that shape whose role names it.
-    ///
-    /// A Tunnel's input is the exception, and it is answered rather than
-    /// refused. It claims no cell at all: it hangs at node-local `(0, 0, -1)`,
-    /// outside its own scope's non-negative address space — but *on* a cell of
-    /// the scope around it, which is a cell like any other. So there is a real
-    /// address to give, and it has to be given: a Tunnel input is the one way a
-    /// value crosses into a branch, so both ends of the editor reach for it —
-    /// an edge aimed at it, and the caret standing on the cell it is drawn at
-    /// (`tunnel_input_at`, which reads this answer backwards). The address it
-    /// gets is the one the renderer draws it at, so the distance measured
-    /// against it is not a fiction.
+    /// Every global cell an anchor claims, in row order, in root coordinates.
+    /// A Tunnel input claims no cell but answers with the outer-scope cell it is drawn at.
     pub fn anchor_cells_of(&self, anchor: &crate::model::anchor::Id) -> Option<Vec<IVec3>> {
         let layout_anchor = self.try_layout_anchor(anchor)?;
         let context = self.context_of_node(&layout_anchor.node_id)?;
@@ -820,29 +569,12 @@ impl LayoutGraph {
         Some(locals.into_iter().map(|local| origin + local).collect())
     }
 
-    /// The cell an anchor is addressed by: its first row, where it begins.
-    ///
-    /// What "how far away is that anchor" means when the question is asked in
-    /// addresses rather than in pixels. One row and not the whole column,
-    /// because a distance wants a point.
+    /// The anchor's first row, the cell used for distances.
     pub fn anchor_cell(&self, anchor: &crate::model::anchor::Id) -> Option<IVec3> {
         self.anchor_cells_of(anchor)?.into_iter().next()
     }
 
-    /// The Tunnel input the global cell `global` addresses, if it addresses
-    /// one.
-    ///
-    /// The inverse of the exception `anchor_cells_of` makes, and here for the
-    /// same reason. A Tunnel's input claims no cell of any shape: it hangs at
-    /// node-local `(0, 0, -1)`, which is a cell of the scope *around* its own.
-    /// Neither scope can find it by asking a shape what stands on a cell — the
-    /// branch has no such local address, and the graph that does hold the cell
-    /// holds no such node. So it is asked of the whole program at once, in the
-    /// coordinates the two scopes share.
-    ///
-    /// Without it the one way into a branch would be the one anchor the
-    /// keyboard cannot aim at: standing on it, INSERT would offer to build a
-    /// node on a cell that is already somebody's input.
+    /// The Tunnel input drawn on the global cell `global`, if any (inverse of `anchor_cells_of`).
     pub fn tunnel_input_at(&self, global: IVec3) -> Option<crate::model::anchor::Id> {
         self.walk_all().into_iter().find_map(|walked| {
             let node = walked
@@ -857,26 +589,7 @@ impl LayoutGraph {
         })
     }
 
-    /// Build a `grid position -> node id` lookup over all selectable nodes.
-    /// Every node claims every cell of its `node_footprint`, and where several
-    /// claim one cell, a rule decides who holds it, never the order the claims
-    /// arrive in. `move_node_delta` reads its swap partner off this map, so the
-    /// holder of a shared cell decides who gives way, which makes the holder
-    /// part of the layout.
-    ///
-    /// In order of precedence:
-    ///
-    /// - **A non-Match beats a Match.** When a Pattern and its owning Match
-    ///   cover the same cell (Pattern rows of the match column), the Pattern
-    ///   holds it, so intra-stack Y-swap still resolves the Pattern as target.
-    /// - **Standing beats reaching in.** A node whose position is the cell
-    ///   holds it against one that only covers it with its footprint. It is
-    ///   the distinction `footprint_intruder` draws between being inside and
-    ///   reaching in. A settled layout keeps the second kind of overlap, so
-    ///   the case is real.
-    /// - **The smaller id.** Only a tie-break, so that the answer is one.
-    ///
-    /// The rule itself lives in `claim_precedence`, which `node_at` shares.
+    /// `grid position -> node id` over all selectable nodes; shared cells go by `claim_precedence`.
     fn occupancy_map(&self) -> std::collections::HashMap<IVec3, crate::model::node::Id> {
         let mut claims = std::collections::HashMap::new();
         for id in self.layout_nodes.keys() {
@@ -896,16 +609,8 @@ impl LayoutGraph {
             .collect()
     }
 
-    /// How strongly `id` claims `cell`, as a key whose greater value holds the
-    /// cell: the precedence `occupancy_map` spells out — non-Match before
-    /// Match, standing before reaching in, then the smaller id.
-    ///
-    /// One key rather than a comparison written out at each caller, because
-    /// `occupancy_map` and `node_at` have to agree on who holds a shared cell:
-    /// otherwise the caret would stand on one node while a move swaps another.
-    /// The id goes in last, so that it only breaks ties, and reversed, so that
-    /// the smaller one compares greater. Ids are unique, so no two claims on
-    /// one cell compare equal and the answer is one.
+    /// How strongly `id` claims `cell`; the greater key holds it.
+    /// Non-Match beats Match, standing beats reaching in, then the smaller id wins.
     fn claim_precedence<'a>(
         &self,
         id: &'a crate::model::node::Id,
@@ -931,7 +636,6 @@ impl LayoutGraph {
         }
     }
 
-    /// Return the sibling Pattern ids of a `Match`.
     fn match_pattern_ids(&self, match_id: &crate::model::node::Id) -> Vec<crate::model::node::Id> {
         match self.graph.nodes.get(match_id) {
             Some(crate::model::node::ENode::Match { patterns, .. }) => patterns.clone(),
@@ -947,14 +651,7 @@ impl LayoutGraph {
     }
 
     /// Recompute every node's `NodeShape` from the current types and wiring.
-    ///
-    /// `flat_graph` must be the flattened graph — anchor heights depend on edges,
-    /// and only the program-level table holds them. Sub-layouts are shaped
-    /// first, because a Match places its output behind its deepest branch and
-    /// needs those branches measured already.
-    ///
-    /// Must run before `settle_footprints`, never during it: shapes decide
-    /// footprints, and footprints decide displacement.
+    /// `flat_graph` must be the flattened graph; run before `settle_footprints`, never during it.
     pub fn with_shapes(
         &self,
         flat_graph: &crate::model::expr_graph::ExprGraph,
@@ -997,34 +694,8 @@ impl LayoutGraph {
             sub_layouts: staged.sub_layouts,
         }
     }
-    /// Cell layout of one node, in node-local coordinates (`x`, `y`, `z`).
-    ///
-    /// Every part gets its own cell so that an address names one property:
-    ///
-    /// | node | cells (`x|z`) |
-    /// |---|---|
-    /// | Output | `0\|0` input |
-    /// | Constant | `0\|0` body, `0\|1` output |
-    /// | Input (name of n chars) | `0\|0` body, `0\|1..k` name, `0\|k+1` output, `k = ceil(n/3)` |
-    /// | TypeCast | `0\|0` input, `0\|1` gap, `0\|2` body, `0\|3` output |
-    /// | FunctionCall (n inputs, name of m chars) | `i\|0` input i, `(0..n)\|1..k` body, `0\|k+1` output, `k = ceil(m/3)` |
-    /// | Match | `0\|0` input, output directly behind the deepest branch |
-    /// | Pattern | `0\|0` gap, `0\|1` body |
-    /// | BranchInput | `0\|0` output |
-    /// | Tunnel | `0\|0` body, `0\|1` output — its input claims no cell, at Z = −1 |
-    ///
-    /// The two depths the node kind does not fix are the ones that carry a name
-    /// written along the body: an Input's own and a FunctionCall's function.
-    /// `name_body_cells` decides both.
-    ///
-    /// A Pattern's and a TypeCast's gap is the cell that gives a Match its
-    /// rhythm; a Pattern's is also the address the next arm is added at. See
-    /// `CellRole::Gap`.
-    ///
-    /// An anchor claims `infer::anchor_rows` cells along +Y from its own row.
-    /// A Match's Patterns and branch volumes are separate nodes and
-    /// sub-layouts, so they are not part of its shape — `match_footprint`
-    /// unions those in.
+    /// Cell layout of one node in node-local coordinates; an anchor grows along +Y from its row.
+    /// A Match's Patterns and branches are separate nodes, unioned in by `match_footprint`.
     fn node_shape(
         &self,
         node: &crate::model::node::ENode,
@@ -1038,16 +709,7 @@ impl LayoutGraph {
                     CellRole::InputAnchor { index: 0, leaf }
                 }));
             }
-            // Three things in a row, and the first of them is the type: an
-            // Input declares one the way a TypeCast and a Pattern do, so it
-            // gets the cell of its own that every declared type gets. Behind it
-            // the name, which is written along the body and therefore as long
-            // as it needs, and behind that the output.
-            //
-            // Which leaves the output anchor naming nothing but itself. That is
-            // the point of the arrangement rather than a side effect of it — an
-            // anchor is where an edge begins, and an anchor that also edited a
-            // property could not be both.
+            // The type, then the name along the body, then the output.
             crate::model::node::ENode::Input {
                 name,
                 output_anchor,
@@ -1073,31 +735,13 @@ impl LayoutGraph {
                     CellRole::OutputAnchor { leaf }
                 }));
             }
-            // Mirror of the Output: one anchor and nothing else. It declares no
-            // type of its own — that comes from its Pattern — so no body cell.
+            // One anchor and nothing else; its type comes from its Pattern.
             crate::model::node::ENode::BranchInput { output_anchor, .. } => {
                 cells.extend(anchor_cells(flat_graph, fds, output_anchor, 0, 0, |leaf| {
                     CellRole::OutputAnchor { leaf }
                 }));
             }
-            // A declared type and the output behind it, the way an `Input` has
-            // them. What a Tunnel does *not* have is a name, so there is one
-            // body cell and not a run of them.
-            //
-            // Its *input* claims no cell at all, and that is deliberate rather
-            // than forgotten. The input hangs one cell in front of the entry
-            // row, at local Z = −1, which is outside this scope's non-negative
-            // address space — the face the enclosing graph reaches, not a cell
-            // of this graph. Which is right: what a Tunnel declares is edited
-            // on the cell behind the input, from inside the branch, and the
-            // input itself is only where an edge lands.
-            //
-            // Nothing about that puts it out of reach. It is a real anchor in
-            // `ENode::anchors`, the pointer picks it, and the cell it hangs on
-            // belongs to the enclosing scope, where the caret may stand — so
-            // standing there addresses it, by `LayoutGraph::tunnel_input_at`
-            // and not by this shape, which is the whole of what is special
-            // about it.
+            // Its input claims no cell: it hangs at local Z = -1, on the enclosing scope's face.
             crate::model::node::ENode::Tunnel { output_anchor, .. } => {
                 cells.push((IVec3::new(0, 0, TUNNEL_TYPE_Z), CellRole::Body));
                 cells.extend(anchor_cells(
@@ -1117,12 +761,7 @@ impl LayoutGraph {
                 cells.extend(anchor_cells(flat_graph, fds, input_anchor, 0, 0, |leaf| {
                     CellRole::InputAnchor { index: 0, leaf }
                 }));
-                // The same rhythm a Match has — input anchor, gap, arm — one
-                // arm wide. Borrowed, not inherited: the two read alike
-                // because a target cell and an arm occupy the same place in
-                // the eye, while what they *do* there is opposite (an arm
-                // selects, a cast converts — `infer::cast_kind`). The rhythm
-                // is a matter of layout and stops at the layout.
+                // The Match's rhythm (input anchor, gap, arm), one arm wide.
                 cells.push((IVec3::new(0, 0, CAST_TYPE_Z - 1), CellRole::Gap));
                 cells.push((IVec3::new(0, 0, CAST_TYPE_Z), CellRole::Body));
                 cells.extend(anchor_cells(
@@ -1149,14 +788,7 @@ impl LayoutGraph {
                         move |leaf| CellRole::InputAnchor { index, leaf },
                     ));
                 }
-                // The body spans the full input width, and is as deep as the
-                // name of the called function needs — the same rule an Input's
-                // body follows, because it is the same act: the name is written
-                // along the body, so its length is the body's extent.
-                //
-                // The name lives on the declaration rather than on the node, so
-                // it is looked up here. A call naming a function the catalogue
-                // does not hold keeps the one cell the floor guarantees.
+                // The body spans the full input width, as deep as the called function's name needs.
                 let depth = name_body_cells(
                     fds.get(function_declaration_id)
                         .map(|declaration| declaration.name.as_str())
@@ -1195,10 +827,7 @@ impl LayoutGraph {
                     |leaf| CellRole::OutputAnchor { leaf },
                 ));
             }
-            // A Pattern owns no anchor: a gap it holds open in front of itself,
-            // and behind that the one cell declaring the arm's type. The gap is
-            // where the *next* arm is added — see `CellRole::Gap` for why the
-            // Pattern has to own it rather than leave it free.
+            // A gap (where the next arm is added), then the arm's type.
             crate::model::node::ENode::Pattern { .. } => {
                 cells.push((IVec3::ZERO, CellRole::Gap));
                 cells.push((IVec3::new(0, 0, PATTERN_TYPE_LOCAL_Z), CellRole::Body));
@@ -1211,14 +840,7 @@ impl LayoutGraph {
         NodeShape::new(cells)
     }
 
-    /// Match-local Z of the output anchor, one empty cell behind the deepest
-    /// branch.
-    ///
-    /// Patterns begin at `PATTERN_LOCAL_Z` and their branch volumes a further
-    /// `BRANCH_LOCAL_Z` behind that, so a branch reaching branch-local Z=d ends
-    /// at match-local `PATTERN_LOCAL_Z + BRANCH_LOCAL_Z + d` — its Output. The
-    /// trailing gap keeps that `Output` and the Match's own output from butting up
-    /// against each other.
+    /// Match-local Z of the output anchor, one empty cell behind the deepest branch.
     pub fn match_output_z(&self, patterns: &[crate::model::node::Id]) -> i32 {
         let deepest_output = patterns
             .iter()
@@ -1230,14 +852,8 @@ impl LayoutGraph {
         PATTERN_LOCAL_Z + BRANCH_LOCAL_Z + deepest_output + 2
     }
 
-    /// Union of all visible grid cells in this LayoutGraph's local coords.
-    /// Match nodes contribute their `match_footprint` (recursive over
-    /// nested sub-graphs); every other node contributes its rounded cell.
-    /// Sub-layouts contribute their own inner_footprint offset by the owner
-    /// node's grid position.
+    /// Union of all visible cells in local coords, including reserved extent and sub-layouts.
     pub fn inner_footprint(&self) -> Option<AABB> {
-        // Whitespace the scope reserved is part of it: a branch that opened a
-        // column is that much wider, and the arm around it has to make room.
         let mut bbox: Option<AABB> = (self.extent != IVec3::ZERO).then(|| AABB {
             min: IVec3::ZERO,
             max: self.extent,
@@ -1258,9 +874,7 @@ impl LayoutGraph {
         bbox
     }
 
-    /// How many Y rows a Pattern's branch occupies. A branch holding a nested
-    /// Match is as tall as that Match's own arm stack, which is what lets
-    /// growth propagate outward.
+    /// Y rows a Pattern's branch occupies; a nested Match makes it as tall as its arm stack.
     fn branch_row_height(&self, pattern_id: &crate::model::node::Id) -> i32 {
         self.sub_layouts
             .get(pattern_id)
@@ -1269,41 +883,11 @@ impl LayoutGraph {
             .unwrap_or(1)
     }
 
-    /// Re-space a Match's Patterns so each arm clears the branch above it, plus
-    /// whatever empty rows the user has asked to stand between them.
-    ///
-    /// Patterns are only ever *inserted* one row apart, so a branch that grew
-    /// — because something nested inside it grew — would overlap its lower
-    /// sibling. Re-spacing packs the arms by their actual heights instead.
-    ///
-    /// `settle_footprints` runs this bottom-up: an inner Match re-spaces its
-    /// own arms first, which grows its branch's `inner_footprint`, which grows
-    /// the enclosing arm, which re-spaces the outer Match. That chain is what
-    /// makes growth cascade out of arbitrarily deep nesting.
-    ///
-    /// The order is `ENode::Match.patterns` and nothing else. That list is the
-    /// arm order in the only sense the language has one — a Match takes the
-    /// first arm that matches (`eval::eval_pattern_match`) — and reading it
-    /// here is what makes the order on screen the order that decides. It used
-    /// to sort by the rows it was about to overwrite, which is circular: two
-    /// orders then existed, the list's and the picture's, and they drifted
-    /// apart the moment an arm was inserted between two others, since
-    /// `plus_pattern_below` drew it in the middle and appended it to the end.
-    /// A Match could then take an arm other than the topmost one that matched.
-    ///
-    /// The first Pattern keeps its row, so the Match's origin stays put and
-    /// the stack only ever grows in +Y. Its `gap_above` is therefore never
-    /// read: there is no arm above it for the space to be between.
-    ///
-    /// Packing by height alone is what this used to do, and it is why a
-    /// Pattern could be moved down and would spring straight back. The space
-    /// between two arms is now a thing the user may state, and stating it is
-    /// the only way it survives a branch growing beneath it.
+    /// Re-space a Match's Patterns, in `patterns` order, so each arm clears the branch above it.
+    /// The first arm keeps its row; every later one adds its `gap_above`.
     fn respace_match_patterns(&self, match_id: &crate::model::node::Id) -> Self {
         let ordered = self.match_pattern_ids(match_id);
-        // The row the stack starts on, taken from the topmost arm that has
-        // one. An arm listed without a layout node cannot be placed and is
-        // stepped over, exactly as it was when this filtered them out first.
+        // An arm listed without a layout node cannot be placed and is skipped.
         let Some(first_row) = ordered
             .iter()
             .find_map(|pid| self.layout_nodes.get(pid).map(|ln| ln.pos.y))
@@ -1330,16 +914,7 @@ impl LayoutGraph {
     }
 
     /// Change the empty space above one arm by `delta` rows, never below none.
-    ///
-    /// Returns the layout and the row the arm will stand on once the settle
-    /// pass has run, because that is what the caret follows. The row is not
-    /// written here: `respace_match_patterns` owns every arm's row and would
-    /// overwrite it, so what is written is the space it reads.
-    ///
-    /// The topmost arm refuses: its row is the Match's own origin
-    /// (`recompute_match_pos`), and space above it would move the node rather
-    /// than open a row inside it. Whoever wants the Match lower moves the
-    /// Match.
+    /// Returns the row the arm will stand on after the settle; the topmost arm refuses.
     fn with_arm_gap_delta(&self, pattern_id: &crate::model::node::Id, delta: i32) -> (Self, IVec3) {
         let here = self
             .layout_nodes
@@ -1370,17 +945,8 @@ impl LayoutGraph {
         )
     }
 
-    /// Hold one more empty row open above the arm standing at or below `cut`.
-    ///
-    /// INSERT mode's `Shift+Return` inside a Match. Outside one the same key
-    /// opens a row across the whole scope (`plus_empty_slab`); inside, a row
-    /// belongs to the arm stack and the scope keeps its height — the Match's
-    /// footprint grows to cover the new row, which is what makes it the
-    /// Match's whitespace rather than free space anything could be built on.
-    ///
-    /// `None` where there is no arm to open above: below the last arm there is
-    /// nothing left to push down, and the topmost arm refuses for the reason
-    /// `with_arm_gap_delta` gives.
+    /// Hold one more empty row open above the arm at or below `cut` (in-Match `Shift+Return`).
+    /// `None` below the last arm or at the topmost one.
     pub fn plus_arm_row(&self, match_id: &crate::model::node::Id, cut: i32) -> Option<Self> {
         let ordered = self.match_pattern_ids(match_id);
         let target = ordered
@@ -1404,16 +970,7 @@ impl LayoutGraph {
         })
     }
 
-    /// The Match whose footprint covers `cell`, if one does.
-    ///
-    /// What `Shift+Return` asks to know whether the row it is about to open
-    /// belongs to an arm stack or to the scope. The footprint and not the
-    /// arms themselves, so the answer is the same on an arm, on the Match's
-    /// input band, and on the empty rows already held between two arms —
-    /// everywhere, that is, that reads as being *inside* the Match.
-    ///
-    /// At most one can answer: `settle_footprints` pushes every intruder out
-    /// of a footprint, and two Matches cannot overlap.
+    /// The Match whose footprint covers `cell`, if one does (at most one can).
     pub fn match_containing(&self, cell: IVec3) -> Option<crate::model::node::Id> {
         self.layout_nodes
             .keys()
@@ -1425,24 +982,12 @@ impl LayoutGraph {
             .cloned()
     }
 
-    /// Grid-space AABB (in this LayoutGraph's local coords) that a Match
-    /// container claims. Aggregates all Pattern arms:
-    ///   - Y: `sum over patterns of max(1, subgraph_y_extent)` stacked at the
-    ///     Pattern's own y (patterns are assumed to occupy consecutive rows).
-    ///   - X: union of every Pattern's sub-graph X extent, translated by the
-    ///     Pattern's outer position.
-    ///   - Z: from the Pattern's own first cell — its gap — out to its branch:
-    ///     the branch origin sits `BRANCH_LOCAL_Z` behind the Pattern, so the
-    ///     sub-graph Z range is offset by that, plus one cell of padding.
-    /// Recursion via `inner_footprint` — inner matches inflate their host
-    /// Pattern's sub-graph bbox and thus the outer footprint too.
+    /// Local AABB a Match claims: its own cells plus every arm out to the back of its branch.
     pub fn match_footprint(&self, match_id: &crate::model::node::Id) -> Option<AABB> {
         if !self.is_match(match_id) {
             return None;
         }
         let pattern_ids = self.match_pattern_ids(match_id);
-        // The Match's own cells (input anchor, and its output behind the
-        // branches) come from its shape; the arms are unioned in below.
         let mut bbox: Option<AABB> = self
             .layout_nodes
             .get(match_id)
@@ -1460,8 +1005,7 @@ impl LayoutGraph {
                 None => (0, 0, 0),
             };
             let arm = AABB {
-                // From the Pattern's own first cell — its gap — out past its
-                // branch, plus the one padding cell the Match's output needs.
+                // One padding cell behind the branch for the Match's output.
                 min: IVec3::new(p_pos.x + x_min, p_pos.y, p_pos.z),
                 max: IVec3::new(
                     p_pos.x + x_max,
@@ -1474,20 +1018,8 @@ impl LayoutGraph {
         bbox
     }
 
-    /// Move `node_id` by `delta_pos`, applying the swap constraint: no two
-    /// nodes may share a grid position. Existing nodes on the target are
-    /// displaced (mirror delta), cascading recursively through matches.
-    /// Returns the updated layout and the effective grid position of the
-    /// primary node (which differs from `origin + delta` when the move
-    /// jumped over a match).
-    ///
-    /// And `Blocked::Volume` where a face of the volume took the move away, in
-    /// whole or on one axis of it — the origin, the far corner, or the entry
-    /// and Output rows that bound everyone else in Z. Not where a node's own
-    /// pin did: an Input that keeps its row is keeping a rule of its kind, and
-    /// telling the user about the volume then would be telling them the wrong
-    /// thing. Nor where the cascade gave up (`warn!`), which is an anomaly and
-    /// not a refusal.
+    /// Move `node_id` by `delta_pos`; nodes on the target are displaced, cascading through matches.
+    /// Returns the layout, the primary's new position, and `Blocked::Volume` if a face stops it.
     pub fn move_node_delta(
         &self,
         node_id: crate::model::node::Id,
@@ -1498,45 +1030,23 @@ impl LayoutGraph {
             return (self.clone_shape(), IVec3::ZERO, None);
         };
         let primary_origin = primary_ln.pos;
-        // How far the node reaches past the cell it is addressed by. What
-        // bounds a move is the whole of what a node occupies and not its
-        // address: a call's body lies across all of its inputs, and a Match's
-        // envelope runs to the back of its deepest branch.
+        // How far the node reaches past its address; the whole footprint bounds a move.
         let span = self
             .node_footprint(&node_id)
             .map(|fp| fp.max - primary_origin)
             .unwrap_or(IVec3::ZERO);
-        // The far face, where there is one. `None` is not "unbounded space" but
-        // "not this edit's business": see `Widening`.
         let far = match widening {
             Widening::Refused => Some(self.extent),
             Widening::Allowed => None,
         };
-        // An arm's row is not its own to set. `respace_match_patterns` derives
-        // every arm's row from the arms above it, so writing one here would be
-        // overwritten by the next settle — which is exactly what used to
-        // happen, and why a Pattern moved up or down sprang straight back.
-        //
-        // What a vertical move means for an arm is therefore the space above
-        // it, not its position, and that is what is edited. Only for a move
-        // that is purely vertical: an arm travelling in X or Z is moving the
-        // whole stack (see `move_group`) and has nothing to do with spacing.
+        // A purely vertical arm move edits the space above it, since arm rows are derived.
         if self.is_pattern(&node_id) && delta_pos.x == 0 && delta_pos.z == 0 {
             let (layout, row) = self.with_arm_gap_delta(&node_id, delta_pos.y);
             return (layout, row, None);
         }
-        // Inputs are pinned to the entry row (Y=0, Z=0) and may only be
-        // reordered along X; a Tunnel is the same thing one scope in, so it
-        // takes the same pin. A BranchInput is pinned outright: it must stay
-        // at branch-local (0,0,0). The Output is pinned to X=0 and Y=0 (Kap.
-        // 3.2.4, Anhang A.2) and keeps only the Z rule below; where it ends up
-        // in Z is `settle_output`'s to say. Every other node type has to stay
-        // beyond the entry row (Z >= 1). Layout space is non-negative, so X and
-        // Y are clamped at 0 as well.
-        //
-        // `at_face` keeps apart the two kinds of no below: the pins by node
-        // type are the node's own rule, the Z rule and the clamp after it are
-        // the volume's, and only the second is `Blocked::Volume`.
+        // Inputs and Tunnels keep the entry row, a BranchInput stays put, the Output keeps X=Y=0;
+        // everything else lives strictly between the entry row and the Output in Z.
+        // `at_face` marks only the volume's refusals, not the per-kind pins.
         let mut at_face = false;
         let delta_pos = match self.graph.nodes.get(&node_id) {
             Some(
@@ -1544,8 +1054,6 @@ impl LayoutGraph {
             ) => IVec3::new(delta_pos.x, 0, 0),
             Some(crate::model::node::ENode::BranchInput { .. }) => IVec3::ZERO,
             node => {
-                // Z=0 is the entry row and the Output's Z is the Output's alone,
-                // so everything else lives strictly between them.
                 let target_z = primary_origin.z + delta_pos.z;
                 let output_z = self.output_z();
                 let z = if target_z <= 0 || output_z.is_some_and(|s| target_z + span.z >= s) {
@@ -1561,14 +1069,7 @@ impl LayoutGraph {
                 }
             }
         };
-        // The moved node alone, and on both faces now: layout space starts at
-        // the origin and the volume ends at its far corner, so a shove against
-        // either is simply no shove on that axis — the same answer the pins
-        // above give.
-        //
-        // Z is left to the pin, which is stricter than the extent would be: the
-        // last layer belongs to the Output alone, so a node has to stop one short
-        // of the far face rather than on it.
+        // Clamp the moved node to the volume in X and Y; Z is left to the stricter pin above.
         let clamp_axis = |origin: i32, reach: i32, limit: Option<i32>, delta: i32| {
             let target = origin + delta;
             if target < 0 || limit.is_some_and(|l| target + reach > l) {
@@ -1589,21 +1090,7 @@ impl LayoutGraph {
 
         let primary_delta = self.jump_delta(&occupancy, &node_id, primary_origin, delta_pos);
 
-        // Layout space is the non-negative octant and the volume bounds it on
-        // the far side; the clamp above speaks for the moved node alone.
-        // Everyone else who moves here moves because that one asked for it — a
-        // sibling arm carried along, a multi-cell owner riding out of its own
-        // cell in the mover's direction — and nothing clamps those. A target
-        // where any cell of a node would stand outside is a move that cannot be
-        // placed, and no half of it is worth keeping: it is dropped whole, the
-        // way a plan conflict is. Without a `warn!`, because it is a refusal
-        // and not an anomaly, and `settle_footprints` already reads an
-        // unchanged position as "refused" and stops asking — but with the
-        // reason, which a shove hands on to the key bar.
-        //
-        // Cells and not addresses, for the reason `span` gives above. Read from
-        // the pre-move footprint and stepped by the move, because that is the
-        // same box in a different place — nothing about a move reshapes a node.
+        // Every node the move drags along must fit in the volume too, or the move is dropped.
         let outside_volume = |id: &crate::model::node::Id, target: IVec3| {
             let Some(fp) = self.node_footprint(id) else {
                 return target.cmplt(IVec3::ZERO).any();
@@ -1664,10 +1151,7 @@ impl LayoutGraph {
                 .map(|ln| ln.pos)
                 .unwrap_or(IVec3::ZERO);
             let cur_delta = new_pos - cur_origin;
-            // Section-swap for multi-cell owners: the owner rides in the same
-            // direction as the intruder so its footprint fully vacates the
-            // target cell (mirror delta would leave residual overlap when
-            // the owner is wider than the mover's step).
+            // A multi-cell owner rides in the mover's direction so it fully vacates the cell.
             let occ_is_multi = self
                 .node_footprint(occ)
                 .map(|b| b.cells().count() > 1)
@@ -1744,16 +1228,7 @@ impl LayoutGraph {
         }
     }
 
-    /// Every node of this scope whose footprint is more than a single cell, and
-    /// which therefore has an inside for something to be in the wrong half of.
-    ///
-    /// Nearly all of them: a Match, a multi-input call, and equally the two
-    /// cells a Tunnel or a Constant claims for what it declares and the anchor
-    /// behind it.
-    ///
-    /// Sorted by id. `settle_footprints` settles the owners one after another,
-    /// and every push changes the layout the next owner measures — so the order
-    /// is part of the result, and it must not be the hash map's.
+    /// Multi-cell nodes of this scope, sorted by id because the settle order is part of the result.
     fn multi_cell_owners(&self) -> Vec<crate::model::node::Id> {
         let mut owners: Vec<crate::model::node::Id> = self
             .layout_nodes
@@ -1769,47 +1244,9 @@ impl LayoutGraph {
         owners
     }
 
-    /// The node standing in `owner_id`'s footprint that has to give way, if one
-    /// is standing there.
-    ///
-    /// Asked twice and answered once: `settle_footprints` asks in order to push,
-    /// `footprints_settled` asks in order to find out whether there is anything
-    /// left to push. Two copies of this rule would be two rules.
-    ///
-    /// Patterns of a Match ride along with their parent, so they are never
-    /// intruders — not in their own Match's footprint and not in anyone else's.
-    /// `move_node_delta` reads a vertical move of an arm as a change to the
-    /// space above it rather than to its row, so an arm offered a push would
-    /// absorb it as spacing and sit exactly where it was, and the settle loop
-    /// would spin to its cap. For non-match owners there are no other related
-    /// ids.
-    ///
-    /// A BranchInput and an Output are skipped for the same kind of reason:
-    /// neither can be displaced, so picking one only spins that loop. A
-    /// BranchInput is pinned to its branch origin; the Output is placed by
-    /// `settle_output` a moment later, which pulls it behind the deepest footprint
-    /// anyway, and `move_node_delta` refuses every move into its row.
-    ///
-    /// **Two tests, and which one applies is the owner's answer.** A node whose
-    /// own position stands inside the footprint is in the wrong place outright,
-    /// and that is the rule for every owner. It is also an asymmetric rule,
-    /// deliberately: a position is a node's address, a new node is only ever
-    /// built on a free cell, and so what is built stays where it was asked for
-    /// and what was already there gives way. A node that merely reaches in with
-    /// a cell is *not* in the wrong place by that rule — both nodes stand on
-    /// free cells and there is nothing to choose between them.
-    ///
-    /// Unless what it reaches into cannot step aside. The entry row is
-    /// furniture — it is where a scope takes its values in, and it is pinned to
-    /// Y=0, Z=0 for exactly that reason — so nothing may lie across it, and
-    /// since it cannot move out of the way, the other one does. True for the two
-    /// kinds that are an entry row: an Input in the root scope, a Tunnel one
-    /// scope in.
-    ///
-    /// When several are in the way, the one with the smallest address goes
-    /// first, the id breaking a tie — the order `hop_candidates` uses. Which one
-    /// is pushed first decides where the others end up, so the choice is part of
-    /// the layout, and it must not be the hash map's.
+    /// The node standing in `owner_id`'s footprint that has to give way, if any.
+    /// Patterns, BranchInputs and Outputs never are; an entry-row owner also evicts reaching nodes.
+    /// Ties go to the smallest address, then the smallest id.
     fn footprint_intruder(&self, owner_id: &crate::model::node::Id) -> Option<Intruder> {
         let bbox = self.node_footprint(owner_id)?;
         let related: Vec<crate::model::node::Id> = if self.is_match(owner_id) {
@@ -1857,16 +1294,7 @@ impl LayoutGraph {
             })
     }
 
-    /// Whether every multi-cell footprint in this scope and in every scope
-    /// nested in it is clear of intruders.
-    ///
-    /// What an edit that may not widen is held to, alongside `within_extent`.
-    /// `settle_footprints` pushes every intruder out, so this is true after a
-    /// pass that finished — and false after one that could not, which with a
-    /// bounded volume is a real outcome: a push whose every exit lies outside
-    /// the volume is refused, and the intruder stays where it was. Two nodes on
-    /// one cell is not a layout to keep, and there is nothing to repair it into,
-    /// so the edit that asked for it is dropped whole.
+    /// Whether every multi-cell footprint, here and in nested scopes, is clear of intruders.
     pub fn footprints_settled(&self) -> bool {
         self.multi_cell_owners()
             .iter()
@@ -1877,44 +1305,9 @@ impl LayoutGraph {
                 .all(|sub| sub.footprints_settled())
     }
 
-    /// Push external nodes out of every multi-cell node footprint, bottom-up.
-    /// Applies to any node whose `node_footprint` has volume > 1, which is
-    /// nearly all of them: a match, a multi-input call, and equally the two
-    /// cells a Tunnel or a Constant claims for what it declares and the anchor
-    /// behind it. Recurses into `sub_layouts` first, so inner owners settle
-    /// before their container measures its own footprint.
-    ///
-    /// At each level, for every such owner: ask `footprint_intruder` who is in
-    /// the way — that is where *being in the way* is defined, and it is asked
-    /// rather than repeated here — and bump them out past the owner's far face,
-    /// along the axis on which the intruder's origin lies furthest from the
-    /// owner's. Only ever in the positive direction, a tie going Z, then X,
-    /// then Y; an Input or a Tunnel only along X, the one axis its pin leaves
-    /// it. Every push goes through `move_node_delta`, so cascading collisions
-    /// resolve automatically and every push is bound by the same rules a move
-    /// is. Iterates until stable (128-step cap).
-    ///
-    /// `widening` is handed straight to those pushes and decides what happens at
-    /// the volume's far face: the cascade of an edit that asked for room may
-    /// widen the scope, the cascade of a move may not. Under `Refused` a push
-    /// with no exit inside the volume is refused, this loop reads the unchanged
-    /// position and stops, and the intruder is left standing — which is why an
-    /// edit under that policy is only kept if `footprints_settled` afterwards
-    /// says the pass actually finished.
-    ///
-    /// Between the recursion and the intruder pass, every Match at this level
-    /// re-spaces its arms (`respace_match_patterns`) and aligns its branch
-    /// Outputs on one back wall (`harmonize_match_outputs`). By then the
-    /// branches below have settled, so their heights and depths are final —
-    /// that ordering is what carries growth out of nested Matches into their
-    /// enclosing ones, and it is why the intruder pass measures every arm as
-    /// deep as it will be drawn.
-    ///
-    /// Under `Flow::Kept` the intruder pass alternates with `restore_flow`,
-    /// which pushes consumers back behind what they read, until neither moves
-    /// anything (32-round cap). Each can undo the other — a consumer pushed back
-    /// may land in a footprint, an intruder pushed out may overtake a consumer —
-    /// so one round of each is not enough.
+    /// Push external nodes out of every multi-cell footprint, inner scopes first.
+    /// Arm stacks are re-spaced first; under `Flow::Kept` the pass alternates with `restore_flow`.
+    /// Under `Widening::Refused` a push may fail, so check `footprints_settled` afterwards.
     pub fn settle_footprints(&self, widening: Widening, flow: Flow<'_>) -> Self {
         let settled_subs: std::collections::HashMap<crate::model::node::Id, LayoutGraph> = self
             .sub_layouts
@@ -1927,10 +1320,7 @@ impl LayoutGraph {
             extent: self.extent,
             sub_layouts: settled_subs,
         };
-        // Branch heights are final now, so pack every arm stack before any
-        // footprint is measured below. Sorted by id, for the reason
-        // `multi_cell_owners` gives: each fold step hands its layout to the
-        // next, so the order is part of the result.
+        // Branch heights are final now; sorted by id because each fold step feeds the next.
         let mut match_ids: Vec<crate::model::node::Id> = layout
             .layout_nodes
             .keys()
@@ -1960,8 +1350,7 @@ impl LayoutGraph {
         layout.settle_output()
     }
 
-    /// One intruder pass of `settle_footprints` over this scope alone: every
-    /// multi-cell owner, in id order, has what stands inside it pushed out.
+    /// One intruder pass over this scope alone.
     fn pushed_out(&self, widening: Widening) -> Self {
         let mut layout = self.clone_shape();
         let owner_ids = layout.multi_cell_owners();
@@ -1982,17 +1371,9 @@ impl LayoutGraph {
                 else {
                     break;
                 };
-                // What the exit is measured from: the cell the node stands on,
-                // where standing there is what is in the way; its whole extent,
-                // where the overlap is a cell of it reaching across a line its
-                // position is nowhere near. Clearing the first is the shorter
-                // move of the two, and it is the one the layout has always
-                // made.
+                // Exit from the intruder's own cell if it stands inside, else from its extent.
                 let from = if inside { AABB::point(ipos) } else { ibox };
-                // Both kinds that stand on an entry row are pinned to Y=0,
-                // Z=0, so X is the only way they can go. Offering them any
-                // other direction would have `move_node_delta` refuse it and
-                // the intruder stay inside the footprint.
+                // Entry-row kinds are pinned to Y=0, Z=0, so X is their only way out.
                 let on_entry_row = matches!(
                     layout.graph.nodes.get(&intruder_id),
                     Some(
@@ -2000,18 +1381,7 @@ impl LayoutGraph {
                             | crate::model::node::ENode::Tunnel { .. }
                     )
                 );
-                // The intruder goes on in the direction it already lies from
-                // the owner: the axis on which its origin is furthest from the
-                // owner's. Compared with sign and not by magnitude, because a
-                // displacement only ever runs in the positive direction, and an
-                // offset against it is one the push could not follow. A tie
-                // goes Z, then X, then Y — deeper is where the dataflow points,
-                // sideways keeps the floor, and down crosses rows.
-                //
-                // One axis and no fallback. A push the rules refuse leaves the
-                // intruder where it was, and the edit is judged by that
-                // (`footprints_settled`), rather than the push trying the
-                // directions the layout did not point it in.
+                // Along the axis its origin lies furthest from the owner's (signed; ties Z, X, Y).
                 let axis = if on_entry_row {
                     Axis::X
                 } else {
@@ -2027,13 +1397,9 @@ impl LayoutGraph {
                         })
                         .unwrap_or(Axis::Z)
                 };
-                // Out past the owner's far face on that axis. Never zero: what
-                // is pushed overlaps the footprint, so it starts at or before
-                // that face.
+                // Out past the owner's far face on that axis; never zero.
                 let delta = axis.unit() * (axis.of(bbox.max) + 1 - axis.of(from.min));
-                // A push the constraints refuse is not worth repeating —
-                // nothing about the next iteration would differ, and the cap
-                // is there to catch a runaway, not to poll one.
+                // A refused push would be refused again.
                 let Some(pushed) = layout.pushed(&intruder_id, delta, widening) else {
                     break;
                 };
@@ -2043,18 +1409,8 @@ impl LayoutGraph {
         layout
     }
 
-    /// Push `id` by `delta`, the way the settle pushes: through
-    /// `move_node_delta`, so the cascade and every rule a move is bound by come
-    /// with it. `None` when the push is refused and `id` did not move.
-    ///
-    /// The Output's row is the Output's alone, and `move_node_delta` refuses
-    /// every move onto or past it. Under `Allowed` the Output is what gives way
-    /// to a push back: it is the consumer of everything in its scope, so it
-    /// stands behind whatever was pushed — the same thing `settle_output` makes
-    /// of it at the end, done first so the push is not refused for it. Under
-    /// `Refused` it stays, the push is refused, and so is the edit. A refused
-    /// push leaves no step back of the Output behind either: it was room for a
-    /// push that did not happen.
+    /// Push `id` by `delta` through `move_node_delta`; `None` when refused.
+    /// Under `Widening::Allowed` the Output is moved behind the push first.
     fn pushed(
         &self,
         id: &crate::model::node::Id,
@@ -2072,32 +1428,9 @@ impl LayoutGraph {
         (moved.layout_nodes.get(id).map(|ln| ln.pos) != Some(origin)).then_some(moved)
     }
 
-    /// Push consumers back until every edge in this scope runs forward in Z.
-    ///
-    /// Kap. 3.2.1: *a node lies at a higher Z than every node whose result it
-    /// consumes, directly or indirectly.* Where a push of the settle — or the
-    /// growth of a Match's branches — has brought a producer level with or
-    /// behind a consumer, the consumer goes back by exactly as much as that
-    /// edge needs. Directly is all that is asked; *indirectly* follows by
-    /// transitivity, because a consumer pushed back is a producer in its own
-    /// right and its own edges are asked next.
-    ///
-    /// Only the edges whose producer stands in this scope. Their consumer
-    /// stands here too, or is a Tunnel one scope in — an edge crosses into a
-    /// branch through a Tunnel and nowhere else — and a Tunnel is pinned to its branch's entry row — so what goes back for
-    /// it is the Match that owns the branch, and the Tunnel with it. An edge
-    /// whose two ends both lie in a branch was the branch's own settle's
-    /// business, and nothing at this level moves one end against the other.
-    ///
-    /// The Output is not pushed here: `settle_output` puts it behind everything
-    /// in its scope at the end of every settle, and that includes whatever it
-    /// reads.
-    ///
-    /// A push that is refused leaves that edge running backwards, and the pass
-    /// moves on to the next one. Whether that is acceptable is the caller's to
-    /// judge — `GraphState::resettle_bounded` holds a shove to *no worse*.
-    ///
-    /// Edges in sorted order, for the reason `multi_cell_owners` gives.
+    /// Push consumers back until every edge whose producer stands here runs forward in Z.
+    /// A Tunnel consumer moves its owning Match; the Output is left to `settle_output`.
+    /// A refused push leaves that edge backwards for the caller to judge.
     fn restore_flow(&self, flow: Flow<'_>, widening: Widening) -> Self {
         let Flow::Kept(edges) = flow else {
             return self.clone_shape();
@@ -2133,10 +1466,8 @@ impl LayoutGraph {
         layout
     }
 
-    /// The node of this scope that has to go back for the edge `from` → `to`
-    /// to run forward, if the edge is this scope's to keep: see
-    /// `restore_flow`. `None` for an edge whose producer stands elsewhere, and
-    /// for one into the Output.
+    /// The node that has to go back for `from` → `to` to run forward, if this scope owns the edge.
+    /// `None` if the producer stands elsewhere or the consumer is the Output.
     fn consumer_in_scope(
         &self,
         from: &crate::model::anchor::Id,
@@ -2161,19 +1492,7 @@ impl LayoutGraph {
         }
     }
 
-    /// Pin the Output to the scope's terminal corner: X=0 always, and Z far
-    /// enough back that every other node stands in front of it.
-    ///
-    /// `deepest_z` is the maximum over every non-Output node's `node_footprint`
-    /// max.z (so multi-cell owners — function calls, Match footprints
-    /// extending into +Z — are contained too). The Output lands one cell beyond
-    /// that (`deepest_z + 1`), matching the convention the swap constraint
-    /// already produces. Expand-only on Z: the Output never moves back toward
-    /// the wall, preserving the room already opened behind the graph.
-    ///
-    /// X is not a position the Output owns — it marks where the scope ends, not
-    /// a column in it — so anything that drifted it sideways (a settle push, a
-    /// node move) is undone here.
+    /// Pin the Output to X=0, Y=0, one cell behind the deepest footprint; never moves forward.
     fn settle_output(&self) -> Self {
         let Some(output_id) = self.output_id() else {
             return self.clone_shape();
@@ -2207,20 +1526,11 @@ impl LayoutGraph {
             ln.pos.y = 0;
             ln.pos.z = new_output_z;
         }
-        // The extent is deliberately *not* written here. The Output stands on the
-        // volume's last layer, so one that moved back needs the volume to
-        // follow — but whether it may is the edit's answer and not this pass's:
-        // `claiming_extent` records it for an edit that asked for room, and
-        // `within_extent` refuses the whole edit for one that did not. A
-        // normalisation must not widen the volume on its own.
+        // The extent is not written here: `claiming_extent` or `within_extent` decide per edit.
         layout
     }
 
-    /// Move this scope's Output back until it stands behind layer `z`, if it
-    /// does not already. Expand-only, the way `settle_output` is, and for the
-    /// same reason: the room behind the graph is never taken back.
-    ///
-    /// Writes no extent, for the reason `settle_output` gives.
+    /// Move this scope's Output back behind layer `z`; expand-only, writes no extent.
     fn with_output_behind(&self, z: i32) -> Self {
         let mut layout = self.clone_shape();
         if let Some(output_id) = layout.output_id() {
@@ -2231,13 +1541,11 @@ impl LayoutGraph {
         layout
     }
 
-    /// Layout-Z of this scope's Output, if it has one. The Output always sits on
-    /// the scope's maximum Z and that row is reserved for it.
+    /// Layout-Z of this scope's Output; that layer is reserved for it.
     pub fn output_z(&self) -> Option<i32> {
         let output_id = self.output_id()?;
         self.layout_nodes.get(&output_id).map(|ln| ln.pos.z)
     }
-    /// The single Output node id of this LayoutGraph, if present.
     pub fn output_id(&self) -> Option<crate::model::node::Id> {
         self.layout_nodes
             .keys()
@@ -2250,17 +1558,8 @@ impl LayoutGraph {
             .cloned()
     }
 
-    /// Align the Output of every Pattern under each Match at this level to
-    /// a common position: the deepest sibling Output, i.e. the one at the
-    /// greatest Z. Copies that reference Output's (x, z) onto every sibling Output
-    /// so the match's back wall is a single flat plane and the Outputs stack
-    /// exactly above each other (only Y differs). Nested matches are handled by
-    /// `settle_footprints`'s recursion, so this only needs to touch matches
-    /// owned at this level.
-    ///
-    /// Only ever outward: the reference is the maximum, so no Output is pulled
-    /// forward here. The branch extents that have to follow are written by
-    /// `claiming_extent`, for the reason `settle_output` gives.
+    /// Align every Pattern Output under each Match at this level to the deepest one's (x, z).
+    /// Only ever outward, so the Match's back wall is one flat plane.
     fn harmonize_match_outputs(&self) -> Self {
         let mut layout = self.clone_shape();
         let match_ids: Vec<crate::model::node::Id> = layout
@@ -2271,7 +1570,6 @@ impl LayoutGraph {
             .collect();
         for match_id in &match_ids {
             let pattern_ids = layout.match_pattern_ids(match_id);
-            // Reference = the sibling Output furthest back (largest Z).
             let mut reference: Option<(i32, i32)> = None;
             for pid in &pattern_ids {
                 let Some(sub) = layout.sub_layouts.get(pid) else {
@@ -2306,11 +1604,8 @@ impl LayoutGraph {
         layout
     }
 
-    /// Adjust a Y-direction delta so the mover jumps over the entire Y range
-    /// of any Match footprint it would land on. Cascades through nested
-    /// matches. For X/Z deltas or non-Match collisions the nominal delta
-    /// is returned unchanged. Same-match sibling collisions also pass through
-    /// unchanged so an intra-stack Y-swap can happen.
+    /// Adjust a Y delta so the mover jumps over any Match footprint it would land on.
+    /// Same-match sibling collisions pass unchanged so an intra-stack Y-swap can happen.
     fn jump_delta(
         &self,
         occupancy: &std::collections::HashMap<IVec3, crate::model::node::Id>,
@@ -2331,8 +1626,6 @@ impl LayoutGraph {
             if occ == mover {
                 return target - origin;
             }
-            // Resolve which match's footprint we've hit (occ is either the
-            // match itself or a Pattern child of one).
             let match_id = if self.is_match(occ) {
                 Some(occ.clone())
             } else if self.is_pattern(occ) {
@@ -2343,7 +1636,6 @@ impl LayoutGraph {
             let Some(match_id) = match_id else {
                 return target - origin;
             };
-            // Same-match intra-stack Y-swap: let it through.
             if self.is_pattern(mover) && self.parent_match_of(mover) == Some(match_id.clone()) {
                 return target - origin;
             }
@@ -2360,13 +1652,8 @@ impl LayoutGraph {
         nominal_delta
     }
 
-    /// Compute the co-moving group for a seed node.
-    /// - Match seed: seed plus all its Pattern children with the same
-    ///   delta (rigid block; sub-layouts follow via Pattern-local coords).
-    /// - Non-Pattern seed: `{seed}`.
-    /// - Pattern with Y-only delta: `{seed}` (row change is per-pattern).
-    /// - Pattern with XZ delta: seed plus all sibling Patterns of the same
-    ///   match, all with the XZ delta (siblings without the Y component).
+    /// The nodes that move together with `seed`: a Match takes its Patterns along;
+    /// a Pattern moved in X/Z takes its siblings and Match, a Y-only move is its own.
     fn move_group(
         &self,
         seed: &crate::model::node::Id,
@@ -2389,8 +1676,7 @@ impl LayoutGraph {
         let Some(match_id) = self.parent_match_of(seed) else {
             return vec![(seed.clone(), seed_delta)];
         };
-        // Sibling patterns co-move on XZ, and the parent Match must follow
-        // so its footprint stays aligned during the swap-cascade phase.
+        // The parent Match follows so its footprint stays aligned during the cascade.
         let xz_delta = IVec3::new(seed_delta.x, 0, seed_delta.z);
         let mut group: Vec<(crate::model::node::Id, IVec3)> = self
             .match_pattern_ids(&match_id)
@@ -2404,56 +1690,15 @@ impl LayoutGraph {
         group
     }
 
-    /// Wire `from` into `to`, `to` being an input anchor.
-    ///
-    /// *Wire*, not *add*. An input anchor takes at most one incoming edge —
-    /// a structural invariant of the language, which the graph has to satisfy
-    /// at every moment and not merely when the user stops editing — so the new
-    /// edge takes the place of whatever already arrives at `to`. The edge table
-    /// is keyed by the arriving end and holds one source per input, so that is
-    /// what an insert does; nothing has to clear the way first.
-    ///
-    /// Refusing the drag would satisfy the same invariant and strand the
-    /// user: an edge cannot be deleted on its own, only along with one of the
-    /// nodes it joins (`ExprGraph::minus_node`), so a wired input could never
-    /// be re-aimed at anything. Replacing keeps the invariant true throughout,
-    /// which is what the invariant asks for.
-    ///
-    /// It happens here rather than at the drag, because this is the one door
-    /// an edge comes through and a rule kept at the door cannot be walked
-    /// past. What used to be allowed through it — a second producer on one
-    /// input — left `eval_next_step` comparing a count of edges against a
-    /// count of anchors and never finding them equal, so `Next` went dead
-    /// with nothing said.
-    ///
-    /// The second invariant kept here is *no cycles, not even across hierarchy
-    /// levels*, and that one is **refused**, not repaired: `None` is an edge
-    /// that would close a cycle — or, the third, one that would run against
-    /// the flow (`edge_runs_forward`). There is no edge to replace it with that the
-    /// user could have meant, and the graph stays valid by staying as it was.
-    /// Asked on the flattened program, because a cycle may run out of a Match,
-    /// into one of its own branches through a Tunnel, and back out through the
-    /// branch's `Output` (see `ExprGraph::producers_of`).
-    ///
-    /// Before this door kept it, the cycle was caught three times *afterwards*
-    /// — as `Pending` in inference, as E6 in the lint, and not at all in the
-    /// evaluator. Those stay, but as a net under a bug in the editor, not as
-    /// the way the language is kept.
-    ///
-    /// `self` is the root scope: it is the one that records every edge, and
-    /// the only one whose flattened graph holds both ends of a wire into a
-    /// branch.
+    /// Wire `from` into `to` (an input anchor), replacing whatever already arrives at `to`.
+    /// `None` if the edge would close a cycle (on the flattened program) or run against the flow.
+    /// `self` must be the root scope, which records every edge.
     pub fn plus_edge(
         &self,
         from: crate::model::anchor::Id,
         to: crate::model::anchor::Id,
     ) -> Option<Self> {
-        // The half of the stored direction the table cannot state: both ends of
-        // an edge are an `anchor::Id`, so only this can tell that `to` is the
-        // consuming one. Asked here and not in `ExprGraph::plus_edge` because a
-        // Tunnel's input belongs to a scope one level in and is absent from the
-        // root graph's own anchor table — `try_layout_anchor` is what reaches
-        // across, and it lives here.
+        // Checked here: a Tunnel input is absent from the root graph's own anchor table.
         debug_assert!(
             matches!(
                 self.try_layout_anchor(&to).map(|a| a.anchor),
@@ -2472,29 +1717,8 @@ impl LayoutGraph {
         })
     }
 
-    /// Whether an edge from `from` to `to` runs with the flow: the consuming
-    /// anchor stands at a strictly higher Z than the producing one, in the
-    /// coordinates all scopes share.
-    ///
-    /// The rule is Kap. 3.2.1's — *a node lies at a higher Z than every node
-    /// whose result it consumes* — asked of anchors rather than of positions.
-    /// A node reaches over more than one cell: its input anchors stand at its
-    /// front and its output anchor at its back. So "the consumer's input behind
-    /// the producer's output" is "all of the consumer behind all of the
-    /// producer", which is what the picture needs. Measured on positions, a
-    /// consumer could stand behind a producer's front and still in front of its
-    /// output, and its edge would run backwards.
-    ///
-    /// Directly is enough. *Directly or indirectly* follows by transitivity, and
-    /// the one dependency that is not an edge — a Match on its branches'
-    /// `Output`s — the layout already keeps: a Match's output anchor stands
-    /// behind its deepest branch (`match_output_z`).
-    ///
-    /// An anchor the layout cannot place has no Z to be wrong about, so it
-    /// passes. Refusing that is another door's business.
-    ///
-    /// Asked of the root scope, which records every edge and whose
-    /// `anchor_cell` reaches into every branch.
+    /// Whether the consuming anchor stands at a strictly higher global Z than the producing one.
+    /// An anchor the layout cannot place passes.
     pub fn edge_runs_forward(
         &self,
         from: &crate::model::anchor::Id,
@@ -2507,14 +1731,6 @@ impl LayoutGraph {
     }
 
     /// Every edge that runs against the flow, as `(from, to)`.
-    ///
-    /// A set rather than a yes or no, because what a move is held to is *no
-    /// worse*, not *clean*. A move may not turn an edge backwards; but the
-    /// graph may already hold one — a graph is never held to a rule it was
-    /// built before, and an edit that asked for room keeps the flow only as far
-    /// as the volume lets `restore_flow` push — and if any backward edge
-    /// anywhere refused every shove, the shove that would mend it would be
-    /// refused too.
     pub fn backward_edges(
         &self,
     ) -> std::collections::HashSet<(crate::model::anchor::Id, crate::model::anchor::Id)> {
@@ -2526,11 +1742,8 @@ impl LayoutGraph {
             .collect()
     }
 
-    /// Merge this scene's graph with every nested sub-layout's graph (recursively)
-    /// into one flat `ExprGraph`. Pattern sub-scenes keep their nodes in `sub_layouts`
-    /// — invisible to this scene's own `graph` — so evaluation, which walks a
-    /// single `ExprGraph`, needs this combined view. The result's `output_node_id` stays
-    /// this scene's root Output (folding starts from `self.graph`).
+    /// Merge this scene's graph with every nested sub-layout's graph into one flat `ExprGraph`.
+    /// Its `output_node_id` stays this scene's Output.
     pub fn flattened_graph(&self) -> crate::model::expr_graph::ExprGraph {
         self.sub_layouts
             .values()
@@ -2641,13 +1854,7 @@ impl LayoutGraph {
         (layout, node_id_domain, anchor_id_domain)
     }
 
-    /// Create a `Match` container plus its initial `Pattern` child at `pos`.
-    /// The Match's synthetic LayoutNode mirrors the lowest Pattern's pos so
-    /// rendering can iterate `layout_nodes` uniformly. The Pattern is created
-    /// with a fresh sub-graph (BranchInput + Output) and a matching entry in
-    /// `sub_layouts[pattern_id]`. The branch volume starts behind the Pattern's
-    /// own cells, so branch-local (0,0,0) — the BranchInput — is the cell
-    /// adjoining the arm's type in +Z.
+    /// Create a `Match` plus its initial `Pattern` (with a fresh branch sub-layout) at `pos`.
     pub fn plus_match(
         &self,
         pos: IVec3,
@@ -2666,8 +1873,6 @@ impl LayoutGraph {
             },
         );
         let (node_id_domain, pattern_node_id) = node_id_domain.next_id();
-        // The sub-graph draws its Output node and anchor ids from the same shared
-        // id domains, so every id in the tree stays globally unique.
         let (node_id_domain, anchor_id_domain, pattern_sub_graph, sub_output_id, branch_input_id) =
             crate::model::expr_graph::ExprGraph::new_pattern_sub_graph(
                 node_id_domain,
@@ -2678,9 +1883,7 @@ impl LayoutGraph {
             pattern_node_id.clone(),
             crate::model::node::ENode::Pattern {
                 parent_match: match_node_id.clone(),
-                // Untyped: the caret lands on the cell that names the arm's
-                // type and INSERT stays on, so it is either typed in the next
-                // keystrokes or the whole Match goes away with the Escape.
+                // Untyped: typed in the next keystrokes, or the Match goes away with Escape.
                 r#type: None,
                 output_node_id: sub_output_id.clone(),
             },
@@ -2706,22 +1909,13 @@ impl LayoutGraph {
                 .chain([(pattern_node_id.clone(), pattern_sub_layout)])
                 .collect(),
         }
-        // The Match keeps `pos` for its input anchor; the Pattern begins one
-        // cell behind it — with its gap, then its type — and its branch behind
-        // those (`sub_layout_origin`).
+        // The Pattern begins one cell behind the Match's input anchor, its branch behind that.
         ._plus_layout_node(&pattern_node_id, pos + IVec3::new(0, 0, PATTERN_LOCAL_Z))
         ._plus_layout_node(&match_node_id, pos);
         (layout, node_id_domain, anchor_id_domain)
     }
 
-    /// LayoutGraph for a fresh Pattern's sub-graph: the branch's `BranchInput` at
-    /// branch-local (0,0,0) and its Output at (0,0,2).
-    ///
-    /// Branch-local (0,0,0) is the Pattern's position + `BRANCH_LOCAL_Z` (see
-    /// `sub_layout_origin`), so the BranchInput sits directly behind the cell that
-    /// names its arm's type. The Output at Z=2 leaves exactly one free working
-    /// cell at Z=1 from birth; `settle_output` pushes it further back as the
-    /// branch fills up.
+    /// A fresh branch: `BranchInput` at the origin, Output `BRANCH_SCOPE_DEPTH` behind it.
     fn initial_pattern_sub_layout(
         sub_graph: &crate::model::expr_graph::ExprGraph,
         sub_output_id: &crate::model::node::Id,
@@ -2747,17 +1941,8 @@ impl LayoutGraph {
         }
     }
 
-    /// Insert a new Pattern directly below `selected_pattern_id` in its parent
-    /// Match — i.e. into the row at `selected.Y + 1`, since layout `+Y` renders
-    /// downward. Works from any Pattern of the stack, not just the topmost.
-    ///
-    /// Sibling Patterns strictly *after* the selected row shift by +1 to make
-    /// room; the selected Pattern itself stays put, so the caret needs no
-    /// adjustment. The growing match footprint then displaces any external
-    /// neighbours via `settle_footprints`.
-    ///
-    /// Growth is +Y only, which keeps the stack inside the non-negative octant
-    /// and leaves the Pattern at the match's lowest Y as its origin row.
+    /// Insert a new Pattern directly below `selected_pattern_id` (`+Y` renders downward).
+    /// Later siblings shift down by one; the selected Pattern stays put.
     pub fn plus_pattern_below(
         &self,
         selected_pattern_id: &crate::model::node::Id,
@@ -2785,10 +1970,7 @@ impl LayoutGraph {
         let selected_y = selected_pos.y;
         let column_x = selected_pos.x;
         let column_z = selected_pos.z;
-        // Shift only sibling Patterns of the same match strictly below the
-        // selected row — the selected Pattern keeps its slot and the new one
-        // takes the row right after it. External neighbours are handled by
-        // settle_footprints once the new Pattern has grown the footprint.
+        // Shift only sibling Patterns strictly below the selected row; the settle moves outsiders.
         let match_pattern_ids: std::collections::HashSet<crate::model::node::Id> =
             self.match_pattern_ids(&parent_id).into_iter().collect();
         let shifted_layout_nodes = self
@@ -2824,8 +2006,6 @@ impl LayoutGraph {
             _ => vec![],
         };
         let (node_id_domain, new_pattern_id) = node_id_domain.next_id();
-        // The sub-graph draws its ids from the same shared domains, keeping every
-        // id in the tree globally unique (see plus_match).
         let (
             node_id_domain,
             anchor_id_domain,
@@ -2841,8 +2021,6 @@ impl LayoutGraph {
             new_pattern_id.clone(),
             crate::model::node::ENode::Pattern {
                 parent_match: parent_id.clone(),
-                // Untyped, like the arm `plus_match` builds: the caret follows
-                // to the cell that names it.
                 r#type: None,
                 output_node_id: new_sub_output_id.clone(),
             },
@@ -2852,14 +2030,7 @@ impl LayoutGraph {
             &new_sub_output_id,
             &new_branch_input_id,
         );
-        // Directly behind the selected arm, which is where it is drawn.
-        // Appending to the end is what this used to do, and this list is the
-        // arm order a Match decides by (`eval::eval_pattern_match`), so an arm
-        // inserted between two others gave the picture one order and the
-        // evaluation another. With overlapping arm types, which the language
-        // allows, a Match then took an arm other than the topmost one that
-        // matched. `respace_match_patterns` lays the rows out from this list,
-        // so placing the id here is the whole of placing the arm.
+        // Directly after the selected arm: this list is the arm order a Match evaluates by.
         let insert_at = sibling_ids
             .iter()
             .position(|pid| pid == selected_pattern_id)
@@ -2914,11 +2085,7 @@ impl LayoutGraph {
         (layout, node_id_domain, anchor_id_domain)
     }
 
-    /// Refresh a Match's synthetic LayoutNode: same X and lowest sibling Y as
-    /// its Patterns, but one cell *before* them in Z, because the Match's own
-    /// input anchor owns that cell (`PATTERN_LOCAL_Z`). Needed after any
-    /// add/remove/shift of Patterns so the render pass finds the container at
-    /// the correct origin.
+    /// Refresh a Match's LayoutNode: its Patterns' lowest row, `PATTERN_LOCAL_Z` in front.
     pub fn recompute_match_pos(&self, match_id: &crate::model::node::Id) -> Self {
         let pattern_ids: Vec<crate::model::node::Id> = match self.graph.nodes.get(match_id) {
             Some(crate::model::node::ENode::Match { patterns, .. }) => patterns.clone(),
@@ -3005,22 +2172,12 @@ impl LayoutGraph {
         }
     }
 
-    /// This scope's Inputs in lateral order, which is what an Input's index
-    /// *is*. It is the one property that is typed nowhere: the order the
-    /// Inputs stand in is the order they are numbered in, so moving one
-    /// renumbers it and everything it passed.
-    ///
-    /// X alone decides it — Inputs live on the root wall at Y=0, Z=0, so X is
-    /// the only axis they differ on. The node id breaks a tie rather than
-    /// leaving one, which keeps the order total even mid-move, when two of them
-    /// can briefly share a column.
+    /// This scope's Inputs in X order, which is what an Input's index is; ties go by id.
     pub fn input_order(&self) -> Vec<crate::model::node::Id> {
         let mut inputs: Vec<&LayoutNode> = self
             .layout_nodes
             .values()
             .filter(|layout_node| {
-                // Only this scope's own Inputs: a sub-layout numbers nothing,
-                // because an Input cannot stand in one.
                 matches!(
                     self.graph.nodes.get(&layout_node.node_id),
                     Some(crate::model::node::ENode::Input { .. })
@@ -3028,10 +2185,6 @@ impl LayoutGraph {
             })
             .collect();
         inputs.sort_by(|a, b| {
-            // The id breaks a tie, so two Inputs sharing a column still
-            // have one order and not two. X is the whole of where an Input
-            // stands — its row and its depth are pinned — and an integer order
-            // is total because the type is, so there is nothing else to say.
             let lateral = a.pos.x.cmp(&b.pos.x);
             lateral.then_with(|| a.node_id.cmp(&b.node_id))
         });
@@ -3060,18 +2213,7 @@ impl LayoutGraph {
         let graph = self.graph.plus_node(
             node_id.clone(),
             crate::model::node::ENode::Input {
-                // Unnamed and untyped, and both for the same reason: a
-                // default would put on the node something nobody said. A name
-                // like `v` would have to be cleared before the real one could
-                // be typed, and a type like `Integer` would stand there as a
-                // declaration that was never made — and the prompt, which
-                // opens on what a cell already holds, would offer it back as
-                // though it were an answer.
-                //
-                // An empty name still claims a cell, because `name_body_cells`
-                // floors at one, so there is a `Name` cell to stand on and type
-                // into. The type cell is there whether or not a type is, the
-                // way a TypeCast's is.
+                // Unnamed and untyped: a default would be a declaration nobody made.
                 name: String::new(),
                 r#type: None,
                 output_anchor: output_anchor_id,
@@ -3087,19 +2229,14 @@ impl LayoutGraph {
         (layout, node_id_domain, anchor_id_domain)
     }
 
-    /// A Tunnel on this scope's entry row, opening it to the graph outside.
-    ///
-    /// Untyped, the way an Input arrives: the type it lets through is the one
-    /// thing it has to be told, and it is told in the keystrokes after this —
-    /// the caret is built standing on the cell that declares it.
+    /// An untyped Tunnel on this scope's entry row, opening it to the graph outside.
     pub fn plus_tunnel(
         &self,
         pos: IVec3,
         node_id_domain: NodeIdDomain,
         anchor_id_domain: AnchorIdDomain,
     ) -> (Self, NodeIdDomain, AnchorIdDomain) {
-        // The entry row (Y=0, Z=0), the way an Input snaps to the root's.
-        // Defensive: `kind_allowed` has already refused every other cell.
+        // Snap to the entry row; `kind_allowed` already refused every other cell.
         let pos = IVec3::new(pos.x, 0, 0);
         let (anchor_id_domain, input_anchor_id) = anchor_id_domain.next_id();
         let (anchor_id_domain, output_anchor_id) = anchor_id_domain.next_id();
@@ -3122,15 +2259,8 @@ impl LayoutGraph {
         (layout, node_id_domain, anchor_id_domain)
     }
 
-    /// Grid-space origin of `owner_id`'s sub-layout, in this LayoutGraph's own
-    /// coordinates.
-    ///
-    /// A Pattern's branch volume starts behind the Pattern's own cells (+Z):
-    /// the Pattern itself stands beside its Match in the enclosing scope and is
-    /// no part of the branch, so branch-local (0,0,0) — where the
-    /// `BranchInput` sits — lands at `BRANCH_LOCAL_Z`, just past the cell that
-    /// names the arm's type. Every other owner (the Root wrapper) contributes
-    /// no shift.
+    /// Grid-space origin of `owner_id`'s sub-layout in local coordinates.
+    /// A Pattern's branch starts `BRANCH_LOCAL_Z` behind it; other owners add no shift.
     fn sub_layout_origin(&self, owner_id: &crate::model::node::Id) -> IVec3 {
         let base = self
             .layout_nodes
@@ -3161,14 +2291,7 @@ impl LayoutGraph {
         }
     }
 
-    /// Recursively walk every node in this LayoutGraph and its `sub_layouts`.
-    /// Each entry carries the containing LayoutGraph (for anchor lookups), the
-    /// LayoutNode, and the accumulated grid-space offset from the outer root.
-    ///
-    /// Descent into a sub-layout uses the owner node's grid position as the
-    /// additional offset. The outer root's `layout_nodes` is expected to be
-    /// empty (Root has no LayoutNode) so `sub_layouts[root_id]` is
-    /// entered with offset (0,0,0).
+    /// Every node in this LayoutGraph and its `sub_layouts`, with accumulated offsets.
     pub fn walk_all(&self) -> Vec<WalkedNode<'_>> {
         let mut out = Vec::new();
         self.walk_all_into(Vec::new(), IVec3::ZERO, &mut out);
@@ -3197,10 +2320,7 @@ impl LayoutGraph {
         }
     }
 
-    /// Every arm reachable from `self`, by its Pattern id, mapped to the Match
-    /// that holds it — the one wall between two scopes that no owner path
-    /// names, since a path steps from a scope straight into an arm.
-    /// `lod::Lod` reads it to count that wall.
+    /// Every arm reachable from `self`, by Pattern id, mapped to the Match that holds it.
     pub fn arm_matches(
         &self,
     ) -> std::collections::HashMap<crate::model::node::Id, crate::model::node::Id> {
@@ -3217,9 +2337,7 @@ impl LayoutGraph {
             .collect()
     }
 
-    /// Yield every LayoutGraph reachable from `self`, including `self` itself.
-    /// Each entry carries the owner path from `self` down to the yielded graph
-    /// (empty at `self`) and the accumulated grid-space offset.
+    /// Every LayoutGraph reachable from `self`, including itself, with owner path and offset.
     pub fn walk_all_graphs(&self) -> Vec<WalkedGraph<'_>> {
         let mut out = Vec::new();
         self.walk_all_graphs_into(Vec::new(), IVec3::ZERO, &mut out);
@@ -3245,27 +2363,8 @@ impl LayoutGraph {
         }
     }
 
-    /// Compute the grid bounds for this graph in its own local coordinates.
-    ///
-    /// The volume is anchored at the scope origin — `min` is always (0,0,0),
-    /// the corner every scope owns — and reaches to `extent`, the far corner the
-    /// scope claims. That is the whole of the answer: **the extent is returned,
-    /// not derived.** No node is consulted about how far the scope goes, which
-    /// is what makes the volume the scope's own rather than the bounding box of
-    /// whatever happens to stand in it.
-    ///
-    /// Both ends of Z are reserved: local Z=0 is the entry row (Inputs in the
-    /// root scope, the BranchInput in a branch) and the last layer belongs to
-    /// the Output alone. On X and Y the far layer is ordinary space.
-    ///
-    /// `None` where there is no Output — the outer Root wrapper holds none, and a
-    /// scope with no terminal is not a volume yet. It is the one thing still
-    /// asked of the nodes, and it is a yes-or-no question rather than a measure.
-    ///
-    /// Widening goes through `claiming_extent` and nowhere else, so a footprint
-    /// can only ever reach past this if an edit that was not allowed to widen
-    /// produced it — which `within_extent` catches, and which is the whole of
-    /// why that check exists.
+    /// The scope's volume: the origin to the stored `extent`, never derived from nodes.
+    /// `None` where there is no Output (the Root wrapper).
     pub fn grid_bounds(&self) -> Option<GridBounds> {
         self.output_id()?;
         Some(GridBounds {
@@ -3274,12 +2373,7 @@ impl LayoutGraph {
         })
     }
 
-    /// The smallest extent that would hold every node of this scope: what it
-    /// has to claim for nothing to stand outside it.
-    ///
-    /// Sub-scopes are in here through their owning Match's footprint — a branch
-    /// that grew pushes its arm out, and the arm is a cell of *this* scope —
-    /// which is what carries a claim outward through arbitrarily deep nesting.
+    /// The smallest extent that would hold every node of this scope (branches via their Match).
     fn required_extent(&self) -> IVec3 {
         self.layout_nodes
             .keys()
@@ -3287,24 +2381,13 @@ impl LayoutGraph {
             .fold(IVec3::ZERO, |acc, fp| acc.max(fp.max))
     }
 
-    /// Whether every node of this scope, and of every scope nested in it,
-    /// stands inside its own volume.
-    ///
-    /// What an edit that may not widen is held to, alongside
-    /// `footprints_settled`. Asked *after* the settle, because the settle is
-    /// where an arm stack repacks and an Output moves back — a move can reach the
-    /// far face through one of those without ever stepping there itself.
+    /// Whether every node of this scope, and of every nested scope, stands inside its volume.
     pub fn within_extent(&self) -> bool {
         self.required_extent().cmple(self.extent).all()
             && self.sub_layouts.values().all(|sub| sub.within_extent())
     }
 
-    /// Which of the two checks an edit that may not widen fails, if either:
-    /// `within_extent` first, then `footprints_settled`.
-    ///
-    /// Where both fail the volume is named, because it is the nearer cause: an
-    /// intruder is left standing when every way out of its owner's footprint
-    /// lies past a face, so room opened at the face answers both.
+    /// Which check a non-widening edit fails, if either; the volume wins when both do.
     pub fn blocked(&self) -> Option<Blocked> {
         if !self.within_extent() {
             Some(Blocked::Volume)
@@ -3315,21 +2398,8 @@ impl LayoutGraph {
         }
     }
 
-    /// Grow this scope's extent — and every nested scope's — to hold what
-    /// stands in it.
-    ///
-    /// **The one door the volume ever widens through.** Every other path reads
-    /// the extent and none writes it, which is the whole of what makes the
-    /// volume the scope's own: it is as big as some edit asked for it to be, and
-    /// never as big as the nodes happen to have spread.
-    ///
-    /// Bottom-up, because an enclosing scope measures its arms against a branch
-    /// that has already claimed what it needs.
-    ///
-    /// Only ever outward. Room made is room kept — the same sentence
-    /// `plus_empty_layer` says about a layer it opened — so deleting a node
-    /// leaves the whitespace it stood in rather than closing the scope around
-    /// the hole.
+    /// Grow this scope's extent, and every nested one's, to hold what stands in it.
+    /// The only place the extent widens, and only ever outward.
     pub fn claiming_extent(&self) -> Self {
         let claimed = Self {
             graph: self.graph.clone(),
@@ -3345,16 +2415,8 @@ impl LayoutGraph {
         Self { extent, ..claimed }
     }
 
-    /// Clamp a global cell address into this graph's volume, i.e. the bounds
-    /// every scope nested in it lives inside.
-    ///
-    /// Caret navigation goes through here: widening the volume — adding empty
-    /// cells to move into — is an explicit action and never a side effect of
-    /// moving. It holds on all three axes now, and for everything and not only
-    /// the caret: `grid_bounds` returns the stored extent, `move_node_delta`
-    /// bounds a move against it, and `claiming_extent` is the one thing that
-    /// writes it. With no Output there is no volume yet; only the non-negative
-    /// half-space constrains the address then.
+    /// Clamp a global cell address into this graph's volume.
+    /// Without an Output only the non-negative half-space constrains it.
     pub fn clamp_to_volume(&self, global: IVec3) -> IVec3 {
         match self.grid_bounds() {
             Some(bounds) => global.clamp(bounds.min, bounds.max),
@@ -3362,21 +2424,8 @@ impl LayoutGraph {
         }
     }
 
-    /// Whether an insert along `axis` carries `id` along, or leaves it where
-    /// it is.
-    ///
-    /// Four node kinds are scope furniture rather than content in it. The
-    /// BranchInput marks its branch origin and never moves at all; an Input
-    /// marks the root scope's wall, free to slide along X with the other
-    /// declarations but never off Y=0 or Z=0. A Tunnel stands on that same
-    /// wall one scope in, and takes the Input's rule for the Input's
-    /// reason — it is the branch's entry row, and an entry row that drifted
-    /// off Z=0 would no longer be one. The Output is the mirror image at the far
-    /// end: it rides every depth insert, so the volume gains the cell that was
-    /// opened, and holds X=0 for the rest.
-    ///
-    /// None of them refuses an insert — the layer simply opens around them,
-    /// which is what keeps the entry row and the terminal where they belong.
+    /// Whether an insert along `axis` carries `id` along.
+    /// A BranchInput never moves, an Input or Tunnel only along X, the Output only along Z.
     fn shifts_with(&self, id: &crate::model::node::Id, axis: Axis) -> bool {
         match self.graph.nodes.get(id) {
             Some(crate::model::node::ENode::Output { .. }) => axis == Axis::Z,
@@ -3388,55 +2437,22 @@ impl LayoutGraph {
         }
     }
 
-    /// Open one empty cell at `at`, pushing every node in the same `(x, y)`
-    /// column that starts at or behind it one cell deeper. This is INSERT
-    /// mode's `Space`: room for a node between two others.
-    ///
-    /// Only the caret's own column moves — neighbouring columns keep what
-    /// stands in them — while the Output rides along, so the scope is one cell
-    /// deeper afterwards even if the column was empty.
+    /// Open one empty cell at `at` (INSERT `Space`), pushing its `(x, y)` column back by one.
+    /// The Output rides along, so the scope gets one cell deeper.
     pub fn plus_empty_cell(&self, at: IVec3) -> Option<Self> {
         self.plus_empty_layer(Axis::Z, at.z, |fp| {
             fp.min.x <= at.x && at.x <= fp.max.x && fp.min.y <= at.y && at.y <= fp.max.y
         })
     }
 
-    /// Open an empty layer across the whole scope at `cut` on `axis`, pushing
-    /// everything at or beyond it one cell outward. This is INSERT mode's
-    /// `Return` (X) and `Shift+Return` (Y): a whole new column resp. row, so
-    /// the scope volume grows by one cell on that axis.
-    ///
-    /// `Shift+Return` reaches here only outside a Match. Inside one the row
-    /// belongs to the arm stack instead — see `plus_arm_row`.
+    /// Open an empty layer across the scope at `cut` on `axis` (INSERT `Return` / `Shift+Return`).
+    /// Inside a Match a row goes through `plus_arm_row` instead.
     pub fn plus_empty_slab(&self, axis: Axis, cut: i32) -> Option<Self> {
         self.plus_empty_layer(axis, cut, |_| true)
     }
 
-    /// Shared body of the INSERT-mode room-makers. Every node the `lane`
-    /// predicate selects and whose footprint starts at or beyond `cut` on
-    /// `axis` moves one cell outward, leaving an empty layer at `cut`.
-    ///
-    /// The volume grows by exactly the layer that was opened, whether or not a
-    /// node had to move for it: the extent claims one more cell on the axis,
-    /// and a depth insert takes the Output along so it keeps standing on the new
-    /// last layer. So a layer opens in whitespace just as well as in front of
-    /// a node.
-    ///
-    /// `None` refuses the insert rather than approximating it when a selected
-    /// footprint straddles `cut`: a node occupies its cells as one piece and
-    /// cannot be stretched around a gap.
-    ///
-    /// Patterns are never tested on their own: their positions live in this
-    /// graph, but the owning Match's footprint already covers them, and a
-    /// Pattern moving alone would tear its branch off the arm it belongs to.
-    /// They ride along with the Match instead.
-    ///
-    /// Which is why opening a row *between* two arms is a different call —
-    /// `plus_arm_row`, reached when the caret stands inside a Match. A slab
-    /// insert grows the scope; an arm row grows the Match.
-    ///
-    /// The nodes that mark the scope itself — the entry row, the Output — stay
-    /// put instead of riding along; `shifts_with` has the rules.
+    /// Move every `lane` node at or beyond `cut` one cell outward on `axis`; extent grows by one.
+    /// `None` if a selected footprint straddles `cut`. Patterns ride with their Match.
     fn plus_empty_layer(&self, axis: Axis, cut: i32, lane: impl Fn(&AABB) -> bool) -> Option<Self> {
         let mut moved: Vec<crate::model::node::Id> = Vec::new();
         for id in self.layout_nodes.keys() {
@@ -3458,10 +2474,7 @@ impl LayoutGraph {
             }
         }
         if axis == Axis::Z {
-            // The Output is the scope's back wall, not content, so a depth
-            // insert takes it along even when it stands in another column —
-            // that is what makes the opened cell real in an empty column,
-            // where there is nothing else to push.
+            // The Output is the back wall, so a depth insert takes it along from any column.
             if let Some(output_id) = self.output_id() {
                 if !moved.contains(&output_id) {
                     moved.push(output_id);
@@ -3469,23 +2482,16 @@ impl LayoutGraph {
             }
         }
         if moved.is_empty() && axis == Axis::Z {
-            // Without an Output a scope has no depth to open. A slab insert has
-            // nothing to prove: its claim on the extent is the insert.
+            // Without an Output a scope has no depth to open.
             return None;
         }
         let mut layout = self.clone_shape();
-        // Room made is room kept, and this is where the making is said out loud:
-        // a layer opened in empty space moves no node at all, so the claim below
-        // is the only record that it was opened. `claiming_extent` afterwards
-        // covers whatever *did* move; it cannot cover what did not.
+        // A layer opened in empty space moves nothing, so the extent claim is its only record.
         if let Some(prev) = self.grid_bounds() {
             let claim = axis.of(prev.max) + 1;
             match axis {
                 Axis::X => layout.extent.x = layout.extent.x.max(claim),
                 Axis::Y => layout.extent.y = layout.extent.y.max(claim),
-                // Depth claims its layer like the other two now. It used to
-                // lean on the Output riding along, which is what made the depth
-                // of a volume a property of a node.
                 Axis::Z => layout.extent.z = layout.extent.z.max(claim),
             }
         }
@@ -3524,9 +2530,7 @@ impl LayoutGraph {
         })
     }
 
-    /// The non-panicking half of `layout_anchor`, for callers that are asking
-    /// *whether* an anchor is there rather than assuming it — the connection
-    /// rule has to answer about anchors it is in the middle of rejecting.
+    /// The non-panicking `layout_anchor`.
     pub fn try_layout_anchor(&self, anchor_id: &crate::model::anchor::Id) -> Option<LayoutAnchor> {
         if let Some(anchor) = self.graph.anchors.get(anchor_id) {
             let node_id = self.graph.anchor_to_node.get(anchor_id).unwrap().clone();
@@ -3544,10 +2548,7 @@ impl LayoutGraph {
         None
     }
 
-    /// Owner path from this LayoutGraph down to the LayoutGraph whose
-    /// `layout_nodes` contains `target`. `Some(vec![])` = target lives in
-    /// `self`; `Some(vec![a, b])` = target lives in `self.sub_layouts[a]
-    /// .sub_layouts[b]`. `None` = not found.
+    /// Owner path from `self` to the graph whose `layout_nodes` holds `target`; empty if `self`.
     pub fn context_of_node(
         &self,
         target: &crate::model::node::Id,
@@ -3565,14 +2566,7 @@ impl LayoutGraph {
         None
     }
 
-    /// Return the LayoutGraph that holds `target` in its `graph.nodes` map, for
-    /// the callers that want a node's property without knowing which
-    /// sub-layout the node lives in — the prompt opens on what is already
-    /// there.
-    ///
-    /// There is deliberately no `_mut` twin. One existed, and two edits wrote
-    /// through it into the stored node; writes now go through
-    /// `with_node_replaced_anywhere`, so a node is never changed in place.
+    /// The LayoutGraph whose `graph.nodes` holds `target`, wherever in the tree.
     pub fn find_node_graph(&self, target: &crate::model::node::Id) -> Option<&LayoutGraph> {
         if self.graph.nodes.contains_key(target) {
             return Some(self);
@@ -3582,16 +2576,8 @@ impl LayoutGraph {
             .find_map(|sub| sub.find_node_graph(target))
     }
 
-    /// A copy of the tree with `target`'s node replaced by `new_node`, in
-    /// whichever sub-layout it lives — the immutable counterpart of reaching
-    /// down to it and writing a field.
-    ///
-    /// Every graph in the tree is handed the replacement, not just the one that
-    /// holds the node: node ids are unique across the whole tree (the id domains
-    /// are shared), and `ExprGraph::with_node_replaced` leaves a graph without
-    /// `target` as it was, so the others come back as plain copies and the write
-    /// needs no search of its own. The layout itself is untouched; what a
-    /// changed node claims is the settle's business, which the caller runs next.
+    /// A copy of the tree with `target`'s node replaced by `new_node`; layout untouched.
+    /// Every graph gets the replacement; ids are tree-unique, so the others come back unchanged.
     fn with_node_replaced_anywhere(
         &self,
         target: &crate::model::node::Id,
@@ -3614,17 +2600,8 @@ impl LayoutGraph {
         }
     }
 
-    /// Declare `r#type` on `target`, wherever in the tree it lives. `None` when
-    /// there is no such node, or when it is one that declares no type.
-    ///
-    /// Two shapes of the same field: a Constant always carries a type, because
-    /// the literal that built it *is* one, while an Input, a TypeCast, a
-    /// Pattern and a Tunnel carry one only once it has been chosen. Declaring
-    /// one is exactly the act that makes the second into the first.
-    ///
-    /// The node is built anew from the old one's other fields and swapped in,
-    /// rather than written into, for the reason every `plus_*` builder clones:
-    /// the state is a value, and an edit is a new one.
+    /// Declare `r#type` on `target`, wherever in the tree it lives.
+    /// `None` if there is no such node or it declares no type.
     pub fn with_node_type(
         &self,
         target: &crate::model::node::Id,
@@ -3678,9 +2655,7 @@ impl LayoutGraph {
         Some(self.with_node_replaced_anywhere(target, &retyped))
     }
 
-    /// Rename the Input `target`, wherever in the tree it lives. `None` when
-    /// there is no such node or it is not an Input — the one node that has a
-    /// name. Built anew and swapped in, as `with_node_type` does.
+    /// Rename the Input `target`, wherever it lives; `None` if it is not an Input.
     pub fn with_input_name(&self, target: &crate::model::node::Id, name: &str) -> Option<Self> {
         let renamed = match self.find_node_graph(target)?.graph.nodes.get(target)? {
             crate::model::node::ENode::Input {
@@ -3697,10 +2672,8 @@ impl LayoutGraph {
         Some(self.with_node_replaced_anywhere(target, &renamed))
     }
 
-    /// Resolve an owner path (as produced by `context_of_node`) to the
-    /// corresponding sub-LayoutGraph reference. Panics if the path names a
-    /// key that no longer exists — callers are expected to have obtained
-    /// the path from a fresh lookup in the same frame.
+    /// Resolve an owner path from `context_of_node` to its sub-LayoutGraph.
+    /// Panics if the path names a key that no longer exists.
     pub fn resolve_context<'a>(&'a self, path: &[crate::model::node::Id]) -> &'a LayoutGraph {
         let mut graph = self;
         for id in path {
@@ -3709,26 +2682,8 @@ impl LayoutGraph {
         graph
     }
 
-    /// Resolve a global cell address to the scope that owns it.
-    ///
-    /// Returns the owner path of the **innermost** scope whose volume contains
-    /// `global`, together with the address expressed in that scope's own local
-    /// coordinates. This is the sole answer to "what does editing act on":
-    /// when the caret sits inside a Match branch volume it always resolves to
-    /// that branch scope, never to the enclosing parent.
-    ///
-    /// A scope's volume is its `grid_bounds`, i.e. the whole wall-to-Output
-    /// corridor including the cells that are still empty — otherwise the caret
-    /// could not be placed where a node is about to be inserted.
-    ///
-    /// Every scope claims its own entry row at local Z=0. A Pattern is not
-    /// part of its branch volume — the branch starts behind the Pattern's own
-    /// two cells — so both of them, the gap and the arm's type, stay
-    /// addressable in the Match's scope while branch-local Z=0 belongs to the
-    /// branch's BranchInput.
-    ///
-    /// `None` when the address lies outside every scope; callers treat that as
-    /// "nothing to edit here".
+    /// The innermost scope whose volume contains `global`, with the address local to it.
+    /// A Pattern's own cells stay in the Match's scope; `None` outside every scope.
     pub fn scope_at(&self, global: IVec3) -> Option<(Vec<crate::model::node::Id>, IVec3)> {
         let mut best: Option<(Vec<crate::model::node::Id>, IVec3)> = None;
         for walked in self.walk_all_graphs() {
@@ -3746,8 +2701,7 @@ impl LayoutGraph {
             if !inside {
                 continue;
             }
-            // Deeper path wins: sub-scopes are nested inside their parent's
-            // volume, and the innermost one is the owner.
+            // Deeper path wins: the innermost scope is the owner.
             if best
                 .as_ref()
                 .is_none_or(|(path, _)| walked.context.len() > path.len())
@@ -3758,8 +2712,7 @@ impl LayoutGraph {
         best
     }
 
-    /// Grid-space origin of the scope named by `path`, i.e. the offset that
-    /// turns a scope-local address into a global one.
+    /// Grid-space offset that turns an address local to the scope at `path` into a global one.
     pub fn scope_offset(&self, path: &[crate::model::node::Id]) -> IVec3 {
         let mut offset = IVec3::ZERO;
         let mut graph = self;
@@ -3786,9 +2739,7 @@ impl LayoutGraph {
     }
 }
 
-/// Concrete literal string on an `model::r#type::EType`, if any. Only the
-/// value-carrying variants have an `Option<String>`; the `None` type variant
-/// yields no literal.
+/// Literal string of a value-carrying `EType`, if any.
 pub fn value_of_etype(t: &crate::model::r#type::EType) -> Option<String> {
     match t {
         crate::model::r#type::EType::Bool { value }
@@ -3803,9 +2754,7 @@ pub fn value_of_etype(t: &crate::model::r#type::EType) -> Option<String> {
 mod tests {
     use bevy::prelude::*;
 
-    /// Every node's position in every scope, keyed by the scope path and the
-    /// node id and sorted by that key: the layout reduced to what two runs
-    /// have to agree on.
+    /// Every node's position in every scope, keyed by scope path and node id.
     fn positions(
         layout: &super::LayoutGraph,
         scope: &[crate::model::node::Id],
@@ -3830,11 +2779,7 @@ mod tests {
         out
     }
 
-    /// A root scope crowded on purpose: a call, a Match and six constants
-    /// built on top of one another, so that the settle has several owners
-    /// with several intruders each, and the order it takes them in shows.
-    ///
-    /// Shaped but not yet settled, the way `GraphState::settle` hands it over.
+    /// A call, a Match and six constants piled on one another; shaped, not settled.
     fn crowded_program() -> super::LayoutGraph {
         let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
         let declarations = crate::model::function_declaration::catalogue();
@@ -3874,13 +2819,6 @@ mod tests {
         outer.with_shapes(&flat, &declarations)
     }
 
-    /// The same program, built the same way, settles into the
-    /// same layout.
-    ///
-    /// Each build makes its maps anew, and each new `HashMap` draws its own
-    /// `RandomState`, so every build iterates its nodes in an order of its
-    /// own. A settle that depended on that order would disagree with itself
-    /// somewhere across the runs.
     #[test]
     fn settle_does_not_depend_on_hash_order() {
         let unsettled = crowded_program();
@@ -3900,14 +2838,7 @@ mod tests {
         }
     }
 
-    /// On a cell several footprints share, `node_at` picks
-    /// by the rule `occupancy_map` holds cells by, never by hash order.
-    ///
-    /// A `+` at the front reaches into the cell one column over and one layer
-    /// back, and two constants stand on that cell. The call has the smallest
-    /// id and loses anyway, because it only reaches in; of the two that stand,
-    /// the smaller id holds the cell. Every build draws new hash seeds, so a
-    /// pick that followed the map's order would miss in some run.
+    /// A call reaching into a cell loses to the constants standing on it; then the smaller id wins.
     #[test]
     fn node_at_does_not_depend_on_hash_order() {
         let shared = IVec3::new(1, 0, 2);
@@ -3984,9 +2915,6 @@ mod tests {
         }
     }
 
-    /// The Output sits at X=0 and Y=0. A shove sideways or
-    /// down does not take it there, and one that stands off that row anyway is
-    /// put back by the settle.
     #[test]
     fn output_holds_x0_y0() {
         let (outer, root_id, _, _) = super::LayoutGraph::empty_with_root();
@@ -4013,15 +2941,7 @@ mod tests {
         );
     }
 
-    /// A shove the volume puts back says so,
-    /// and a shove a node's own pin puts back does not.
-    ///
-    /// A constant one layer in from the entry row of a fresh root scope, which
-    /// is one column wide and one row high: every way out sideways or down is
-    /// a face, and so is the entry row in front of it. One layer back it fits,
-    /// and nothing is reported; one more and it would reach the Output's row,
-    /// which bounds it in Z. The Output shoved sideways keeps its own column
-    /// at X = 0, and that is its rule rather than the volume's.
+    /// A shove the volume puts back says so; one a node's own pin puts back does not.
     #[test]
     fn move_reports_the_volume() {
         let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
@@ -4086,9 +3006,7 @@ mod tests {
         );
     }
 
-    /// The two checks a bounded settle is held to, told apart: the crowded
-    /// program stands past its scope's one column, then — its extent claimed —
-    /// still has intruders, and settled has neither.
+    /// The crowded program first overflows its volume, then (extent claimed) still has intruders.
     #[test]
     fn blocked_tells_the_volume_from_room() {
         let crowded = crowded_program();
@@ -4101,15 +3019,7 @@ mod tests {
         assert_eq!(settled.blocked(), None);
     }
 
-    /// A node the settle pushes back takes its consumers back
-    /// with it, so no edge runs against the flow afterwards.
-    ///
-    /// A `+` at the front, and a constant standing on its body, one column over
-    /// and one layer back from the call's address — X and Z tied, so it goes
-    /// out the back. A second `+` in the next column reads it, standing just
-    /// behind the constant's output and in front of where that output ends up.
-    /// The Output is moved out of the way first: the root scope starts four
-    /// layers deep, and the consumer has to stand where it would otherwise be.
+    /// The constant is pushed back past its consumer; `Flow::Kept` must take the consumer along.
     #[test]
     fn settle_keeps_edges_forward() {
         let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
@@ -4187,12 +3097,7 @@ mod tests {
         );
     }
 
-    /// Declaring a type is an edit like any other — it
-    /// reaches a node one scope down from where it is asked, and it leaves the
-    /// tree it was asked of as it was.
-    ///
-    /// A Pattern is asked for from the outermost tree, which holds it only
-    /// through the root scope, so the write has to descend to it.
+    /// Retyping a Pattern one scope down returns a new tree and leaves the old one unchanged.
     #[test]
     fn retyping_returns_a_new_tree() {
         let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();

@@ -33,9 +33,7 @@ impl Default for GridConfig {
 
 pub const GRID_SHADER_HANDLE: Handle<Shader> = uuid_handle!("47524944-4d41-4000-8000-000000000001");
 
-/// Maximum number of multi-cell node footprints that can suppress interior
-/// grid lines in a single grid mesh. Must match `MAX_FOOTPRINTS` in
-/// `assets/shaders/grid.wgsl`.
+/// Must match `MAX_FOOTPRINTS` in `assets/shaders/grid.wgsl`.
 pub const MAX_FOOTPRINTS: usize = 16;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -52,77 +50,43 @@ pub struct GridMaterial {
     pub fade_end: f32,
     #[uniform(0)]
     pub line_thickness: f32,
-    /// Plane coordinates of the surface's own outline, min corner. The outline
-    /// is drawn whenever `border_min < border_max` on both axes — an empty rect
-    /// draws none.
+    /// Outline min corner in plane coordinates; an empty rect draws no outline.
     #[uniform(0)]
     pub border_min: Vec2,
-    /// Plane coordinates of the surface's own outline, max corner.
+    /// Outline max corner in plane coordinates.
     #[uniform(0)]
     pub border_max: Vec2,
-    /// The outline's colour while `border_active` is on.
     #[uniform(0)]
     pub border_color: LinearRgba,
     /// 1.0 = outline in `border_color`, 0.0 = in `line_color`.
     #[uniform(0)]
     pub border_active: f32,
-    /// Multiplier over the normal line width for the border.
+    /// Multiplier over `line_thickness` for the border.
     #[uniform(0)]
     pub border_thickness: f32,
-    /// Number of active entries in `footprints` (0..=MAX_FOOTPRINTS).
+    /// Active entries in `footprints` (0..=MAX_FOOTPRINTS).
     #[uniform(0)]
     pub footprint_count: u32,
-    /// 1.0 = draw the interior grid lines, 0.0 = only the bare plane (and its
-    /// outline, which `border_min`/`border_max` govern on their own).
+    /// 1.0 = draw interior grid lines; the outline is governed by `border_min`/`border_max`.
     #[uniform(0)]
     pub lines_active: f32,
-    /// World axes the plane's 2D grid coordinates are read along: a fragment
-    /// at world `p` sits at `(dot(p, axis_u), dot(p, axis_v))`. `X`/`Z` for a
-    /// horizontal plane, `X`/`Y` for a plane standing on the Z axis. Every
-    /// other 2D uniform here — hover, border, footprints — is in those same
-    /// coordinates. `w` is unused padding.
+    /// World axes defining the plane's 2D coordinates, which all other 2D uniforms use.
+    /// `w` is padding.
     #[uniform(0)]
     pub axis_u: Vec4,
     #[uniform(0)]
     pub axis_v: Vec4,
-    /// The point the distance fade is measured from: the centre of the cell the
-    /// caret stands on, in world space. The one uniform here that is *not* in
-    /// the plane's own two coordinates — the fade needs all three axes, or it
-    /// would be blind to the one each surface stands on. `w` is unused padding.
+    /// World-space point the distance fade is measured from (the caret's cell). `w` is padding.
     #[uniform(0)]
     pub fog_origin: Vec4,
-    /// World-space footprints of multi-cell nodes: `xy = min.xz`, `zw =
-    /// max.xz`. Fragments whose neighbours across the nearest grid line all
-    /// lie inside the same footprint suppress that line.
+    /// Footprints of multi-cell nodes (`xy` = min, `zw` = max), inside which grid lines are hidden.
     #[uniform(0)]
     pub footprints: [Vec4; MAX_FOOTPRINTS],
 }
 
 impl GridMaterial {
-    /// The style every volume surface shares: the floor a volume stands on, the
-    /// back wall behind it, and the two Z faces closing it. `axis_u`/`axis_v`
-    /// orient the grid on the plane.
-    ///
-    /// `fade` is what survives of this volume at the distance it stands from the
-    /// caret's, as `lod::Lod::surface` grades it. It takes the alpha of both
-    /// colours and leaves the hues alone: a volume further off is the same
-    /// surface seen through more walls, not a differently coloured one.
-    ///
-    /// `tone` is the outward half of the grading, `lod::Lod::tone`: it scales
-    /// both colours toward black, so the volumes the caret has climbed out of
-    /// darken around the one it is in. Brightness only — the hue stays put for
-    /// the same reason `fade` leaves it alone.
-    ///
-    /// `fog_origin` is where the *other* fade hangs from — the smooth one the
-    /// shader runs on distance, as against the stepped one `fade` carries. It
-    /// is the caret's cell centre, and passing it rather than assuming the
-    /// origin is what lets the lit region travel with the work. Baked in here
-    /// because a caret move rebuilds the scene, the reading `lod` already
-    /// takes.
-    ///
-    /// Outline, lines and footprints all start off. `spawn_volume_surfaces`
-    /// gives every surface its outline and footprints to the floor;
-    /// `lines_active` and `border_active` follow the caret.
+    /// Shared style of every volume surface. `fade` scales alpha (`lod::Lod::surface`), `tone`
+    /// scales brightness (`lod::Lod::tone`). Outline, lines and footprints start off.
     pub fn scope_surface(
         axis_u: Vec3,
         axis_v: Vec3,
@@ -131,7 +95,6 @@ impl GridMaterial {
         fog_origin: Vec3,
     ) -> Self {
         Self {
-            // Neutral, like the background it is laid over.
             plane_color: LinearRgba::new(0.075 * tone, 0.075 * tone, 0.075 * tone, 0.55 * fade),
             line_color: LinearRgba::new(0.22 * tone, 0.22 * tone, 0.22 * tone, 0.4 * fade),
             spacing: crate::render::CELL,
@@ -185,33 +148,18 @@ impl Plugin for GridPlugin {
             "../assets/shaders/grid.wgsl",
             Shader::from_wgsl
         );
-        // `spawn_grid` is deliberately not registered — see its own note. The
-        // resource and the material plugin stay: every scope surface is a
-        // `GridMaterial`, and `GridConfig` is what a returning base grid would
-        // read.
+        // `spawn_grid` is not registered; scope surfaces frame each volume instead.
         app.init_resource::<GridConfig>()
             .add_plugins(MaterialPlugin::<GridMaterial>::default());
     }
 }
 
-/// Marker for the base (Y=0) grid so hover/click systems can skip it — the
-/// base grid is a passive visual hint, not an interactive surface.
-///
-/// Nothing wears it at the moment: the base grid is not spawned. Kept with
-/// `spawn_grid`, which is the only thing that ever put it on.
+/// Marker for the base (Y=0) grid, which hover/click systems skip.
 #[allow(dead_code)]
 #[derive(Component)]
 pub struct BaseGridEntity;
 
-/// The world-wide Y=0 grid, 400 cells on a side.
-///
-/// Not registered any more (see `GridPlugin::build`). The scope surfaces frame
-/// each volume themselves now — a floor, a back wall, and the graph's two Z
-/// faces — and a plane running out past all of them said nothing they do not
-/// say better, while lying under every one of them in the blend order.
-///
-/// Kept whole rather than deleted: it is a handful of lines, and wanting a
-/// ground back is the kind of thing that happens.
+/// The world-wide Y=0 grid, 400 cells on a side; unused but kept in case a ground plane returns.
 #[allow(dead_code)]
 fn spawn_grid(
     mut commands: Commands,
@@ -238,9 +186,6 @@ fn spawn_grid(
             lines_active: 1.0,
             axis_u: Vec3::X.extend(0.0),
             axis_v: Vec3::Z.extend(0.0),
-            // The world origin, which is what this grid's fade always hung
-            // from — a ground plane is not addressed by the caret, so it has
-            // nothing else to centre on.
             fog_origin: Vec4::ZERO,
             footprints: [Vec4::ZERO; MAX_FOOTPRINTS],
         })),

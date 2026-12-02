@@ -27,14 +27,11 @@ use bevy::{
 
 #[derive(Resource)]
 struct GraphState {
-    /// Root LayoutGraph. Contains exactly one Root node; the user-visible
-    /// scene lives in `layout_graph.sub_layouts[root_id]`. Reads/writes go
-    /// through `root_graph()` / `root_graph_mut()`.
+    /// Root LayoutGraph with exactly one Root node; the user-visible scene lives in
+    /// `sub_layouts[root_id]` (see `root_graph()`).
     layout_graph: layout::LayoutGraph,
     root_id: model::node::Id,
-    /// Shared id domains for the whole LayoutGraph tree. Threaded through every
-    /// `plus_*` builder so node and anchor ids stay globally unique across the
-    /// root, the program sub-layout, and all pattern sub-layouts.
+    /// Shared across the whole LayoutGraph tree so node and anchor ids stay globally unique.
     node_id_domain: common::IdDomain<model::node::Id>,
     anchor_id_domain: common::IdDomain<model::anchor::Id>,
     function_declarations: std::collections::HashMap<
@@ -55,22 +52,8 @@ impl GraphState {
             .unwrap()
     }
 
-    /// Recompute every node's cell shape from the current types and wiring,
-    /// then re-settle the layout.
-    ///
-    /// Shapes decide footprints and footprints decide displacement, so the two
-    /// always run in this order. Anchor heights depend on edges as well as on
-    /// declared types — a constraint-less input takes the height of whatever is
-    /// wired into it — which is why connecting, disconnecting and deleting all
-    /// have to come through here, not just moving and adding.
-    ///
-    /// `widening` says what the settle may do at the volume's far face, and
-    /// every caller has to answer it. See `layout::Widening`; the two wrappers
-    /// below are the two answers.
-    ///
-    /// `keep_flow` says whether the settle pushes consumers back behind what
-    /// they read (`layout::Flow`). The edge table it needs is the root's, the
-    /// one graph that records edges.
+    /// Recompute every node's cell shape from types and wiring, then re-settle the layout.
+    /// Anchor heights depend on edges, so connecting and deleting must come through here too.
     fn settle(&mut self, widening: layout::Widening, keep_flow: bool) {
         let flat = self.root_graph().flattened_graph();
         let edges = self.root_graph().graph.incoming_edge.clone();
@@ -85,59 +68,14 @@ impl GraphState {
             .settle_footprints(widening, flow);
     }
 
-    /// Settle for an edit that asked for room, and let the volume grow to hold
-    /// what came of it.
-    ///
-    /// Which is nearly every edit: building a node, opening a cell, a column, a
-    /// row or an arm row, declaring a type or typing a name that makes a node
-    /// bigger, wiring an edge that makes an anchor taller — and removing, which
-    /// asks for nothing but has to settle all the same, because a removal can
-    /// shrink an input that fed off what is gone.
-    ///
-    /// **The volume grows only here**, and only because one of those asked. A
-    /// node is as big as its type and its name make it, and the room it stands
-    /// in, along with the room whatever it displaced stands in, is part of
-    /// granting the request rather than a side effect of it. What is ruled out
-    /// is growth nobody asked for — which is the other wrapper's business.
-    ///
-    /// And it keeps the flow (`layout::Flow::Kept`): what the edit displaced
-    /// past a consumer takes the consumer back with it, rather than the edit
-    /// leaving an edge running backwards or being refused for a side effect.
+    /// Settle after an edit that asked for room: the volume may grow, and the flow is kept.
     fn resettle(&mut self) {
         self.settle(layout::Widening::Allowed, true);
         self.layout_graph = self.layout_graph.claiming_extent();
     }
 
-    /// Settle for an edit that may **not** widen the volume, keeping the result
-    /// only if it did not. `before` is the layout as it stood before the edit,
-    /// and it is what a refusal restores. Returns whether the edit survived.
-    ///
-    /// The shove is the only edit here, and the rule is the one
-    /// `clamp_to_volume` already stated for the caret: widening is an explicit
-    /// action, never a side effect of moving. `move_node_delta` holds that line
-    /// for the move itself, and this catches the two ways a move can still reach
-    /// the far face without ever stepping there — an arm stack that repacks
-    /// wider (a vertical shove of an arm is a change to the space above it), and
-    /// an intruder the cascade had nowhere to push. Either way the edit is a
-    /// plan that cannot be placed, so it is dropped whole and silently, exactly
-    /// as a plan reaching back through the origin already was.
-    ///
-    /// The third reason to drop it is the Z order. Kap. 3.2.1 has a consumer
-    /// stand behind every producer it reads, and the shove is the one edit
-    /// that could bring it in front: the move itself, the cascade it sets off,
-    /// or the settle after both. So the result may not hold an edge running
-    /// backwards that the layout before it did not (`backward_edges`) —
-    /// *no worse*, rather than *clean*, for the reason given there.
-    ///
-    /// Unless `force`d. A forced shove settles with `Flow::Kept`, so a consumer
-    /// the shove overtook goes back behind it rather than the shove being
-    /// refused — and it is still held to *no worse*, which it fails only where
-    /// the volume has no room left for the consumers. The other two reasons
-    /// hold for it as they do for any shove.
-    ///
-    /// The reason is returned so the caller can tell the one refusal a second
-    /// press gets past (`Refusal::Flow`) from the ones it does not, and so a
-    /// notice can name the others (`layout::Blocked`, `Notices`).
+    /// Settle a shove that may neither widen the volume nor add backward edges (unless
+    /// `force`d, which keeps the flow instead); otherwise restores `before` and returns why.
     fn resettle_bounded(
         &mut self,
         before: layout::LayoutGraph,
@@ -157,11 +95,6 @@ impl GraphState {
         if blocked.is_none() && forward {
             return Ok(());
         }
-        // The screen says why — a notice by name, or for the Z order the key
-        // bar offering the press that forces it — and the log keeps the line
-        // it always had. On screen a refusal and a bug used to read exactly
-        // alike, nothing happened, and this was the one place that told them
-        // apart; it still is for whoever reads the log rather than the screen.
         debug!("shove refused: blocked={blocked:?}, edges_forward={forward}, forced={force}");
         self.layout_graph = before;
         Err(match blocked {
@@ -182,8 +115,7 @@ impl Default for GraphState {
             anchor_id_domain,
             function_declarations: model::function_declaration::catalogue(),
         };
-        // The initial scene already has an Output; give it a real shape rather
-        // than the placeholder, so the first grid and caret resolve correctly.
+        // Give the initial Output a real shape so the first grid and caret resolve.
         state.resettle();
         state
     }
@@ -211,89 +143,40 @@ pub struct Edge {
     pub from_anchor: Entity,
     pub to_anchor: Entity,
     pub source_anchor_id: model::anchor::Id,
-    /// The anchor the edge arrives at. Its twin above named only where the
-    /// edge begins, which was enough while nothing asked *which* edge an
-    /// entity was — an edge is named by both of its ends, and a producer
-    /// feeding three consumers is three edges sharing a source.
     pub target_anchor_id: model::anchor::Id,
 }
 
-/// One strand of an edge: the run of a single type from one anchor's row to
-/// the row that accepts it at the other.
-///
-/// A strand is what a hop follows, so it has to be findable by the two things
-/// a hop names — which row it leaves and which row it lands on. Both are
-/// recorded here rather than re-derived, because the row a strand lands on is
-/// the answer to a subsumption question (see `spawn_edge_strands`), and asking
-/// it twice in two places is asking for the two answers to drift.
+/// One strand of an edge: the run of a single type from a source row to the target
+/// row that accepts it.
 #[derive(Component)]
 pub struct EdgeStrand {
-    /// Row of the edge's source anchor this strand leaves from.
     pub source_row: usize,
-    /// Row of the target anchor it lands on — `None` for a strand no row there
-    /// accepts, which stops short of the anchor and lands on nothing, so no
-    /// hop from the target's side can be reaching along it.
+    /// `None` for a strand no target row accepts.
     pub target_row: Option<usize>,
-    /// The colour it wears when nothing is reaching for it.
-    ///
-    /// Kept rather than looked up again: the hop paints over it and has to put
-    /// it back, and by then the inferer may be answering something else about
-    /// a graph that has moved on. What is restored is what was drawn.
+    /// The colour drawn when nothing is reaching for it; restored after a hop highlight.
     pub color: LinearRgba,
 }
 
-/// The root of the edge the editor is proposing, as against the ones the graph
-/// holds.
-///
-/// A kind of its own rather than an `Edge`, because what the entity says is
-/// different: `Edge` names the two anchor entities it joins and means "the
-/// graph has this". A draft has no place in the graph yet, and the whole point
-/// of drawing it is that it can still be walked away from.
+/// Root of the edge the editor is proposing, not yet part of the graph.
 #[derive(Component)]
 pub struct DraftEdge;
 
 /// What is aiming a draft edge.
-///
-/// The two ways differ in exactly one thing — what moves the target — so
-/// everything else about a draft is shared between them, down to the rule that
-/// says which anchors it may reach and the one door it is committed through.
 #[derive(Clone, Copy)]
 pub enum DraftAim {
     /// The pointer aims it, by snapping to the nearest candidate on screen.
     Pointer,
-    /// The caret aims it, by stepping from one candidate to the next — and by
-    /// standing on it, because the caret *is* the far end while one is being
-    /// aimed. `caret_before` is the cell it left to go there, which a cancel
-    /// puts it back on: an aim that was thought better of should leave no
-    /// trace, and where the caret was standing is part of that.
-    ///
-    /// A commit does not use it. The anchor the edge began at may have been
-    /// pushed along by the re-settle the new edge causes, and the caret goes
-    /// back to the *anchor*, not to the cell the anchor used to be on.
+    /// The caret aims it by stepping between candidates; `caret_before` is restored on cancel.
     Caret { caret_before: IVec3 },
 }
 
-/// An edge that is being drawn and has not been made.
-///
-/// Deliberately holds no `Entity`: `clear_scene` despawns and respawns every
-/// `SceneEntity` on each rebuild, so an entity captured when the draft began is
-/// stale the moment anything sets `NeedsRebuild`. Anchor identity is tracked by
-/// `model::anchor::Id`, which survives rebuilds — and so is the target, for the
-/// same reason. Neither end holds a world position either: those go stale
-/// across a rebuild too, and the draw pass has them to hand anyway.
+/// An edge being drawn but not yet made.
+/// Holds no `Entity` or world position: both go stale on every scene rebuild.
 pub struct EdgeDraft {
     pub source_anchor_id: model::anchor::Id,
-    /// `true` if the draft began at an `EAnchor::Output`. Lets the candidate
-    /// rule refuse same-kind pairs and lets the commit store the edge in the
-    /// canonical output → input direction without a graph lookup.
+    /// `true` if the draft began at an output anchor.
     pub source_is_output: bool,
-    /// Every global cell the source anchor stands on.
-    ///
-    /// The pointer has to leave them before anything is proposed, and a release
-    /// back inside them is what cancels — one rule stated once, since a draft
-    /// aimed at nothing is a draft with nothing to commit. All of them and not
-    /// just the first: an anchor is as tall as its type has rows, and letting
-    /// go on its second row is letting go on the anchor.
+    /// Every cell the source anchor stands on; releasing inside them cancels.
     pub source_cells: Vec<IVec3>,
     pub target_anchor_id: Option<model::anchor::Id>,
     pub aim: DraftAim,
@@ -305,9 +188,6 @@ pub struct DraftState {
 }
 
 impl DraftState {
-    /// Whether the pointer is the one aiming. The camera asks, because a drag
-    /// with the mouse is what must not also orbit — a draft the keyboard is
-    /// aiming leaves the mouse free.
     pub fn pointer_active(&self) -> bool {
         matches!(
             self.active,
@@ -318,8 +198,6 @@ impl DraftState {
         )
     }
 
-    /// The cell a cancelled caret draft puts the caret back on, if it is a
-    /// caret draft that is standing.
     pub fn caret_before(&self) -> Option<IVec3> {
         match self.active.as_ref()?.aim {
             DraftAim::Caret { caret_before } => Some(caret_before),
@@ -327,8 +205,7 @@ impl DraftState {
         }
     }
 
-    /// The edge the draft stands for, in the direction edges are stored.
-    /// `None` while it is aimed at nothing.
+    /// The edge in stored (output → input) direction; `None` while aimed at nothing.
     pub fn wiring(&self) -> Option<(model::anchor::Id, model::anchor::Id)> {
         let draft = self.active.as_ref()?;
         let target = draft.target_anchor_id.clone()?;
@@ -340,42 +217,23 @@ impl DraftState {
     }
 }
 
-/// The edge the caret is reaching along, while `Alt` is held.
-///
-/// A draft aims at an edge that is not there; this aims at one that is. The
-/// two are separate for that reason alone — nothing here is ever committed,
-/// and nothing here touches the graph. `Alt` is a way of *reading* the
-/// wiring: what it draws is a promise about where the next keystroke would
-/// land, and letting go of the key takes the promise back without having
-/// changed anything.
-///
-/// Anchor ids and no entity and no world position, for the reason `EdgeDraft`
-/// gives: `clear_scene` makes every entity stale on the next rebuild, while an
-/// anchor id survives one.
-///
-/// It is cleared whenever `Alt` lifts or the caret comes to rest somewhere
-/// else, so the grip is always on what the caret is standing on *now*.
+/// The existing edge the caret is reaching along while `Alt` is held; never touches the graph.
 #[derive(Resource, Default)]
 struct EdgeHop {
     /// The anchor the caret stands on — where the reach begins.
     from: Option<model::anchor::Id>,
-    /// The row of `from` the caret stands on, and with it the type the reach
-    /// follows: a hop lands on the row at the far end that admits this one.
+    /// Row of `from` the caret stands on; fixes the type the reach follows.
     row: usize,
-    /// The far end of the edge currently picked out of however many leave
-    /// `from`. `None` where `from` carries no edge at all.
+    /// The far end of the edge currently picked; `None` where `from` has no edge.
     to: Option<model::anchor::Id>,
 }
 
 impl EdgeHop {
-    /// The grip, if one is held.
     fn held(&self) -> Option<(&model::anchor::Id, &model::anchor::Id)> {
         Some((self.from.as_ref()?, self.to.as_ref()?))
     }
 
-    /// Let go. Not `Default::default()` spelled out: a release has to leave
-    /// `row` at rest too, and a field added later should be caught by the
-    /// compiler here rather than quietly keep its value across a release.
+    /// Let go. Spelled out so a field added later is a compile error here.
     fn release(&mut self) {
         *self = Self {
             from: None,
@@ -385,50 +243,24 @@ impl EdgeHop {
     }
 }
 
-/// Marker for graph node mesh entities (so we can despawn them on rebuild).
+/// Marker for graph node mesh entities.
 #[derive(Component)]
 struct NodeEntity {
     node_id: model::node::Id,
 }
 
-/// Marker for the grid surfaces of one scope's volume — all four of them: the
-/// floor, the back wall and the two Z faces.
-///
-/// It used to carry the offset and bounds a raycast hit was mapped back
-/// through. Picking reads `PickIndex` now, which is written where the mesh is,
-/// so the only thing left to say is *which* scope a surface belongs to — and
-/// the one reader of that is `update_grid_material`, dressing the caret's own
-/// volume differently from every other (`SurfaceFocus`).
+/// Marker for the grid surfaces (floor, back wall, two Z faces) of one scope's volume.
 #[derive(Component, Clone)]
 struct ScopeGridEntity {
-    /// Owner path from the root graph down to this graph's LayoutGraph.
-    /// Empty = the root graph itself; each further element names a Pattern.
+    /// Owner path from the root graph; empty = root, each element names a Pattern.
     context: Vec<model::node::Id>,
 }
 
-/// Flag resource that signals the scene needs rebuilding.
 #[derive(Resource, Default)]
 struct NeedsRebuild(bool);
 
-/// Editor mode, vim style. NORMAL navigates the caret through the volume the
-/// graph already occupies; INSERT freezes the caret and turns `Space`,
-/// `Return` and `Shift+Return` into the inserts that make room inside it,
-/// while every other key writes a node kind's name into `InsertPrompt`.
-/// EVALUATE is NORMAL with the edits taken away and a run put in their place:
-/// the caret walks as it does in NORMAL, and `Ctrl`, which shoves a node there,
-/// moves the run along here.
-///
-/// **The resource never holds `Evaluate`.** A run is `EvalPhase::Running`, and
-/// that phase is entered and left in a dozen places — the values modal, a
-/// failed step, the `■`, a run to the end. A second copy of the same fact kept
-/// beside it would have to be written at every one of them, and would drift
-/// at the first one forgotten. So EVALUATE is derived, the way `exploring` is:
-/// `mode_now` reads the phase and answers with it, and every reader that is
-/// about the *keys* or the *control* — the table's context, the bar, the
-/// control on the bottom edge — asks `mode_now` rather than the resource.
-/// What the resource keeps during a run is NORMAL, which is the mode a run
-/// ends in: `yield_insert_to_run` sees to it that a run started from INSERT
-/// leaves INSERT first.
+/// Editor mode, vim style. The resource never holds `Evaluate`: that is derived from
+/// `EvalPhase::Running` by `mode_now`.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 enum EditorMode {
     #[default]
@@ -437,13 +269,7 @@ enum EditorMode {
     Evaluate,
 }
 
-/// The mode the keyboard and the mode control answer to: EVALUATE while a run
-/// is on screen, the stored editing mode otherwise. See `EditorMode`.
-///
-/// Only `Running`, not every phase that is not `Idle`. The values modal and
-/// the error modal are on the way into a run or out of one, and while either
-/// stands it owns the keyboard outright (`keyboard_captured`) — there is no
-/// mode to be in until it is answered.
+/// EVALUATE while a run is on screen, the stored editing mode otherwise.
 fn mode_now(mode: EditorMode, eval: &EvalState) -> EditorMode {
     if matches!(eval.phase, EvalPhase::Running { .. }) {
         EditorMode::Evaluate
@@ -452,21 +278,10 @@ fn mode_now(mode: EditorMode, eval: &EvalState) -> EditorMode {
     }
 }
 
-/// Everything the editor draws about itself is off, and what is left standing
-/// is the program. It takes no picture of its own — the screen is simply clear
-/// for whatever does.
-///
-/// It ends at the first sign of life, and the input that ends it also does
-/// whatever it normally would: leaving is not an act of its own, it is what
-/// *using the editor again* means.
+/// Screenshot mode: everything the editor draws about itself is hidden; any input ends it.
 #[derive(Resource, Default)]
 struct ScreenshotMode {
-    /// `None` while it is off; otherwise when it was entered.
-    ///
-    /// The time is kept rather than a bare flag because of how it is entered:
-    /// with the mouse, on a button. Without a moment's grace the very movement
-    /// that carries the hand off that button would end it again, and the mode
-    /// would be unreachable by the one gesture that reaches it.
+    /// `None` while off; otherwise when it was entered (for the input grace period).
     entered_at: Option<f32>,
 }
 
@@ -475,42 +290,17 @@ impl ScreenshotMode {
         self.entered_at.is_some()
     }
 
-    /// Whether input should be listened to yet.
     fn listening(&self, now: f32) -> bool {
         self.entered_at
             .is_some_and(|entered| now - entered >= SCREENSHOT_GRACE_SECONDS)
     }
 }
 
-/// How long the screenshot mode ignores input after being entered. Long enough
-/// for a hand to leave the mouse, short enough that nobody waits for it.
+/// How long screenshot mode ignores input after being entered.
 const SCREENSHOT_GRACE_SECONDS: f32 = 0.5;
 
 /// What has been typed in INSERT so far, and which suggestion it stands on.
-/// One resource for every prompt — the one that creates and the one that edits
-/// whichever property the caret's cell names — because the caret decides which
-/// of them is live, so no two can be live at once and a second resource would
-/// only add the question of which one to believe.
-///
-/// Deliberately **not** a `TextInput`: a focused text field makes
-/// `keyboard_captured` true, and that is what gives `Space`, `Return` and
-/// `Escape` their INSERT meanings. A field here would turn `Space` into a
-/// blank and `Escape` into a mere unfocus — the three behaviours that have to
-/// survive. So it grows the parts of a text field that are worth having
-/// instead: `cursor` is a byte offset into `text`, and `Left`/`Right`/`Home`/
-/// `End`/`Delete` move and edit at it. They are affordable because the list
-/// only ever claimed `Up`/`Down`, and they are *needed* because the prompt now
-/// opens on the value that is already there — without a cursor, correcting one
-/// character of `charAt` would mean deleting back to it.
-///
-/// `selected` indexes the *candidate* list — not the window of it that fits on
-/// screen, which is derived from `selected` rather than the other way round —
-/// and is re-clamped on every rebuild rather than trusted.
-///
-/// It is an `Option` because "no row is the answer yet" is a state the prompt
-/// really has, and one the list has to show: while nothing is typed on a
-/// *create* prompt, `Return` still means the editor's newline, so a highlight
-/// standing there would promise a commit the key does not perform.
+/// Not a `TextInput`: a focused field would capture `Space`, `Return` and `Escape`.
 #[derive(Resource, Default)]
 struct InsertPrompt {
     text: String,
@@ -526,9 +316,7 @@ impl InsertPrompt {
         self.selected = None;
     }
 
-    /// Replace the text wholesale and put the cursor behind it — what opening
-    /// the prompt on an existing value does. The caller sets `selected`, which
-    /// depends on candidates this type knows nothing about.
+    /// Replace the text and put the cursor at its end; the caller sets `selected`.
     fn set_text(&mut self, text: String) {
         self.cursor = text.len();
         self.text = text;
@@ -539,8 +327,7 @@ impl InsertPrompt {
         self.cursor += s.len();
     }
 
-    /// Byte offset of the character boundary one step before the cursor, and
-    /// one step after it. `None` at the respective end.
+    /// Byte offset of the previous (next) character boundary; `None` at the respective end.
     fn prev_boundary(&self) -> Option<usize> {
         self.text[..self.cursor]
             .char_indices()
@@ -556,25 +343,7 @@ impl InsertPrompt {
     }
 }
 
-/// The node kinds a user action can create. `ENode` has more variants, but
-/// `Root`, `Output` and `BranchInput` only ever come into being as part of
-/// something else, so they are not offered.
-///
-/// Two of them carry what makes them themselves, because the prompt offers one
-/// row per possible answer rather than one row per kind: a `FunctionCall`
-/// names the function it will call, a `Constant` the value it will hold.
-///
-/// The constant carries a `TypeChoice` and the raw literal rather than a
-/// finished `model::r#type::EType` for two reasons. That type has no
-/// `PartialEq`, which `Suggestion`'s fingerprint needs — and deriving one
-/// would be worse than the missing derive: an `EType` is a type *plus* an
-/// optional literal, so `==` on it answers neither "same type"
-/// (`Int{Some("1")} != Int{Some("01")}`) nor "same value" (`Int{None}` twice).
-/// The pair is also what `PromptAction::SetType` carries, for the same reason
-/// and into the same `make_etype`.
-///
-/// All of that costs `Copy` — neither `FunctionDeclarationId` nor `String`
-/// derives it — so the kind travels by reference from here on.
+/// The node kinds a user action can create.
 #[derive(Clone, PartialEq, Eq)]
 enum AddKind {
     Constant(TypeChoice, Option<String>),
@@ -586,21 +355,8 @@ enum AddKind {
     Tunnel,
 }
 
-/// The kinds that name themselves, in list order, each under its `ENode`
-/// variant's name — the vocabulary the thesis uses, not a UI phrase like
-/// "Add Match".
-///
-/// Two are missing because they have no name of their own. A function call is
-/// listed once per declared function, under that function's name; a constant
-/// is whatever literal was typed. A constant with no value would in any case
-/// be a node that cannot be evaluated — `eval_value_for_type` refuses it — and
-/// that the editor cannot empty again, so the prompt no longer offers one.
-///
-/// The kinds stand ahead of the functions, and that is what keeps one
-/// keystroke enough for them: the letters are not unique — `m` also reaches
-/// `mod`, `max` and `min` — but a typed letter puts the highlight on the first
-/// committable row, so `m` still settles on `Match`. (The *empty* prompt
-/// highlights nothing at all; the letter is what starts the list answering.)
+/// The kinds that name themselves, in list order; function calls and constants are
+/// listed separately.
 const NODE_KINDS: [(AddKind, &str); 5] = [
     (AddKind::Input, "Input"),
     (AddKind::Match, "Match"),
@@ -609,62 +365,28 @@ const NODE_KINDS: [(AddKind, &str); 5] = [
     (AddKind::Tunnel, "Tunnel"),
 ];
 
-/// The three values that are written as a word instead of as a shape. They are
-/// ordinary prefix-filtered rows, not literals read off the text: `true` is
-/// typed letter by letter the way `TypeCast` is, and nothing about `t`, `r`,
-/// `u`, `e` announces a value the way a digit or a quote does.
-///
-/// `none` carries no value because it *has* none — `EType::None` has no
-/// payload, and `make_etype` would drop one anyway.
+/// The three values written as a word rather than as a literal shape.
 const LITERAL_KEYWORDS: [(&str, TypeChoice, Option<&str>); 3] = [
     ("true", TypeChoice::Bool, Some("true")),
     ("false", TypeChoice::Bool, Some("false")),
     (model::r#type::NONE_LITERAL, TypeChoice::None, None),
 ];
 
-/// What committing a prompt row does. The prompt is one widget with as many
-/// jobs as there are editable cells, because INSERT means whatever the caret's
-/// cell is: on a free cell it builds a node, on a property cell it changes that
-/// property.
-///
-/// One type rather than one prompt per job is what keeps the rest small — the
-/// typing, the highlight, the window and the click path never learn which job
-/// is on. Which node each setter acts on comes from the caret, not from the
-/// row, for the same reason `Create` does: a row can never point at something
-/// that has moved on since it was drawn.
+/// What committing a prompt row does; the target node always comes from the caret.
 #[derive(Clone, PartialEq, Eq)]
 enum PromptAction {
     Create(AddKind),
     SetName(String),
-    /// A type and, where it is a literal, that literal's text. One action for
-    /// four properties — an Input's declared type (never a literal), a
-    /// Constant's value (always one, bar `none`), a TypeCast's target and a
-    /// Pattern's arm — because all four are the same question asked of
-    /// different cells.
+    /// A type and, for a literal, its text (Input type, Constant value, TypeCast target,
+    /// Pattern arm).
     SetType(TypeChoice, Option<String>),
 }
 
-/// A node the prompt has built whose one mandatory property has not been given
-/// yet.
-///
-/// It stands in the graph while it is being answered, so what is being built
-/// can be seen — but it is not finished, and Escape unmakes it rather than
-/// leaving behind a placeholder nobody chose. Five kinds need this: a
-/// `TypeCast`, a `Pattern`, a `Match`, an `Input` and a `Tunnel`, whose
-/// property is not part of the name that was typed to create it. A `Constant`
-/// carries its literal and a `FunctionCall` its function already, so both
-/// arrive finished.
-///
-/// An Input's *name* is not that property — it may be empty, and an Input is
-/// told apart by its index. Its declared type is, and a Tunnel's is for the
-/// same reason: every value that arrives at one from outside has to be a value
-/// of something, so neither may stand there declaring nothing.
+/// A node built by the prompt whose one mandatory property is still unanswered;
+/// Escape removes it.
 #[derive(Clone, PartialEq, Eq)]
 struct PendingEdit {
-    /// Removed whole on Escape. For a Match this is its one `Pattern`, not the
-    /// Match: `minus_node` takes a parent Match with its last Pattern, so
-    /// naming the Pattern removes both — and the Pattern is what the caret
-    /// stands on anyway.
+    /// Removed whole on Escape. For a Match this is its Pattern; removing it takes the Match too.
     node: model::node::Id,
     /// Where the caret goes back to, so a cancelled insert leaves no trace.
     caret_before: IVec3,
@@ -682,14 +404,8 @@ enum Inserted {
     Pending(PendingEdit),
 }
 
-/// One row of the INSERT prompt: what it would do, what it is called, and the
-/// muted right column that tells `charAt` from `concat` before the node
-/// exists.
-///
-/// It owns its strings instead of borrowing the catalogue on purpose: the list
-/// is built from a `&GraphState` and the picked row then goes to
-/// `apply_prompt_action(&mut state, …)`, which a borrowed declaration in here
-/// would keep from compiling.
+/// One row of the INSERT prompt. Owns its strings so the picked row can be applied
+/// with `&mut GraphState`.
 #[derive(Clone, PartialEq, Eq)]
 struct Suggestion {
     action: PromptAction,
@@ -700,47 +416,28 @@ struct Suggestion {
     allowed: bool,
 }
 
-/// Marker for any spawned scene entity (cleaned on rebuild).
+/// Marker for any spawned scene entity (despawned on rebuild).
 #[derive(Component)]
 struct SceneEntity;
 
-/// Asset ids `clear_scene` must leave where they are.
-///
-/// The rebuild wipes `Assets<Mesh>` and `Assets<StandardMaterial>` whole rather
-/// than tracking what the scene put in them. That is what makes it cheap, and
-/// it is also what makes it total: `Assets::remove` does not care that a live
-/// handle still points at the asset, so anything drawn from outside the
-/// rebuild's reach simply stops being drawn on the first keystroke, silently.
-///
-/// Anything that has to survive *between* rebuilds says so here. The pointer's
-/// caret is the first thing that does; there is no reason it should be the
-/// last, which is why this names ids rather than naming the caret.
+/// Asset ids `clear_scene` must not remove; the rebuild otherwise wipes all meshes
+/// and materials.
 #[derive(Resource, Default)]
 struct PersistentAssets {
     meshes: std::collections::HashSet<AssetId<Mesh>>,
     materials: std::collections::HashSet<AssetId<StandardMaterial>>,
 }
 
-/// The outline standing on the cell the pointer is on, as against the one
-/// standing on the cell the caret is on.
-///
-/// A single entity with the twelve edges as children, spawned once and moved,
-/// rather than rebuilt the way every other scene entity is. Hover follows the
-/// mouse, and a rebuild per cell crossed would be a full teardown of the scene
-/// several times a second.
+/// The outline on the cell the pointer hovers; spawned once and moved, not rebuilt.
 #[derive(Component)]
 struct HoverCaret;
 
-//Buttons
-/// Asks for a fresh graph. What it opens is the confirmation, not the reset —
-/// the reset itself is the only editor action that cannot be undone, so it is
-/// never one click away.
+// Buttons
+/// Asks for a fresh graph; opens the confirmation, not the reset.
 #[derive(Component)]
 struct NewButton;
 
-/// Opens the list of examples. Like New, what it opens is a modal and not the
-/// replacement: loading an example discards the graph on screen just as a New
-/// does, so it is never one click away either.
+/// Opens the list of examples.
 #[derive(Component)]
 struct ExamplesButton;
 
@@ -748,84 +445,37 @@ struct ExamplesButton;
 #[derive(Component)]
 struct ExampleOption(usize);
 
-/// A clickable suggestion row, so the mouse path into INSERT does not dead-end
-/// at a keyboard-only list.
+/// A clickable suggestion row.
 #[derive(Component)]
 struct InsertPromptOption(PromptAction);
 
-/// Marker for everything the editor draws about *itself* — buttons, panels, the
-/// HUD readouts — as opposed to what it draws about the program.
-///
-/// Carrying it is a standing offer to be taken off screen whenever the editor
-/// has nothing to say: while a modal owns the screen, and in screenshot mode,
-/// where the point is that only the program is left. One system writes their
-/// `display`, and a widget that manages its own must not also wear this — two
-/// writers flicker on the transition frame. For the same reason it goes on the
-/// container of a group rather than on each member.
+/// Marker for UI the editor draws about itself; hidden under modals and in screenshot mode.
+/// Goes on a group's container; a widget that manages its own `display` must not wear it.
 #[derive(Component)]
 struct EditorChrome;
 
-/// Stores the currently selected grid position and hover state.
-///
-/// Selection is a **global** grid address (always some), not a node. A node is
-/// considered selected iff its layout position, lifted into global
-/// coordinates, rounds to `selected_pos`.
-///
-/// There is deliberately no editing-context field. The caret address alone
-/// decides what editing acts on: `GraphState::scope_of_caret` resolves it to the
-/// innermost scope whose volume contains it. A caret inside a Match branch
-/// volume therefore always refers to that branch, never to the enclosing
-/// parent.
+/// The caret's global grid address and the pointer's hover state.
 #[derive(Resource)]
 struct PickState {
-    /// Currently selected grid cell, as a global address. Never negative,
-    /// and never outside the graph volume — see `LayoutGraph::clamp_to_volume`.
+    /// Never negative and never outside the graph volume.
     selected_pos: IVec3,
-    /// Every cell the pointer's ray crosses inside a drawn volume, front to
-    /// back, the empty ones included. Rebuilt each frame, and empty while the
-    /// pointer is over UI, under a modal, or off the graph altogether.
+    /// Every cell the pointer's ray crosses inside a drawn volume, front to back, empties included.
     candidates: Vec<PickCandidate>,
-    /// The frontmost candidate something was actually drawn on — what the
-    /// pointer means before the wheel has been asked anything.
-    ///
-    /// `None` where the ray crosses nothing but empty cells, and then the
-    /// pointer means nothing: an empty cell stays reachable, but only by asking
-    /// for it.
+    /// The frontmost candidate with something drawn on it; `None` if the ray hits only empty cells.
     default_index: Option<usize>,
-    /// How far the wheel has stepped back from the default.
-    ///
-    /// Any movement of the cursor puts it back to zero. A step is an answer to
-    /// the picture that was standing when it was made, and moving the mouse
-    /// makes a different picture.
+    /// How far the wheel has stepped back from the default; reset by any cursor movement.
     wheel_offset: i32,
-    /// Cursor position at the last left-mouse press. Used to distinguish
-    /// click vs drag — a release within `CLICK_MOVE_THRESHOLD` of this
-    /// counts as a click and updates the selection; further movement is
-    /// treated as a drag and leaves selection untouched.
+    /// Cursor position at the last left press; a release within `CLICK_MOVE_THRESHOLD`
+    /// counts as a click, further movement as a drag.
     press_cursor: Option<Vec2>,
-    /// True if the last left-mouse press landed on a `Button` UI element.
-    /// The release-time grid selection is suppressed in that case so
-    /// clicking a dropdown/text-input/checkbox doesn't move the selection
-    /// to whatever grid cell the ray passes through behind the panel.
+    /// The last left press landed on a UI `Button`, so the release must not move the selection.
     press_over_ui: bool,
-    /// A shove that was put back for the Z order alone, waiting for the same
-    /// key once more to go through by force. See `ArmedShove`.
-    ///
-    /// Here rather than a resource of its own because it is the caret's: a
-    /// pending act on the node the caret stands on, which `keymap::context`
-    /// has to see to offer the second press, and which every system that
-    /// builds a context already reads this resource for.
+    /// A shove refused for the Z order alone, waiting for the same key once more to force it.
     armed_shove: Option<ArmedShove>,
 }
 
-/// A shove refused only because it would have turned an edge backwards in Z
-/// (`Refusal::Flow`), and the one key that forces it through.
-///
-/// It stands for the next key and nothing later: the same shove — the same
-/// node, the same direction — forces it, anything else lets go of it
-/// (`handle_arrow_keys` for the six directions, `disarm_shove` for every other
-/// key). A refusal the user had to remember across other keystrokes would be a
-/// mode nobody sees.
+/// A shove refused only because it would have turned an edge backwards in Z, and the
+/// one key that forces it. Any other key lets go of it.
 #[derive(Clone, PartialEq, Eq)]
 struct ArmedShove {
     node_id: model::node::Id,
@@ -835,12 +485,9 @@ struct ArmedShove {
 /// Why `GraphState::resettle_bounded` put a shove back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Refusal {
-    /// It needed room the volume does not have: its settle reached the far
-    /// face, or left an intruder with nowhere to go. No press gets past this,
-    /// and a notice says which of the two it was (`Notices`).
+    /// It needed room the volume does not have; no press gets past this.
     Blocked(layout::Blocked),
-    /// It would have turned an edge backwards in Z. A forced shove pushes the
-    /// consumers back instead.
+    /// It would have turned an edge backwards in Z; a forced shove pushes the consumers back.
     Flow,
 }
 
@@ -866,21 +513,14 @@ impl Default for PickState {
 }
 
 impl PickState {
-    /// Forget what the pointer was on. Not the same as pointing at nothing —
-    /// the wheel's step goes too, because the list it was counting into is
-    /// gone.
+    /// Forget what the pointer was on, including the wheel's step.
     fn forget_candidates(&mut self) {
         self.candidates.clear();
         self.default_index = None;
         self.wheel_offset = 0;
     }
 
-    /// Hold the wheel's step inside the list it is counting into.
-    ///
-    /// Without this the offset runs on past the end while `active` quietly
-    /// clamps the index it derives — so five steps past the back face cost five
-    /// dead steps coming back, and the wheel reads as broken for exactly as
-    /// long as it took to overshoot.
+    /// Keep the wheel's step inside the candidate list, so overshooting costs no dead steps.
     fn clamp_wheel(&mut self) {
         if self.candidates.is_empty() {
             self.wheel_offset = 0;
@@ -891,21 +531,12 @@ impl PickState {
             Some(default) => self
                 .wheel_offset
                 .clamp(-(default as i32), last - default as i32),
-            // With no default, offset 0 means pointing at nothing and 1..=len
-            // steps in from the front — so one further than the list is long.
+            // With no default, 0 means pointing at nothing and 1..=len step in from the front.
             None => self.wheel_offset.clamp(0, last + 1),
         };
     }
 
-    /// The candidate the pointer is on: the default, stepped by the wheel.
-    ///
-    /// Clamped and never wrapped. The wheel is a linear gesture, and running
-    /// off the back face to reappear at the front reads as a fault rather than
-    /// as an answer.
-    ///
-    /// With no default — a ray crossing nothing but empty cells — the wheel
-    /// still steps in, from the front. Not asking then means not pointing at
-    /// anything, which is the honest reading of a ray through empty space.
+    /// The candidate the pointer is on: the default, stepped by the wheel (clamped, never wrapped).
     fn active(&self) -> Option<&PickCandidate> {
         if self.candidates.is_empty() {
             return None;
@@ -920,15 +551,7 @@ impl PickState {
     }
 }
 
-/// What the pointer finds standing on a cell.
-///
-/// Anchors are held apart from bodies rather than folded into the node they
-/// belong to. A press on an anchor cell opens an edge draft and a press on a
-/// body cell does not, so the two cannot be one answer.
-///
-/// `Empty` is a cell of a drawn volume that nothing claims. It is not a hit —
-/// nothing points at it by default — but the wheel reaches it, which is the
-/// whole reason it is in the list at all.
+/// What the pointer finds standing on a cell. `Empty` is not a hit, but the wheel reaches it.
 #[derive(Clone, PartialEq)]
 enum PickKind {
     Node(model::node::Id),
@@ -939,8 +562,7 @@ enum PickKind {
 }
 
 impl PickKind {
-    /// Whether something was drawn here. The default hover lands on the
-    /// frontmost of these, and the pointer icon follows the same line.
+    /// Whether something was drawn here; the default hover lands on the frontmost of these.
     fn is_hit(&self) -> bool {
         !matches!(self, PickKind::Empty)
     }
@@ -960,34 +582,15 @@ impl PickVolume {
 }
 
 /// What the last spawn pass actually put on screen, addressed by cell.
-///
-/// Built inside `spawn_graph_nodes` and nowhere else, out of the same
-/// `lod::Lod` and behind the same skips the spawning itself takes. That is the
-/// whole point: "drawn" and "addressable" stay one statement instead of two
-/// that have to be kept in step. The same reading the floor's Y already takes
-/// — derived where the mesh is built rather than carried beside it and left to
-/// drift.
-///
-/// Ids and never `Entity`s. A rebuild hands out fresh entities (see the note on
-/// `EdgeDraft`), and this index does not outlive a rebuild either: it is
-/// replaced by one, wholesale.
+/// Built only in `spawn_graph_nodes`, so "drawn" and "addressable" cannot drift apart.
 #[derive(Resource, Default)]
 struct PickIndex {
-    /// Global cell -> what stands on it. Anchors are written after nodes, so an
-    /// anchor cell of a node reads as the anchor — the reading
-    /// `anchor_at_caret` takes. That collision is a decision, not an accident
-    /// of `HashMap::insert`.
+    /// Anchors are written after nodes, so an anchor cell reads as the anchor.
     occupants: std::collections::HashMap<IVec3, PickKind>,
-    /// One per volume whose four surfaces were built. Presence *is* the whole
-    /// of "this volume can be pointed at" — no flag, because a flag would be a
-    /// second copy of `spawn_volume_surfaces`'s own condition, free to drift.
+    /// One per volume whose four surfaces were built.
     volumes: Vec<PickVolume>,
-    /// Volumes the grading left nothing of, or nothing but a closed box.
-    ///
-    /// Needed because they are *nested*: a sealed branch's cells still lie
-    /// inside its parent's bounds, and the parent is drawn. Without saying so
-    /// outright, the ray would report the inside of an opaque box as ordinary
-    /// empty cells of the scope around it.
+    /// Volumes graded to nothing or to a closed box; their cells must not read as the
+    /// parent's empty cells.
     blocked: Vec<PickVolume>,
 }
 
@@ -1000,12 +603,7 @@ impl PickIndex {
         })
     }
 
-    /// The innermost drawn volume holding `cell`, if one does.
-    ///
-    /// Innermost is smallest: scopes nest, so a volume standing inside another
-    /// is wholly contained by it, and the one with the fewest cells is the one
-    /// the address belongs to. The same answer `LayoutGraph::scope_at` reaches
-    /// by counting path depth, asked of what was drawn rather than of the graph.
+    /// The innermost (smallest) drawn volume holding `cell`.
     fn volume_at(&self, cell: IVec3) -> Option<&PickVolume> {
         self.volumes
             .iter()
@@ -1016,14 +614,11 @@ impl PickIndex {
             })
     }
 
-    /// True where `cell` lies in some volume that was drawn.
     fn is_drawn(&self, cell: IVec3) -> bool {
         self.volumes.iter().any(|v| v.contains(cell))
     }
 
-    /// True where `cell` is inside something opaque or absent. Suppresses tiles
-    /// as well as occupants: a floor tile coincident with the inside of a
-    /// closed box is behind that box from every direction there is.
+    /// True where `cell` is inside something opaque or absent; suppresses tiles and occupants.
     fn is_blocked(&self, cell: IVec3) -> bool {
         self.blocked.iter().any(|v| v.contains(cell))
     }
@@ -1036,13 +631,8 @@ struct CaretScope {
     local: IVec3,
 }
 
-/// The scope a walked node stands in, written the way every scope path is:
-/// relative to the root graph, empty at the program's own scope.
-///
-/// `LayoutGraph::walk_all` is started one level further out than that — at the
-/// shell holding the Root node — so its contexts carry the root id in front.
-/// Scope paths from `scope_at` do not, and the two have to be comparable or the
-/// level of detail would grade every volume against the wrong one.
+/// The scope a walked node stands in, relative to the root graph (`walk_all` contexts
+/// carry the root id in front; this strips it).
 fn scope_of_walk<'a>(state: &GraphState, context: &'a [model::node::Id]) -> &'a [model::node::Id] {
     match context.split_first() {
         Some((first, rest)) if *first == state.root_id => rest,
@@ -1051,25 +641,21 @@ fn scope_of_walk<'a>(state: &GraphState, context: &'a [model::node::Id]) -> &'a 
 }
 
 impl GraphState {
-    /// Resolve the caret to its owning scope. `None` when the caret sits
-    /// outside every scope volume — editing is then simply unavailable.
+    /// `None` when the caret sits outside every scope volume.
     fn scope_of_caret(&self, pick: &PickState) -> Option<CaretScope> {
         self.root_graph()
             .scope_at(pick.selected_pos)
             .map(|(path, local)| CaretScope { path, local })
     }
 
-    /// The LayoutGraph the caret addresses.
     fn caret_graph(&self, pick: &PickState) -> Option<(&layout::LayoutGraph, IVec3)> {
         let scope = self.scope_of_caret(pick)?;
         Some((self.root_graph().resolve_context(&scope.path), scope.local))
     }
 }
 
-/// The node the caret addresses and which of its cells. Purely mechanical —
-/// whether that cell *names* anything is `insert_target`'s question, and asking
-/// it in one place is what keeps the panel and INSERT mode from disagreeing
-/// about which cell edits what.
+/// The node the caret addresses and which of its cells; whether that cell names
+/// anything is `insert_target`'s question.
 fn addressed_cell(
     state: &GraphState,
     pick: &PickState,
@@ -1081,81 +667,37 @@ fn addressed_cell(
     Some((id, role))
 }
 
-/// Which property of a node one of its cells stands for: one variant per
-/// (kind, cell) pair, and none for a cell that names nothing.
-///
-/// This is the whole editing model. A cell names at most one property, so
-/// standing on it and choosing what to change are one act. The panel does show
-/// a node's other properties beside the addressed one, but only to read: which
-/// one an edit acts on is still the caret's answer and nothing else's.
+/// Which property of a node one of its cells stands for; none for a cell that names nothing.
 #[derive(Clone, PartialEq, Eq)]
 enum EditTarget {
-    /// Printed along the body, so the body is where it is typed.
     InputName,
-    /// Declared on the Input's first cell, in front of the name — the cell of
-    /// its own that every declared type gets, a TypeCast's and a Pattern's
-    /// included. It used to hang off the output anchor; an anchor is where an
-    /// edge begins and has no room for a second job.
+    /// Declared on the Input's first cell, in front of the name.
     InputType,
-    /// A Constant's body cell. The value *is* the node, so the type is not
-    /// carried separately — it is whatever the literal spells.
-    ///
-    /// Its output anchor used to answer for the literal too, saying the same
-    /// thing twice. Only the body says it now, and the anchor is free for the
-    /// edge that starts there.
+    /// A Constant's body cell; the type is whatever the literal spells.
     ConstantValue,
-    /// The cell between a TypeCast's two anchors: a base type to cast to, or a
-    /// literal to produce. Its anchors name nothing.
+    /// The cell between a TypeCast's two anchors: a base type or a literal to produce.
     CastType,
     /// The type a Pattern's arm matches, on the Pattern's one cell.
     PatternType,
-    /// The type a Tunnel lets through, on the cell between its two anchors —
-    /// the only one of the three that is a cell of the branch at all, its
-    /// input being outside the volume and its output an anchor like any other.
+    /// The type a Tunnel lets through, on the cell between its two anchors.
     TunnelType,
-    // A FunctionCall is deliberately absent. Which function a call calls is
-    // fixed when it is built: a different function has a different arity, so
-    // re-pointing a call is re-wiring it, and every edge into it would have to
-    // go somewhere. Rather than answer that, the question is not asked — the
-    // call is deleted and another built. Its body cells therefore name nothing.
+    // No FunctionCall: changing the function would change its arity, so its body cells
+    // name nothing; delete and rebuild instead.
 }
 
-/// What INSERT mode does at the caret. The mode is one key, but it means
-/// whatever the addressed cell is.
-///
-/// `Create` is what a cell that names nothing falls back to — an empty cell, a
-/// hole in a multi-column node. On an occupied cell that is already inert,
-/// because `kind_allowed` greys every row there; what it keeps alive is the
-/// room-makers, which are the reason to stand on such a cell.
+/// What INSERT mode does at the caret, depending on the addressed cell.
 #[derive(Clone, PartialEq, Eq)]
 enum InsertTarget {
     /// Build something: the prompt offers node kinds, functions and literals.
     Create,
-    /// Wire something: the caret stands on an anchor, and the one thing to do
-    /// there is to draw an edge from it.
-    ///
-    /// This is what `EditTarget`'s rule is the other half of. An anchor is
-    /// where an edge begins, so it cannot also be where a property is answered
-    /// — and having said that, it has to be where an edge *can* be begun, or
-    /// the rule would only have taken something away. The prompt offers no rows
-    /// here and the room-makers go dark: opening a cell behind an anchor is not
-    /// an answer to the question an anchor asks, and `Return` is needed for the
-    /// answer that is.
+    /// The caret stands on an anchor; the one thing to do there is draw an edge from it.
     Connect(model::anchor::Id),
     /// Change something that already stands there.
     Edit(model::node::Id, EditTarget),
 }
 
-/// Which property one cell of a node stands for.
-///
-/// Every row here names a `Body` or a `Name` cell, and none of them an anchor.
-/// That is the rule rather than how it happens to have come out: an anchor is
-/// where an edge begins, so it cannot also be where a property is answered, and
-/// a cell that names one property is what makes standing on it and choosing
-/// what to change the same act.
-///
-/// Out here rather than inside `insert_target` because the panel asks it of
-/// every cell a node has, not only of the one the caret stands on.
+/// Which property one cell of a node stands for. Never an anchor: anchors are where
+/// edges begin.
 fn edit_target_of(node: &model::node::ENode, role: &layout::CellRole) -> Option<EditTarget> {
     match (node, role) {
         (model::node::ENode::Input { .. }, layout::CellRole::Body) => Some(EditTarget::InputType),
@@ -1168,22 +710,12 @@ fn edit_target_of(node: &model::node::ENode, role: &layout::CellRole) -> Option<
             Some(EditTarget::PatternType)
         }
         (model::node::ENode::Tunnel { .. }, layout::CellRole::Body) => Some(EditTarget::TunnelType),
-        // A FunctionCall's body cells fall through with everything else: the
-        // function is not changeable, so they name nothing. See `EditTarget`.
+        // A FunctionCall's body cells name nothing.
         _ => None,
     }
 }
 
-/// Which anchor an anchor cell belongs to.
-///
-/// The mirror of `edit_target_of`, and between them they account for every cell
-/// a node has: one says which property a cell answers, the other which anchor a
-/// cell is part of, and a cell that neither claims is room the node holds open.
-///
-/// No per-kind table here, unlike its twin. The shape numbered the anchors when
-/// it laid them out — `CellRole::InputAnchor`'s `index` is the anchor's place in
-/// `input_anchors` — so the role already names the anchor and only has to be
-/// resolved.
+/// Which anchor an anchor cell belongs to; the counterpart of `edit_target_of`.
 fn anchor_of_role(node: &model::node::ENode, role: &layout::CellRole) -> Option<model::anchor::Id> {
     match role {
         layout::CellRole::OutputAnchor { .. } => node
@@ -1200,30 +732,8 @@ fn anchor_of_role(node: &model::node::ENode, role: &layout::CellRole) -> Option<
     }
 }
 
-/// The anchor the caret stands on, if it stands on one.
-///
-/// Three questions and not one, because two anchors stand where the plain one
-/// does not reach.
-///
-/// `addressed_cell` answers for every node but one. `LayoutGraph::node_at`
-/// passes a Match over, so that standing inside one addresses the arm rather
-/// than the envelope around it — but a Match's own two anchors stand outside
-/// every arm, on cells nothing else claims, and `node_at` answers nothing
-/// there. An anchor the keyboard could not reach would be a hole in the rule
-/// that standing on one means drawing an edge, so where nothing else answers
-/// the Match whose footprint the cell falls in is asked directly.
-///
-/// Narrow by construction: a Match's shape holds its two anchor cells and
-/// nothing else, so `role_at` answers for those two and refuses every other
-/// cell of the envelope — the arms and their volumes included.
-///
-/// The other is a Tunnel's input, and there no shape answers at all: it hangs
-/// on a cell of the scope *outside* the one the Tunnel is in, so the caret
-/// standing on it stands in a graph that holds no such node, while the graph
-/// that holds the node has no such cell. `tunnel_input_at` asks both at once.
-/// It is the last question and not the first, so a cell that a node does claim
-/// keeps answering for that node — which is the rule everywhere else, and a
-/// Tunnel's input is drawn on nobody else's cell anyway.
+/// The anchor the caret stands on, if any. Also finds a Match's own anchors (which
+/// `node_at` passes over) and a Tunnel's input (which lies in the enclosing scope).
 fn anchor_at_caret(state: &GraphState, pick: &PickState) -> Option<model::anchor::Id> {
     let (layout, local) = state.caret_graph(pick)?;
     let anchor_of = |id: &model::node::Id| -> Option<model::anchor::Id> {
@@ -1257,11 +767,7 @@ fn insert_target(state: &GraphState, pick: &PickState) -> InsertTarget {
     }
 }
 
-/// The property the target names, spelled the way it would be typed — which is
-/// what the prompt opens on, so that changing a value starts from the value.
-///
-/// `EType`'s own `Display` is exactly that spelling already: `Integer` for a
-/// bare type, `42`, `'a'`, `"word"` for a literal.
+/// The property the target names, spelled the way it would be typed.
 fn property_text(state: &GraphState, node_id: &model::node::Id, target: &EditTarget) -> String {
     let Some(node) = state
         .layout_graph
@@ -1272,9 +778,7 @@ fn property_text(state: &GraphState, node_id: &model::node::Id, target: &EditTar
     };
     match (target, node) {
         (EditTarget::InputName, model::node::ENode::Input { name, .. }) => name.clone(),
-        // The type's name and never a literal's spelling: what an Input and a
-        // Tunnel declare is a base type, so that is what the prompt opens on.
-        // Nothing declared yet is nothing to open on, the same as below.
+        // What an Input and a Tunnel declare is a base type, never a literal.
         (EditTarget::InputType, model::node::ENode::Input { r#type, .. })
         | (EditTarget::TunnelType, model::node::ENode::Tunnel { r#type, .. }) => r#type
             .as_ref()
@@ -1287,37 +791,28 @@ fn property_text(state: &GraphState, node_id: &model::node::Id, target: &EditTar
         | (EditTarget::PatternType, model::node::ENode::Pattern { r#type, .. }) => r#type
             .as_ref()
             .map(ToString::to_string)
-            // Nothing chosen yet is nothing to open on, so the prompt starts
-            // empty and the first keystroke is the whole answer.
+            // Nothing chosen yet: the prompt starts empty.
             .unwrap_or_default(),
         _ => String::new(),
     }
 }
 
-/// What a row of the panel addresses — and what the caret is turned into, so
-/// that finding the row it stands on is a comparison and not a second decision.
+/// What a row of the panel addresses; the caret is converted into one for comparison.
 #[derive(Clone, PartialEq, Eq)]
 enum RowAddress {
     /// A property of a node: the pair `insert_target` answers with.
     Property(model::node::Id, EditTarget),
-    /// The cell a new arm would be built at — the gap cell of the arm it would
-    /// go below. Named by its cell, because there is no node there yet.
+    /// The gap cell of the arm a new arm would go below.
     ArmGap(IVec3),
-    /// An anchor cell. No row of the panel stands for one — an anchor answers
-    /// no property, so there is nothing for a row to say about it — and that is
-    /// why it needs a name of its own here rather than falling in with
-    /// `ArmGap`: a gap is where the prompt opens on its own at the foot of the
-    /// panel, and an anchor is where it does not open at all.
+    /// An anchor cell; no panel row stands for one, and the prompt does not open there.
     Connect(model::anchor::Id),
 }
 
-/// One row of the panel: what it says, and the cell the caret stands on to
-/// address it. The two are the same address seen from two sides, which is what
-/// lets `TAB` walk the rows by moving the caret.
+/// One row of the panel and the cell the caret stands on to address it.
 #[derive(Clone, PartialEq, Eq)]
 struct PanelRow {
     address: RowAddress,
-    /// Global. This is where `TAB` puts the caret.
+    /// Global; this is where `TAB` puts the caret.
     cell: IVec3,
     /// Left column. A gap row has none — it is a line, not a property.
     label: String,
@@ -1325,21 +820,14 @@ struct PanelRow {
     value: String,
 }
 
-/// What the panel is about: one node, and everything about it that can be
-/// answered.
+/// What the panel is about: one node and its answerable properties.
 #[derive(Clone, PartialEq, Eq)]
 struct PanelSubject {
     heading: String,
     rows: Vec<PanelRow>,
 }
 
-/// What the panel calls the node it is about.
-///
-/// The kind and not the node: what an Input is called is its `Name` row's
-/// business, and saying it twice would make the heading jump while the row is
-/// being typed into. A call is the exception that proves it — which function it
-/// calls is the one thing about a call that cannot be changed, so its name is a
-/// fact about the kind rather than a property.
+/// What the panel calls the node it is about: its kind, or the function for a call.
 fn panel_heading(state: &GraphState, node: &model::node::ENode) -> String {
     match node {
         model::node::ENode::Input { .. } => "Input".to_string(),
@@ -1362,8 +850,7 @@ fn panel_heading(state: &GraphState, node: &model::node::ENode) -> String {
     }
 }
 
-/// What the panel calls a property. One word, because the node's own name is
-/// already the heading above it.
+/// One word, since the node's own name is already the heading.
 fn property_label(target: &EditTarget) -> &'static str {
     match target {
         EditTarget::InputName => "Name",
@@ -1375,7 +862,6 @@ fn property_label(target: &EditTarget) -> &'static str {
     }
 }
 
-/// The caret, said the way a row says it.
 fn caret_row_address(state: &GraphState, pick: &PickState) -> RowAddress {
     match insert_target(state, pick) {
         InsertTarget::Edit(id, target) => RowAddress::Property(id, target),
@@ -1384,32 +870,17 @@ fn caret_row_address(state: &GraphState, pick: &PickState) -> RowAddress {
     }
 }
 
-/// What the caret's cell makes the panel about: the node it stands on and all
-/// of that node's properties — or, where it stands on an arm of a Match, the
-/// Match and all of its arms, because a Match declares nothing of its own and
-/// its arms are the whole of what there is to say about it.
-///
-/// `None` where the caret stands on no node at all. There is nothing to show
-/// there but the create prompt, and the create prompt is about no node.
-///
-/// One function and two readers: the panel draws these rows and `TAB` walks
-/// them. Were there two lists, `TAB` would land where no row stands.
+/// The node the caret's cell is about and its rows (for an arm of a Match: the Match
+/// and all its arms). `None` where the caret stands on no node. Also drives `TAB`.
 fn panel_subject(state: &GraphState, pick: &PickState) -> Option<PanelSubject> {
     let scope = state.scope_of_caret(pick)?;
     let root = state.root_graph();
     let graph = root.resolve_context(&scope.path);
     let origin = root.scope_offset(&scope.path);
-    // A Pattern's gap cell belongs to the Pattern, so the caret in the space
-    // between two arms lands here too — and is answered with its Match.
+    // A Pattern's gap cell belongs to the Pattern, so the space between arms lands here too.
     let id = match graph.node_at(scope.local) {
         Some(id) => id,
-        // A Match's own two anchors stand on cells no arm claims, and `node_at`
-        // passes a Match over precisely so that standing *inside* one addresses
-        // the arm. On those two cells there is no arm to address, and the panel
-        // answers with the Match — standing on its input is standing on it.
-        // Only on those two: a Match's shape holds its anchors and nothing
-        // else, so `role_at` refuses every other cell of the envelope and the
-        // space between arms goes on answering with nothing.
+        // A Match's own two anchors stand on cells no arm claims; answer with the Match there.
         None => {
             let match_id = graph.match_containing(scope.local)?;
             let layout_node = graph.layout_nodes.get(&match_id)?;
@@ -1426,9 +897,7 @@ fn panel_subject(state: &GraphState, pick: &PickState) -> Option<PanelSubject> {
     }
 }
 
-/// A node and its properties, in the order its cells run — the order the caret
-/// walks them in with `l`, so that `TAB` and the arrow keys agree about what
-/// comes next.
+/// A node and its properties, in the order the caret walks its cells.
 fn node_subject(
     state: &GraphState,
     graph: &layout::LayoutGraph,
@@ -1444,9 +913,7 @@ fn node_subject(
         let Some(target) = edit_target_of(node, role) else {
             continue;
         };
-        // An Input's name runs across as many cells as it needs, every one of
-        // them a `Name`. They answer one question between them, so the first is
-        // the row and the rest are that same row.
+        // A multi-cell Input name is one row.
         if seen.contains(&target) {
             continue;
         }
@@ -1464,17 +931,7 @@ fn node_subject(
     })
 }
 
-/// A Match and its arms, each followed by the place the next one would go.
-///
-/// The order is `ENode::Match.patterns` and nothing else — the layout hands out
-/// the rows from that list, so what stands higher on screen is what is asked
-/// first, and the panel says the same.
-///
-/// That the gap cell of arm `i` is the place between `i` and `i + 1` is not an
-/// arrangement of the panel's own: `kind_allowed` admits a Pattern only on a
-/// cell belonging to a Pattern, and `plus_pattern_below` puts what is built
-/// there directly below that arm. Which is also why there is no place above the
-/// first arm — there is no arm to be below.
+/// A Match and its arms (in `patterns` order), each followed by the place the next would go.
 fn match_subject(
     state: &GraphState,
     graph: &layout::LayoutGraph,
@@ -1520,9 +977,7 @@ fn match_subject(
     })
 }
 
-/// The cell of the row `TAB` moves to, wrapping at both ends. Standing on no
-/// row at all, the first one is next — that is the way into a panel the caret
-/// is beside rather than on.
+/// The cell of the row `TAB` moves to, wrapping at both ends; from no row, the first.
 fn tab_step(subject: &PanelSubject, here: &RowAddress, back: bool) -> Option<IVec3> {
     let len = subject.rows.len();
     if len == 0 {
@@ -1536,46 +991,31 @@ fn tab_step(subject: &PanelSubject, here: &RowAddress, back: bool) -> Option<IVe
     Some(subject.rows[next].cell)
 }
 
-/// Marker for the FPS counter text in the top-right corner.
+/// Marker for the FPS counter text.
 #[derive(Component)]
 struct FpsDisplay;
 
 /// Which of the two lines above the panel a text node is.
-///
-/// One component with two values rather than two markers, because one system
-/// writes both: the relative line and the absolute one are the same walk of
-/// the caret's scope path, read twice.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum AddressLine {
-    /// The way to the caret as a chain of offsets, each measured in the frame
-    /// its segment names. The chain sums to `Absolute` — that is what makes it
-    /// readable as a path rather than as a list of numbers.
+    /// The way to the caret as a chain of offsets, each in its segment's frame; sums to `Absolute`.
     Relative,
-    /// Where the caret stands, full stop.
     Absolute,
 }
 
-/// One segment of the mode control on the bottom edge: the mode a click on it
-/// asks for. Which segment is on is `mode_now`'s answer, never the button's.
+/// One segment of the mode control: the mode a click on it asks for.
 #[derive(Component)]
 struct ModeToggle(EditorMode);
 
-/// What stands in the mode control's place while the camera explores, when
-/// there is no mode to be in: the graph may only be read.
-///
-/// It used to stand there during a run as well, saying EVALUATE. A run is a
-/// mode of its own now and has its segment in the control, so this is left
-/// with the one case that really takes the control away.
+/// Replaces the mode control while the camera explores (read-only).
 #[derive(Component)]
 struct ExploreModeLabel;
 
-/// Marker for the INSERT-mode caret faces, which blink instead of standing
-/// still like the NORMAL-mode outline.
+/// Marker for the INSERT-mode caret faces, which blink.
 #[derive(Component)]
 struct CaretBlink;
 
-/// Half-period of the caret blink. 530 ms is what text carets have used
-/// forever: calm enough not to nag, quick enough to read as "here".
+/// Half-period of the caret blink.
 const CARET_BLINK_SECONDS: f32 = 0.53;
 
 #[derive(Component)]
@@ -1598,15 +1038,9 @@ enum EvalPhase {
     #[default]
     Idle,
     ErrorModal(String),
-    /// The question before a New. It carries nothing: the reset reads the
-    /// graph state when it runs, and the only thing this phase remembers is
-    /// that the question is on screen.
+    /// The confirmation before a New.
     ConfirmNew,
-    /// The list of examples on screen. The list itself is not carried — it is
-    /// `example::CATALOGUE`, and a row that is clicked says which entry it
-    /// was — but the keyboard needs a row to stand on, and that is `lit`: the
-    /// index into the catalogue that `Return` loads and `j`/`k` move. It opens
-    /// on the first, the way the values modal opens on its first field.
+    /// The list of examples on screen; `lit` is the catalogue index `Return` loads.
     ExamplesPrompt {
         lit: usize,
     },
@@ -1615,8 +1049,7 @@ enum EvalPhase {
         inputs: Vec<(model::node::Id, String)>,
     },
     Running {
-        /// Full step history; `current` indexes the snapshot on screen. Each
-        /// `Next` computes one more `eval_next_step`, `Prev` rewinds.
+        /// Full step history; `current` indexes the snapshot on screen.
         states: Vec<eval::State>,
         current: usize,
         /// Input values from the prompt modal, needed to keep stepping.
@@ -1627,17 +1060,8 @@ enum EvalPhase {
 #[derive(Resource)]
 struct EvalState {
     phase: EvalPhase,
-    /// A standing wish to reach the end of the run, rather than a phase of it.
-    ///
-    /// Its own field because the wish has to survive the way a run *starts*: a
-    /// graph with Inputs goes through the values modal first, and the run only
-    /// begins when that is answered. Asking for the end is therefore said at one
-    /// moment and carried out at another, and between the two there is nothing
-    /// in `phase` that could remember it.
-    ///
-    /// Cleared by `apply_run_to_end` — on carrying it out, and on any phase that
-    /// is neither running nor on its way to running, so a cancelled modal leaves
-    /// no wish lying in wait for the next run.
+    /// A standing wish to reach the end of the run; survives the values modal, cleared by
+    /// `apply_run_to_end`.
     run_to_end: bool,
 }
 
@@ -1664,16 +1088,7 @@ fn modal_is_open(eval: &EvalState) -> bool {
     )
 }
 
-/// Whether the graph may only be read.
-///
-/// The camera's `Explore` mode is for looking: the mouse steers, and a graph
-/// that changed under a freely flying camera would be a change nobody saw
-/// happen. So the mode that hands over the camera takes the editing away, and
-/// that is not a second setting — it is the same answer read twice.
-///
-/// Derived rather than stored, for the reason `view_entry` is: two truths
-/// about one state drift apart, and this one would drift into a graph that
-/// could be edited in a mode that promised it could not.
+/// Whether the graph may only be read: the camera's `Explore` mode takes editing away.
 fn exploring(orbit: &camera::OrbitCamera) -> bool {
     orbit.mode == camera::CameraMode::Free
 }
@@ -1681,19 +1096,15 @@ fn exploring(orbit: &camera::OrbitCamera) -> bool {
 #[derive(Component)]
 struct EvaluateButton;
 
-/// The standing container the evaluation controls live in, centred on the
-/// bottom edge. It never despawns, so exactly one system writes its `display`
-/// and its contents can be rebuilt underneath without that question arising.
+/// The standing container for the evaluation controls; never despawns.
 #[derive(Component)]
 struct PlayerControls;
 
-/// Tags the buttons and the counter inside `PlayerControls`, which are
-/// respawned whenever the phase changes.
+/// Tags the controls inside `PlayerControls`, respawned whenever the phase changes.
 #[derive(Component)]
 struct PlayerControlsEntity;
 
-/// Tags any entity that belongs to the currently-displayed modal so we can
-/// nuke the whole subtree on phase transition.
+/// Tags every entity of the displayed modal, despawned on phase transition.
 #[derive(Component)]
 struct ModalEntity;
 
@@ -1704,19 +1115,15 @@ struct ModalCancelButton;
 #[derive(Component)]
 struct ModalEvaluateButton;
 
-/// The affirmative half of the New question. Its own marker because it is the
-/// only modal button that does something: `ModalCancelButton` beside it, and
-/// `ModalOkButton` everywhere else, do no more than close what they are on.
+/// The affirmative button of the New question; the only modal button that does something.
 #[derive(Component)]
 struct ConfirmNewButton;
 
-/// Marker on a TextInputBox inside the Input modal so we can collect
-/// typed values per Input when the user confirms.
+/// Marker on a TextInputBox inside the Input modal.
 #[derive(Component)]
 struct ModalInputValue {
     node_id: model::node::Id,
-    /// Where the field stands in the modal, top to bottom. `Tab` walks this
-    /// order; a query hands its entities back in an order of its own.
+    /// Top-to-bottom position in the modal; `Tab` walks this order.
     order: usize,
 }
 
@@ -1727,14 +1134,11 @@ struct NextStepButton;
 #[derive(Component)]
 struct ExitEvaluationButton;
 
-/// Takes the run to its end in one press — the same steps `NextStepButton`
-/// takes, taken until there are none left.
+/// Takes the run to its end in one press.
 #[derive(Component)]
 struct FullRunButton;
 
-/// The step the bar is standing on, written out beside the buttons that move
-/// it. A snapshot carries no number of its own — `current` indexes the history
-/// — so this is the one place the run says where in itself it is.
+/// The step counter shown beside the step buttons.
 #[derive(Component)]
 struct StepCounterText;
 
@@ -1746,31 +1150,16 @@ struct ValueLabel {
 
 // ── Editor panel ────────────────────────────────────────────
 
-/// The left column: where the caret stands, and then the panel about what it
-/// stands on.
-///
-/// A column and not three absolutely-placed nodes, because the relative line
-/// grows with the caret's depth and will fold once it runs out of screen — and
-/// a panel at a fixed `top` cannot answer that. Here it simply flows under
-/// however many lines there turned out to be, and takes no space at all on the
-/// frames it is not shown.
-///
-/// The column wears `EditorChrome` and the panel inside it must not: the panel
-/// writes its own `display`, and being a child is enough to disappear with the
-/// rest of the chrome.
+/// The left column: where the caret stands, then the panel about what it stands on.
+/// The column wears `EditorChrome`; the panel inside must not, since it writes its own `display`.
 #[derive(Component)]
 struct EditorColumn;
 
-/// The one panel on the left edge: the node the caret stands on, and what can
-/// be answered about it. It never despawns — `sync_editor_panel` rebuilds its
-/// contents and writes its `display`.
+/// The panel on the left edge; never despawns, `sync_editor_panel` rebuilds its contents.
 #[derive(Component)]
 struct EditorPanel;
 
-/// Tag on each row the panel respawns — the heading, a property's row, an
-/// arm's gap, a loose prompt. Only those carry it, never anything inside one:
-/// `despawn` takes a row's children with it, and an entity despawned twice
-/// warns.
+/// Tag on each top-level row the panel respawns, never on anything inside one.
 #[derive(Component, Clone)]
 struct EditorPanelEntity;
 
@@ -1821,8 +1210,6 @@ fn make_etype(choice: TypeChoice, value: Option<String>) -> model::r#type::EType
     }
 }
 
-// ── Colors ──────────────────────────────────────────────────
-
 // ── Fonts ───────────────────────────────────────────────────
 
 #[derive(Resource, Clone)]
@@ -1842,22 +1229,8 @@ fn text_font(font: &Handle<Font>, size: f32) -> TextFont {
 
 // ── Systems ─────────────────────────────────────────────────
 
-/// What the OIT layer budget actually is on this machine, said once at startup.
-///
-/// The layer count is not a free choice: the layers buffer is one `vec2<u32>`
-/// per pixel per layer over the whole viewport, bound whole, so it is measured
-/// against `max_storage_buffer_binding_size` — and that number is the adapter's,
-/// not wgpu's 128 MiB default. Bevy's default priority is `Functionality`, and
-/// `initialize_renderer` throws the requested limits away and asks the adapter
-/// for its own, so what is in force here is whatever this GPU reports. Which is
-/// exactly why it is worth printing rather than reasoning about: raising
-/// `layer_count` is a one-line change, and this is the line that says whether
-/// there is room for it.
-///
-/// The ceiling it prints is the binding limit alone. It is not advice — the
-/// resolve pass keeps `array<OitFragment, LAYER_COUNT>` in private memory and
-/// bubble-sorts it, so the practical ceiling is well under the one the buffer
-/// allows.
+/// Logs the OIT layer budget this GPU allows, once at startup.
+/// The limit is the adapter's `max_storage_buffer_binding_size`, not wgpu's default.
 fn log_oit_budget(
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
@@ -1867,8 +1240,7 @@ fn log_oit_budget(
     /// One layer entry: the `vec2<u32>` `oit_draw` packs colour and depth into.
     const ENTRY_BYTES: u64 = 8;
 
-    // A diagnostic must not be the thing that takes the app down, so every one
-    // of these is a question rather than an assertion.
+    // A diagnostic must not take the app down, so nothing here asserts.
     let (Some(device), Some(adapter), Ok(window)) = (device, adapter, windows.single()) else {
         return;
     };
@@ -1911,83 +1283,35 @@ fn setup_scene(
     pick: Res<PickState>,
     mut orbit: ResMut<camera::OrbitCamera>,
 ) {
-    // Where the camera looks before anything has asked it to move: the centre
-    // of the caret's cell, which is what every focus after this one aims at.
-    //
-    // `OrbitCamera::default` can only answer `Vec3::ZERO`, and zero is a
-    // cell's *corner* — a cell is anchored at its address by the face turned
-    // toward the origin, which is what `layout_to_world` says and
-    // `cell_center_world` exists to correct. Left at the default the view
-    // opened half a cell off on every axis and came right only once the caret
-    // had moved and `trigger_camera_focus_on_selection_change` had had its
-    // say: the first framing was the one framing not expressed in the same
-    // terms as the rest.
+    // Aim at the caret's cell centre; `Vec3::ZERO` would be a cell corner.
     orbit.target = render::cell_center_world(pick.selected_pos);
 
-    // Camera with order-independent transparency for correct intersection
-    // of the two walls and the grid. OIT requires MSAA off.
-    // The grid shader calls `oit_draw()` under #ifdef OIT_ENABLED to
-    // participate in the OIT layer buffer (see assets/shaders/grid.wgsl).
+    // OIT for correct intersection of the walls and the grid; OIT requires MSAA off.
     commands.spawn((
         Camera3d::default(),
         Camera {
             clear_color: ClearColorConfig::Custom(Color::srgb(0.05, 0.05, 0.05)),
             ..default()
         },
-        // Render through an HDR texture so colours brighter than white survive
-        // the main pass instead of clamping at 1.0. The INSERT caret is painted
-        // past white on purpose, to land on #FFFFFF once the tonemapper has had
-        // its say.
+        // HDR so the INSERT caret, painted past white, lands on #FFFFFF after tonemapping.
         bevy::render::view::Hdr,
-        // The bound mode is the default, so the camera starts orthographic. The
-        // mode switch replaces this component; nothing else touches it.
+        // Starts orthographic; the mode switch replaces this component.
         camera::oblique_projection(
             camera::Framing::bound(camera::DEFAULT_CELL_PIXELS),
             camera::RESET_RADIUS,
             0.0,
         ),
         Transform::from_xyz(0.0, 5.0, 12.0).looking_at(Vec3::ZERO, Vec3::Y),
-        // `layer_count` is twelve, half again Bevy's eight — on trial: at
-        // eight, a ray four walls in already crossed more blended surfaces
-        // than there were slots, and the strands were what fell out; sixteen
-        // cured that but cost too much frame time. Neither end is a
-        // comfortable number. The layer buffer is one `vec2<u32>` per pixel per layer
-        // across the whole viewport, bound whole, so it is spent against
-        // `max_storage_buffer_binding_size` — 127 MiB of it at 1920x1080.
-        //
-        // What that budget *is* is not wgpu's 128 MiB default: Bevy's default
-        // priority is `Functionality`, and `initialize_renderer` discards the
-        // requested limits and takes the adapter's own, so the ceiling is
-        // whatever this GPU reports. `log_oit_budget` prints it at startup
-        // rather than leaving it to be assumed.
-        //
-        // The buffer is not the binding constraint either way. The resolve pass
-        // holds `array<OitFragment, LAYER_COUNT>` in private memory — 32 bytes
-        // an entry — and bubble-sorts it, so doubling the layers quadruples the
-        // sort and doubles a spill that is already costly. Bevy warns past 32;
-        // the useful ceiling is well under it.
-        //
-        // `alpha_threshold` does not stay. Bevy's default is `0.0`, and
-        // `oit_draw` tests `color.a < alpha_threshold` — a test `0.0` can never
-        // pass. Every blended fragment therefore claims a slot, including the
-        // ones a scope surface has already faded to nothing at its outer edge,
-        // and slots are the scarce thing here: a ray through a nested program
-        // crosses four surfaces per volume before it reaches the caret, and
-        // what does not fit is dropped by draw order rather than by depth. One
-        // step of the eight-bit alpha a layer entry stores is 1/255, and
-        // anything under it packs to zero regardless — so this drops exactly
-        // the fragments that could not have shown up, and nothing else.
+        // Twelve layers is a compromise: eight dropped strands, sixteen cost too much frame time.
+        // `alpha_threshold` of one 8-bit alpha step drops fragments that could not show anyway,
+        // so they do not use up layer slots.
         OrderIndependentTransparencySettings {
             alpha_threshold: 1.0 / 255.0,
             layer_count: 12,
             ..default()
         },
         Msaa::Off,
-        // Reads the depth buffer back in a full-screen pass. OIT is what makes
-        // that possible without a depth prepass: it already marks the depth
-        // texture as bindable, so the cue samples the one the main pass wrote.
-        // On from the start; the `Depth` checkbox turns the darkening off,
-        // while the crease line stays.
+        // Reads the main depth texture back (OIT makes it bindable); no depth prepass needed.
         depth_cue::DepthCue::default(),
         camera::OrbitCameraTag,
         AmbientLight {
@@ -2028,28 +1352,11 @@ fn setup_scene(
     ));
 }
 
-/// What one printed body face is cached under within a spawn pass: the word on
-/// it, how many cells it fills, and the sampled patch of body colour baked in
-/// behind it — the grid it was taken on and its samples as bytes, because bytes
-/// are what a colour becomes in the texture and two colours a byte apart make
-/// one face, not two. See `render::FaceBackground::key`.
+/// Cache key for one printed body face: word, cell count, and the baked background samples.
 type FaceTextureKey = (String, u32, usize, usize, Vec<[u8; 4]>);
 
-/// Spawn the graph node meshes.
-/// Every cell a node claims, lifted to global addresses.
-///
-/// The shape and not `node_footprint`, which is the bounding box around it. Two
-/// reasons, and the second is the one that matters: a shape names exactly the
-/// cells `NodeShape::role_at` will answer for, so what the pointer offers and
-/// what an edit can do stay the same set. And a Match's footprint is an
-/// *envelope* — `match_footprint` reaches over every arm and every branch
-/// volume inside it — so indexing footprints would have the Match swallow every
-/// cell of every branch it holds. Its own cells it keeps, because those are in
-/// its shape.
-///
-/// Anchor cells are in here too, as the node. They are overwritten by the
-/// anchor pass, which asks `anchor_cells_of` — and that is also where the
-/// Tunnel's input arrives, the one anchor cell no shape contains.
+/// Every cell a node's shape claims, in global addresses.
+/// The shape, not the footprint: a Match's footprint would swallow every branch's cells.
 fn node_cells_global(shape: &layout::NodeShape, origin: IVec3) -> Vec<IVec3> {
     shape
         .cells()
@@ -2075,49 +1382,22 @@ fn spawn_graph_nodes(
     draft: Res<DraftState>,
     mut pick_index: ResMut<PickIndex>,
 ) {
-    // The pointer's reading of the scene is written here, beside the scene
-    // itself, and replaced whole every time it is. Everything below that skips
-    // a node or a volume skips it here too, by standing in the same branch —
-    // which is the only way "drawn" and "addressable" stay one statement.
+    // Rebuilt here beside the scene so "drawn" and "addressable" stay one statement.
     *pick_index = PickIndex::default();
-    // Which volume the caret is in — which is to say which scope, the two being
-    // the same question. Fixed for the whole pass: every volume below is graded
-    // by how far it sits from this one, outward to nothing and inward to a
-    // closed box.
-    //
-    // Baked in at spawn rather than followed per frame, because a caret move
-    // already rebuilds the scene — the caret's own mesh is built from
-    // `pick.selected_pos` further down, and would not move otherwise.
+    // Which volume the caret is in; every volume is graded by its distance from it.
     let grading = caret_grading(&state, &pick, &toggles.clipping);
-    // Where the grid surfaces' distance fade hangs from — the same reading as
-    // above, one step finer. `grading` asks which volume the caret is in and
-    // grades a whole scope by the answer; this asks which cell, so the fade can
-    // fall off smoothly around it instead of in steps. Baked in for the same
-    // reason, and it is the caret's point for every volume alike: a fade that
-    // re-centred per volume would say nothing about where the work is.
+    // The grid surfaces' distance fade is centred on the caret's cell.
     let fog_origin = render::cell_center_world(pick.selected_pos);
     let mut node_entites = std::collections::HashMap::<model::node::Id, Entity>::new();
     let mut anchor_entities = std::collections::HashMap::<model::anchor::Id, Entity>::new();
     let mut anchor_world_positions = std::collections::HashMap::<model::anchor::Id, Vec3>::new();
-    // What the level of detail leaves of each anchor's own scope. The edge pass
-    // below reads it at both ends of a ribbon: an edge into a Tunnel crosses one
-    // wall, so the two ends may be graded a step apart and the strand has to
-    // pick one.
+    // Per-anchor opacity of its scope; an edge into a Tunnel may span two grades.
     let mut anchor_opacity = std::collections::HashMap::<model::anchor::Id, f32>::new();
-    // A Pattern and a TypeCast both hang their declared type on a cell of their
-    // own rather than on an anchor, so those cells are recorded here — the link
-    // pass has to meet them and would otherwise have no way to ask where they
-    // are. One table for both: node ids are unique across kinds, and every
-    // lookup site already knows which kind it is holding.
+    // Pattern and TypeCast type cells, which the link pass has to meet.
     let mut declared_band_positions = std::collections::HashMap::<model::node::Id, Vec3>::new();
-    // Type inference resolves edges, and every edge (pattern branches included)
-    // lives in the program-level edge table — so flatten once here instead of
-    // per anchor, and hand the same view to the renderer and the edge pass.
+    // Every edge lives in the program-level edge table, so flatten once.
     let flat_graph = state.root_graph().flattened_graph();
-    // What the run standing on screen has narrowed, and nothing while none is.
-    // Asked once here and handed down, for the same reason the flattened graph
-    // is: every anchor and every ribbon has to read the same answer or the two
-    // ends of a strand disagree about their shape.
+    // What the run on screen has narrowed; read once so both ends of a strand agree.
     let known = match &eval.phase {
         EvalPhase::Running {
             states,
@@ -2128,27 +1408,14 @@ fn spawn_graph_nodes(
             .offering(eval::literal_types(user_input_values)),
         _ => infer::Known::nothing(),
     };
-    // Rasterising the names printed on body faces needs a font synchronously —
-    // see `edge::FONT_BYTES` for why that one bypasses the asset server.
+    // Glyph rasterisation needs a font synchronously.
     let glyph_font =
         ab_glyph::FontRef::try_from_slice(edge::FONT_BYTES).expect("bundled font is valid");
-    // Cache body-face textures per (text, cells, colours) within this spawn
-    // pass. Local rather than a resource on purpose: a resource would hold
-    // strong handles past the rebuild, so renaming an Input would leave one
-    // dead texture behind per keystroke. Here the only handle lives in the
-    // material, which `clear_scene` drops, and the image goes with it.
-    //
-    // Both ends of the background ramp are in the key, not just the one the
-    // face used to carry: two calls of the same name over different types
-    // print the same letters on different bodies.
+    // Body-face textures cached per pass; a resource would leak a dead texture per rename.
     let mut face_tex_cache: std::collections::HashMap<FaceTextureKey, Handle<Image>> =
         std::collections::HashMap::new();
     for walked in state.layout_graph.walk_all() {
-        // Nothing of a scope the grading has closed over or taken to nothing —
-        // not the node, not its anchors, not its labels. Its anchors therefore
-        // never reach `anchor_world_positions`; an edge or a branch's link that
-        // would have met one fades out toward it instead (`strand_end`), and
-        // nothing else reaches across a wall to look.
+        // Skip everything of a scope the grading closed over or hid.
         let scope = scope_of_walk(&state, &walked.context);
         if grading.hidden(scope) {
             continue;
@@ -2158,8 +1425,7 @@ fn spawn_graph_nodes(
         let node_id = &layout_node.node_id;
         let node = walked.layout_graph.graph.nodes.get(node_id).unwrap();
 
-        // Past the `hidden` check above and nowhere else, so a node the grading
-        // dropped is as unreachable to the pointer as it is invisible.
+        // After the `hidden` check, so a dropped node is unreachable to the pointer too.
         let node_origin = walked.extra_offset + layout_node.pos;
         for cell in node_cells_global(&layout_node.shape, node_origin) {
             pick_index
@@ -2217,10 +1483,8 @@ fn spawn_graph_nodes(
                 .id(),
         };
 
-        // Meshes a node owns without their being its body or one of its
-        // anchors: the line and the point a Constant is drawn as. They carry no
-        // `NodeEntity`, so nothing picks them and nothing hovers them — the
-        // node's own entity, spawned above, answers for all of that.
+        // Meshes a node owns besides its body and anchors (a Constant's line and point);
+        // not pickable themselves.
         for object in render_node.objects {
             commands.spawn((
                 Mesh3d(meshes.add(object.mesh)),
@@ -2230,8 +1494,7 @@ fn spawn_graph_nodes(
             ));
         }
 
-        // Text printed onto a body face: the name an Input carries on its top
-        // face rather than beside itself.
+        // Text printed onto a body face, e.g. an Input's name.
         for face in render_node.text_faces {
             let (bg_along, bg_across, bg_samples) = face.background.key();
             let key = (
@@ -2267,8 +1530,7 @@ fn spawn_graph_nodes(
             ));
         }
 
-        // Markers the node owns directly rather than through an anchor: a
-        // Pattern is drawn as the band of the type its arm matches.
+        // Strands the node owns directly, e.g. a Pattern's matched type band.
         spawn_anchor_strands(
             &mut commands,
             &mut meshes,
@@ -2278,10 +1540,7 @@ fn spawn_graph_nodes(
             opacity,
         );
 
-        // A Tunnel's input hangs in front of its branch, in the Match's volume
-        // and not the arm's, so it is graded there (`lod::Lod::envelope_of`).
-        // An edge into it then dims no further than that one wall in, until
-        // the caret has gone in after it.
+        // A Tunnel's input is graded in the Match's volume, not the arm's.
         let tunnel_input = match node {
             model::node::ENode::Tunnel { input_anchor, .. } => grading
                 .envelope_of(scope)
@@ -2322,15 +1581,8 @@ fn spawn_graph_nodes(
                     ));
                 }
 
-                // The cells this anchor answers for, over the node's own.
-                //
-                // Asked of the root, which answers in the root's coordinates —
-                // already the frame this index is in. It is also where the
-                // Tunnel input's exception lives: its one cell belongs to the
-                // scope *outside* its own and stands in no shape, so asking
-                // here is the whole of folding that case in. Without it the one
-                // way into a branch would be the one cell the pointer cannot
-                // reach.
+                // The cells this anchor answers for, overriding the node's own (incl. a Tunnel's
+                // input cell, which lies in the enclosing scope).
                 if let Some(cells) = state.root_graph().anchor_cells_of(&anchor_id) {
                     for cell in cells {
                         pick_index
@@ -2339,8 +1591,7 @@ fn spawn_graph_nodes(
                     }
                 }
 
-                // The anchor itself is now mesh-less: screen-space hover picking
-                // only needs its GlobalTransform, positioned at the cuboid centre.
+                // The anchor is mesh-less; hover picking only needs its GlobalTransform.
                 let layout_anchor = walked.layout_graph.layout_anchor(anchor_id.clone());
                 let spawned = commands
                     .spawn((
@@ -2363,9 +1614,7 @@ fn spawn_graph_nodes(
 
         node_entites.insert(node_id.clone(), node_entity.clone());
 
-        // A node's own labels are its input anchors' captions — the `[i]` on
-        // an Input, the `[i]:name` on a FunctionCall's parameters — and
-        // nothing else, so the checkbox can leave them out wholesale.
+        // A node's own labels are its input anchors' captions.
         if toggles.input_captions.0 {
             render_node.labels.into_iter().for_each(|l| {
                 spawn_world_label(&mut commands, &ui_font.0, l, SceneEntity, opacity);
@@ -2373,13 +1622,7 @@ fn spawn_graph_nodes(
         }
     }
 
-    // The wiring the editor is proposing, if it is proposing one. Read once
-    // and used twice: the edge it stands for is drawn below, and the edge it
-    // *duplicates* — an input opened on the edge it already carries — is left
-    // out of the loop just here, so the picture holds one ribbon rather than
-    // two in the same place. Which one is left out is the settled one: what
-    // blinks is what is being proposed, and the proposal happens to be what is
-    // already there.
+    // The proposed wiring; if it duplicates an existing edge, that edge is skipped here.
     let drafted = draft.wiring();
 
     for e in state.root_graph().edges() {
@@ -2393,15 +1636,8 @@ fn spawn_graph_nodes(
             continue;
         }
 
-        // Each end at its own anchor's grading, faded between them along the
-        // ribbon. An edge reaching out of a scope goes into a Tunnel one wall
-        // away, so the two may stand a step apart — and a single value for the
-        // whole strand would have left it a step off the anchor at one end or
-        // the other, whichever it picked.
-        //
-        // An end the grading did not place is still an end (`strand_end`): the
-        // strand fades out toward it rather than vanishing whole while the
-        // anchor at its other end stands in plain sight.
+        // Each end at its own anchor's grading, faded along the ribbon; an ungraded end
+        // fades out (`strand_end`).
         let Some((from_world, start)) =
             strand_end(&state, &anchor_world_positions, &anchor_opacity, src_id)
         else {
@@ -2417,14 +1653,7 @@ fn spawn_graph_nodes(
             continue;
         }
 
-        // Spawned before the strands and whatever the inferer has to say: an
-        // edge the user wired exists either way, and the entity that stands for
-        // it should not depend on that.
-        //
-        // Only an edge whose two anchors both stand carries `Edge`. One fading
-        // out into a scope that is not drawn is something to see and not to
-        // take hold of — the anchor it would be gripped by is not there — so
-        // it hangs off a bare root instead.
+        // Only an edge whose two anchors both stand carries `Edge`; others hang off a bare root.
         let edge_root = match (anchor_entities.get(src_id), anchor_entities.get(tgt_id)) {
             (Some(&from_anchor), Some(&to_anchor)) => commands.spawn((
                 Edge {
@@ -2456,23 +1685,10 @@ fn spawn_graph_nodes(
         );
     }
 
-    // The edge the editor is proposing, drawn through the call the wired ones
-    // go through and typed from its source the same way — because what is being
-    // promised is the edge itself. The graph is not touched to draw it, so
-    // nothing re-settles and nothing moves while the far end is walked from
-    // anchor to anchor; only agreeing to it moves the picture.
-    //
-    // It blinks on the caret's own clock, through the `CaretBlink` the caret
-    // faces wear. That rhythm is taken from absolute elapsed time, so the
-    // rebuild each step of the draft costs does not restart it — the draft goes
-    // on blinking evenly while it is being aimed.
+    // The proposed edge, drawn like a wired one without touching the graph; it blinks on
+    // the caret's clock.
     if let Some((from, to)) = drafted {
-        // An end with no world position is an end inside a volume the grading
-        // has closed over, and a ribbon into a closed box would say something
-        // that cannot be looked at. The same `continue` the wired edges take,
-        // for the same reason — and the case a draft aimed at nothing falls
-        // into as well, which is the Output asked to reach a program that holds
-        // nothing else.
+        // An end with no world position lies inside a closed volume.
         if let (Some(&from_world), Some(&to_world)) = (
             anchor_world_positions.get(&from),
             anchor_world_positions.get(&to),
@@ -2507,9 +1723,7 @@ fn spawn_graph_nodes(
         }
     }
 
-    // A link is the same substance as an edge — same ribbon, same taper between
-    // band and line — so these passes share everything but the table they read
-    // from.
+    // Links share the edge rendering, reading a different table.
     spawn_match_links(
         &mut commands,
         &mut meshes,
@@ -2534,10 +1748,8 @@ fn spawn_graph_nodes(
         &grading,
     );
 
-    // Which volume gets its grid lines and the white outline. Baked in at spawn
-    // so a rebuild never shows a frame without them; `update_grid_material`
-    // keeps it in step between rebuilds, through the same `SurfaceFocus::of`.
-    // Two paths, because lines and outline may part inside a Match's envelope.
+    // Which volume gets grid lines and the white outline (lines and outline may differ
+    // inside a Match's envelope).
     let caret_path = state.scope_of_caret(&pick).map(|scope| scope.path);
     let standing_in = graded_caret_path(&state, &pick);
     let marking = !screenshot.active();
@@ -2545,16 +1757,9 @@ fn spawn_graph_nodes(
         let Some(bounds) = walked_graph.layout_graph.grid_bounds() else {
             continue;
         };
-        // A volume inside one already drawn as a solid body is not reached at
-        // all, its own box included. A sealed volume itself still is — the box
-        // is the whole of what is left of it, and `spawn_volume_surfaces` leaves
-        // out the four surfaces once nothing of the volume survives.
+        // Skip volumes inside one drawn as a solid body.
         if grading.dropped(&walked_graph.context) {
-            // Blocked, for the reason `spawn_volume_surfaces` gives at its own
-            // guard. Reachable outside a sealed ancestor too: the second arm of
-            // `Lod::dropped` fires one level inside a scope that is still
-            // drawn, so this leaves a hole in a floor the pointer can otherwise
-            // reach straight through.
+            // Blocked, so the pointer cannot reach through a hole in the floor.
             let dropped_offset = walked_graph.extra_offset;
             pick_index.blocked.push(PickVolume {
                 min: bounds.min + dropped_offset,
@@ -2563,17 +1768,8 @@ fn spawn_graph_nodes(
             continue;
         }
         let offset = walked_graph.extra_offset;
-        // Collect multi-cell node footprints in this LayoutGraph and convert
-        // to world-space XZ rects. Fed to the grid shader to suppress
-        // interior grid lines inside merged fields.
-        //
-        // A Match is one of those too, through its envelope: `node_footprint`
-        // answers with `match_footprint`, which reaches over every arm. The
-        // envelope stands on this floor as a volume of its own — its own four
-        // surfaces, its arms' volumes inside — so the floor under it merges into
-        // one field the way it does under a node, rather than drawing a lattice
-        // underneath a volume that frames itself. Every nested volume is an arm
-        // of some Match, so the envelopes are the whole of what stands here.
+        // Multi-cell footprints (Match envelopes included) as world-space XZ rects, so the
+        // grid shader suppresses interior lines.
         let mut footprints = [Vec4::ZERO; grid::MAX_FOOTPRINTS];
         let mut footprint_count: u32 = 0;
         for id in walked_graph.layout_graph.layout_nodes.keys() {
@@ -2627,10 +1823,7 @@ fn spawn_graph_nodes(
             &mut pick_index,
         );
 
-        // Every Match standing in this scope, as the volume its arms nest in.
-        // Graded one wall further in than the scope, under the scope's path
-        // with the Match's id appended — the same path `lod::Lod` reads an arm
-        // behind, so the Match's walls fall between the scope's and the arms'.
+        // Every Match in this scope as the volume its arms nest in, graded one wall further in.
         for id in walked_graph.layout_graph.layout_nodes.keys() {
             if !matches!(
                 walked_graph.layout_graph.graph.nodes.get(id),
@@ -2673,21 +1866,11 @@ fn spawn_graph_nodes(
         }
     }
 
-    // Selection caret, enclosing the addressed cell volume from the caret
-    // address to address + (1,1,1). Rebuild-driven, like every other scene
-    // entity — caret moves and mode switches already flag a rebuild.
-    //
-    // It shows which mode it is in: NORMAL outlines the cell, INSERT fills the
-    // two faces the next insert would open along and blinks like a text caret.
-    //
-    // In screenshot mode there is none. It is the editor pointing at the
-    // program, and pointing is the one thing that mode is for leaving out — so
-    // it is not spawned rather than hidden, the way every other scene entity
-    // that is not wanted simply is not built.
+    // Selection caret over the addressed cell: NORMAL outlines it, INSERT fills the two
+    // faces the next insert opens along and blinks. None in screenshot mode.
     match *editor_mode {
         _ if screenshot.active() => {}
-        // `Evaluate` for the match's sake only: the resource never holds it
-        // (`mode_now`), and a run draws the caret NORMAL draws.
+        // The resource never holds `Evaluate`; listed only for exhaustiveness.
         EditorMode::Normal | EditorMode::Evaluate => {
             for edge in render::cell_caret_edges(pick.selected_pos.as_vec3()) {
                 commands.spawn((
@@ -2710,50 +1893,9 @@ fn spawn_graph_nodes(
             }
         }
     }
-
-    /*
-    // Translucent Z-planes for ternary branches (thin cuboids facing Z)
-    let z_levels: std::collections::HashSet<i32> = state
-        .nodes
-        .iter()
-        .map(|n| (n.pos.z * 10.0) as i32)
-        .filter(|z| z.abs() > 1)
-        .collect();
-
-    let plane_mesh = meshes.add(Cuboid::new(14.0, 16.0, 0.005));
-    for z_int in z_levels {
-        let z = z_int as f32 / 10.0;
-        let color = if z > 0.0 {
-            Color::srgba(0.29, 0.87, 0.50, 0.04)
-        } else {
-            Color::srgba(0.973, 0.443, 0.443, 0.04)
-        };
-        let mat = materials.add(StandardMaterial {
-            base_color: color,
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            cull_mode: None,
-            ..default()
-        });
-        commands.spawn((
-            PbrBundle {
-                mesh: plane_mesh.clone(),
-                material: mat,
-                transform: Transform::from_xyz(0.0, 0.0, z),
-                ..default()
-            },
-            SceneEntity,
-        ));
-    }
-    */
 }
 
-/// The top edge: the two actions that are about the document rather than about
-/// the graph, and the name of the thing they belong to.
-///
-/// Both wear `EditorChrome` on their container and not on their parts — the
-/// system that writes that `display` blanks every carrier it finds, so a part
-/// that carried it too would be a second writer on the same node.
+/// The top edge: New, Examples, and the document name.
 fn spawn_ui(mut commands: Commands, ui_font: Res<UiFont>) {
     commands
         .spawn((
@@ -2796,8 +1938,7 @@ fn spawn_ui(mut commands: Commands, ui_font: Res<UiFont>) {
             });
         });
 
-    // Centred by a full-width row rather than by a guessed offset, so it stays
-    // centred as the window resizes. The same arrangement the mode toggle has.
+    // Centred by a full-width row so it stays centred on resize.
     commands
         .spawn((
             Node {
@@ -2820,9 +1961,7 @@ fn spawn_ui(mut commands: Commands, ui_font: Res<UiFont>) {
         });
 }
 
-/// The shape of a button that stands on the scene rather than inside a panel:
-/// the same padding and radius `modal_button` has, without the margin a
-/// button in a row of buttons needs — the row here sets its own gap.
+/// Like `modal_button` but without the margin; the row sets its own gap.
 fn chrome_button_node() -> Node {
     Node {
         padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
@@ -2832,79 +1971,42 @@ fn chrome_button_node() -> Node {
 }
 
 /// What a control on the scene rests in, and what it turns under the pointer.
-///
-/// This pair was the de-facto theme long before it had a name — the resting
-/// fill alone stood as a literal in eleven places. Named here because
-/// `paint_hover` has to say it once, and a colour that eleven sites agree on
-/// by coincidence is a colour that will one day disagree.
 const CONTROL_REST: Color = Color::srgba(0.16, 0.16, 0.22, 0.9);
 const CONTROL_HOT: Color = Color::srgba(0.2, 0.2, 0.3, 0.95);
-/// A button inside a modal sits on the modal's own backdrop rather than on the
-/// scene, so it rests and lifts a shade brighter to keep the same contrast.
+/// A modal's buttons rest and lift a shade brighter for contrast against its backdrop.
 const MODAL_REST: Color = Color::srgba(0.18, 0.18, 0.28, 0.95);
 const MODAL_HOT: Color = Color::srgba(0.25, 0.25, 0.35, 0.95);
-/// What a row of a list turns under the pointer. A row rests invisible — the
-/// panel behind it is its colour — so only the lit half is worth a name.
+/// What a list row turns under the pointer; at rest it is invisible.
 const ROW_HOT: Color = Color::srgba(0.2, 0.2, 0.3, 0.95);
-/// Nothing at all, spelt as a colour. A row's resting fill, and the one value
-/// that would read as a mistake written as `srgba(0.0, 0.0, 0.0, 0.0)`.
 const FILL_NONE: Color = Color::srgba(0.0, 0.0, 0.0, 0.0);
 
-/// What a control that is on screen but cannot be used is filled and written
-/// in. Being switched off outranks the pointer, which is why this pair is not
-/// part of `HoverFill`: a control with a state needs one writer deciding the
-/// state and the pointer together, and that is what `sync_chrome_buttons` and
-/// `update_step_button_visuals` are.
+/// A control that is on screen but disabled. Not part of `HoverFill`: disabled
+/// outranks the pointer.
 const CONTROL_OFF: Color = Color::srgba(0.10, 0.10, 0.13, 0.9);
 const INK_OFF: Color = Color::srgb(0.35, 0.35, 0.4);
 
-/// The three inks, dimmest first: a label at rest beside a lit one, a label
-/// that is the point of its button, and a label under the pointer.
+/// The three inks, dimmest first: a label at rest, a primary label, a label under the pointer.
 const INK_DIM: Color = Color::srgb(0.6, 0.6, 0.7);
 const INK_BRIGHT: Color = Color::srgb(0.85, 0.85, 0.9);
 const INK_HOT: Color = Color::srgb(1.0, 1.0, 1.0);
 
-/// What a control is filled with, by whether the pointer stands on it.
-///
-/// A component carrying two colours rather than two constants inside the
-/// system, because the same painter has to serve a bar button that rests
-/// opaque and a list row that rests invisible, and what separates those is two
-/// colours and nothing else.
-///
-/// **Only for controls whose look depends on nothing but the pointer.**
-/// `update_step_button_visuals` and `sync_mode_toggles` decide a fill from a
-/// state *and* the pointer, in one writer each, and say why. Hanging this on
-/// their nodes would put a second writer on the same colour, and the two would
-/// take turns — which is the arrangement those two systems were written to end.
+/// Fill by pointer state. Only for controls whose look depends on nothing but the pointer;
+/// otherwise there would be two writers on the same colour.
 #[derive(Component, Clone, Copy)]
 struct HoverFill {
     rest: Color,
     hot: Color,
 }
 
-/// The same for the text under it, and separate from it on purpose: a row
-/// whose ink says something of its own — a severity, a greyed-out suggestion,
-/// a set of tallies in three colours — keeps its ink and takes only the fill.
+/// Ink by pointer state, separate from the fill so rows with meaningful ink keep it.
 #[derive(Component, Clone, Copy)]
 struct HoverInk {
     rest: Color,
     hot: Color,
 }
 
-/// Paint every `HoverFill` by where the pointer is.
-///
-/// `Pressed` reads as `Hovered` and not as a third look: the press is already
-/// answered by whatever the button does, and a control that darkened for the
-/// duration of a click would be reporting the click twice.
-///
-/// The ink goes to *every* child that has one rather than to `children[0]`.
-/// That is what lets the checkbox share this system — its first child is the
-/// swatch, which has no `TextColor` at all — and it is why a control may hold
-/// one label or two without the painter being told which.
-///
-/// Nothing is ordered around this. `Interaction` is written in `PreUpdate`, so
-/// a row spawned during `Update` is at `None` for the rest of its first frame
-/// and takes its colour the moment the focus pass first sees it.
+/// Paint every `HoverFill`/`HoverInk` by pointer state; `Pressed` reads as `Hovered`.
+/// Ink goes to every child that has a `TextColor`.
 fn paint_hover(
     mut control_q: Query<
         (
@@ -2939,45 +2041,27 @@ fn paint_hover(
     }
 }
 
-/// Marker on the bottom-right box that holds the problem list and the run
-/// controls. It owns nothing but the frame; the two zones inside it are their
-/// own nodes.
+/// Marker on the bottom-right box holding the problem list and the run controls.
 #[derive(Component)]
 struct RunPanel;
 
-/// The box's frame at rest. Named because two places draw it: the spawn, and
-/// the alarm putting it back (`paint_diagnostics_alarm`).
+/// The box's frame at rest (spawn and `paint_diagnostics_alarm`).
 const RUN_PANEL_BORDER: Color = Color::srgb(0.25, 0.25, 0.4);
 
-/// The rule between the two zones. Shown only while there is a list above it.
+/// The rule between the two zones, shown only while there is a list above it.
 #[derive(Component)]
 struct RunPanelRule;
 
-/// What the screen shows: one of the three projections, or nothing of the
-/// editor at all.
-///
-/// These four used to be one control together with the camera mode, on the
-/// argument that the user is choosing "what the screen shows" and that the
-/// camera belongs in that list. It held until the two answers had to differ:
-/// rotating freely and projecting in parallel are both reasonable and were
-/// unreachable together, because one entry decided both. So the question is
-/// two questions now, and `CameraEntry` is the other.
-///
-/// `Screenshot` stays here rather than moving out with the camera. It is not a
-/// projection either, but it is the same kind of statement — what is left
-/// standing on the screen — and it has nothing to do with who steers.
+/// What the screen shows: one of the three projections, or nothing of the editor at all.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewEntry {
     /// The oblique picture with the convergence eased in. The default.
     Default,
-    /// The oblique picture, parallel. The one the layout is specified in.
+    /// The oblique picture, parallel; the layout is specified in this one.
     Orthographic,
-    /// A real camera's perspective, from the angle the oblique shear implies.
-    /// The one view that also turns the camera, and the reason is in
-    /// `camera::view_angles`.
+    /// A real perspective camera from the angle the oblique shear implies; also turns the camera.
     Perspective,
-    /// Everything the editor draws about itself, gone. Not a way of looking at
-    /// the program so much as a way of looking at nothing else.
+    /// Everything the editor draws about itself hidden.
     Screenshot,
 }
 
@@ -2998,8 +2082,7 @@ impl ViewEntry {
         }
     }
 
-    /// The projection this entry stands for. `Screenshot` stands for none —
-    /// it leaves the camera exactly where it is.
+    /// `None` for `Screenshot`, which leaves the camera as it is.
     fn projection(self) -> Option<camera::ViewProjection> {
         match self {
             ViewEntry::Default => Some(camera::ViewProjection::Default),
@@ -3011,17 +2094,11 @@ impl ViewEntry {
 }
 
 /// Who steers the camera.
-///
-/// Two purposes rather than two settings: `Bound` keeps the camera on the caret
-/// and the graph in reach, `Explore` hands the camera to the mouse and takes
-/// the graph away. The second half of that is not a side effect — a graph that
-/// changed under a freely flying camera would be a change nobody saw happen.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CameraEntry {
     /// The camera follows the caret. Editing is what this mode is for.
     Bound,
-    /// Orbit, pan and zoom by hand — and with the mouse busy steering, the
-    /// graph is read-only.
+    /// Orbit, pan and zoom by hand; the graph is read-only.
     Explore,
 }
 
@@ -3043,13 +2120,7 @@ impl CameraEntry {
     }
 }
 
-/// Which entry the live state *is*, read rather than remembered.
-///
-/// Nothing stores the selection, and that is what makes the screenshot mode
-/// return by itself: it never touches the camera, so the moment
-/// `end_screenshot_mode` clears `entered_at` the answer falls back to whatever
-/// the camera was already doing. A remembered selection would have to be put
-/// back by hand, and would be wrong the first time something else moved it.
+/// Which entry the live state is; derived, so leaving screenshot mode restores itself.
 fn view_entry(orbit: &camera::OrbitCamera, screenshot: &ScreenshotMode) -> ViewEntry {
     if screenshot.active() {
         return ViewEntry::Screenshot;
@@ -3061,10 +2132,6 @@ fn view_entry(orbit: &camera::OrbitCamera, screenshot: &ScreenshotMode) -> ViewE
     }
 }
 
-/// The same for the other question, and derived for the same reason.
-///
-/// Unlike the view, this one has nothing that overrides it: the screenshot
-/// mode hides the chrome and leaves the camera to whoever had it.
 fn camera_entry(orbit: &camera::OrbitCamera) -> CameraEntry {
     match orbit.mode {
         camera::CameraMode::Bound => CameraEntry::Bound,
@@ -3072,13 +2139,7 @@ fn camera_entry(orbit: &camera::OrbitCamera) -> CameraEntry {
     }
 }
 
-/// Which list, if either, is unfolded.
-///
-/// One resource for two menus rather than a flag each, and that is what makes
-/// the awkward case disappear: with two flags, opening the second list while
-/// the first stands open leaves both open and overlapping, and each handler
-/// would have to know about the other to prevent it. A single answer to "which
-/// one" cannot represent the broken state at all.
+/// Which menu, if either, is unfolded; one value so both can never be open at once.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 enum MenuOpen {
     #[default]
@@ -3087,27 +2148,23 @@ enum MenuOpen {
     View,
 }
 
-/// The row at the bottom-left holding the two menus and the three checkboxes
-/// beside them. Wears `EditorChrome` for everything in it.
+/// The bottom-left row with the two menus and the three checkboxes.
 #[derive(Component)]
 struct ViewBar;
 
-/// The button that opens the view list, and shows what is chosen.
+/// The button that opens the view list and shows the current choice.
 #[derive(Component)]
 struct ViewMenuButton;
 
-/// The text inside that button, which is what a sync writes.
+/// The text inside that button.
 #[derive(Component)]
 struct ViewMenuLabel;
 
-/// The list itself. Carried so a click on its own padding does not read as a
-/// click somewhere else and fold it.
+/// The list itself, so a click on its padding does not fold it.
 #[derive(Component)]
 struct ViewMenuPopup;
 
-/// On every node the view list is built from, so the sweep that clears it
-/// cannot reach anything else — the camera list least of all, since that one
-/// is built the same way and would go with it.
+/// On every node of the view list, so clearing it cannot reach the camera list.
 #[derive(Component)]
 struct ViewMenuEntity;
 
@@ -3115,9 +2172,7 @@ struct ViewMenuEntity;
 #[derive(Component)]
 struct ViewMenuOption(ViewEntry);
 
-/// The same five, for the camera list. Separate types rather than one generic
-/// marker because `trigger_q.single()` has to find exactly one button, and a
-/// shared marker would make it find two and silently open neither.
+/// The same markers for the camera list; separate types so `single()` finds exactly one.
 #[derive(Component)]
 struct CameraMenuButton;
 
@@ -3134,16 +2189,8 @@ struct CameraMenuEntity;
 #[derive(Component)]
 struct CameraMenuOption(CameraEntry);
 
-/// Go to a view.
-///
-/// Three of the four are projections and the fourth is the screenshot mode,
-/// which is not a camera state at all and returns before touching one.
-///
-/// The camera is turned with the view, but only in the bound mode. The two
-/// oblique views look straight down the depth axis; the perspective has no
-/// shear to carry the third axis, so it has to be looked at from where the
-/// shear implies a viewer stands, or the depth folds into a point. In the free
-/// mode the angles are the user's and nothing here takes them back.
+/// Go to a view. In bound mode the camera also turns, since the perspective view has no
+/// shear to carry the depth axis.
 #[allow(clippy::too_many_arguments)]
 fn apply_view_entry(
     entry: ViewEntry,
@@ -3156,8 +2203,7 @@ fn apply_view_entry(
     now: f32,
 ) {
     let Some(projection) = entry.projection() else {
-        // Not a camera state: the camera is left exactly where it is, and the
-        // rebuild is for the caret, which goes away by not being spawned.
+        // Not a camera state; the caret disappears by not being spawned.
         screenshot.entered_at = Some(now);
         rebuild.0 = true;
         return;
@@ -3165,14 +2211,7 @@ fn apply_view_entry(
     if orbit.view == projection {
         return;
     }
-    // The field of view that keeps the picture the size it already is, worked
-    // out before the view changes and from the standoff that is still in
-    // force. It belongs to the perspective from then on and nothing recomputes
-    // it — the same handover the free camera gets.
-    //
-    // Only from the bound camera. The free one already draws every view with
-    // `free_fov`, so its lens is the one in force and re-deriving it from the
-    // scale setting would throw away whatever the wheel has done since.
+    // Pick the field of view that keeps the picture its current size (bound camera only).
     if projection == camera::ViewProjection::Perspective
         && orbit.mode == camera::CameraMode::Bound
     {
@@ -3184,32 +2223,15 @@ fn apply_view_entry(
     }
     let (theta, phi) = camera::view_angles(projection);
     let radius = match projection {
-        // The parallel picture is indifferent to the standoff and the shallow
-        // one derives its convergence from it, so both want the bound radius.
-        // The perspective keeps the one it had, which is what the field of
-        // view above was just matched to.
+        // Orthographic and shallow views want the bound radius; perspective keeps its own.
         camera::ViewProjection::Perspective => orbit.radius,
         _ => camera::bound_radius(&*orbit, height),
     };
     tween.to_view(&*orbit, theta, phi, radius, caret);
 }
 
-/// Hand the camera over, or take it back.
-///
-/// Going free keeps the picture the size it is and stops following the caret.
-/// It cannot keep it *exactly*: the oblique views fake their viewpoint with a
-/// shear that is only true for the bound orientation, and a camera that can be
-/// turned has to drop it. So the shear fades out while the camera turns to
-/// where the shear was pretending to stand — on the same clock and the same
-/// curve, so the two very nearly cancel. The perspective view already stands
-/// there unsheared and has nothing to travel to.
-///
-/// Coming back is a journey to where the current view says the camera belongs,
-/// and it leaves the scale setting alone.
-///
-/// The read-only half of `Explore` is not here: it is a question asked of the
-/// mode by `exploring`, so there is one answer and not a second flag to keep
-/// in step.
+/// Hand the camera over, or take it back. Going free fades out the oblique shear while
+/// turning to where it implied the viewer stands, so the picture barely changes.
 fn apply_camera_entry(
     entry: CameraEntry,
     orbit: &mut camera::OrbitCamera,
@@ -3223,16 +2245,12 @@ fn apply_camera_entry(
     }
     orbit.mode = wanted;
     match wanted {
-        // The perspective view is already a free camera's picture; only the
-        // leash is off.
+        // Perspective is already a free camera's picture; only the leash comes off.
         camera::CameraMode::Free if orbit.view == camera::ViewProjection::Perspective => {
             tween.cancel()
         }
         camera::CameraMode::Free => {
-            // The lens that keeps the caret's plane the size it is, fixed at
-            // handover. Not while the way back is still fading out: the free
-            // share of the picture is still drawn with the old lens then, and
-            // keeping it is what keeps the turnaround smooth.
+            // Fix the lens at handover, but not while the way back is still fading out.
             if orbit.free_blend <= 0.0 {
                 orbit.free_fov = camera::matched_fov(orbit.cell_pixels, orbit.radius, height);
             }
@@ -3250,18 +2268,8 @@ fn apply_camera_entry(
     }
 }
 
-/// The trigger, a row of options, and folding the list again.
-///
-/// Folding on a click elsewhere is the pattern `text_input_focus` uses, and it
-/// needs the same care: Bevy marks only the topmost node `Pressed`, so a press
-/// on a row leaves the trigger and the list itself at `None`. Everything that
-/// counts as "inside" is therefore asked before the fall-through, and each of
-/// the three answers returns rather than dropping into the next.
-///
-/// Both menus are folded through one resource, so a press on the other menu's
-/// trigger is not a case this has to know about: that handler writes `Camera`
-/// where this one wrote `View`, and the list that was open simply is not any
-/// more.
+/// The view menu's trigger, rows, and folding on a click elsewhere.
+/// Bevy marks only the topmost node `Pressed`, so every "inside" case is checked first.
 #[allow(clippy::too_many_arguments)]
 fn handle_view_menu_click(
     trigger_q: Query<&Interaction, (Changed<Interaction>, With<ViewMenuButton>)>,
@@ -3307,8 +2315,7 @@ fn handle_view_menu_click(
         };
         return;
     }
-    // The list's own padding is inside it, and a press there is not a press
-    // somewhere else.
+    // A press on the list's own padding is inside it.
     if popup_q.iter().any(|i| *i == Interaction::Pressed) {
         return;
     }
@@ -3317,17 +2324,8 @@ fn handle_view_menu_click(
     }
 }
 
-/// The same three questions for the camera list.
-///
-/// Handing the camera to the mouse also takes the graph away, and taking it
-/// away has to be tidy: `leave_insert_mode` is what ends INSERT, drops what
-/// was typed, tears down a draft by either hand and unmakes a node that was
-/// still owed a property. Without it a half-built node would stand in a graph
-/// nothing can finish, and `sync_prompt_seed` would delete it on the next
-/// caret move — quietly, in a mode that promised to change nothing.
-///
-/// A New question or the Examples list may stand across the switch: both
-/// replace the graph rather than edit it, and both answer in `Explore` too.
+/// The same for the camera list. Entering `Explore` leaves INSERT tidily, since the
+/// graph becomes read-only.
 #[allow(clippy::too_many_arguments)]
 fn handle_camera_menu_click(
     trigger_q: Query<&Interaction, (Changed<Interaction>, With<CameraMenuButton>)>,
@@ -3392,10 +2390,7 @@ fn handle_camera_menu_click(
     }
 }
 
-/// The node a menu's list stands in.
-///
-/// A child of the trigger, opening upward — the bar sits on the bottom edge
-/// and there is no room below it.
+/// The node a menu's list stands in; opens upward from its trigger.
 fn menu_popup_node() -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -3411,11 +2406,7 @@ fn menu_popup_node() -> Node {
     }
 }
 
-/// The look of one row, and the ink its text takes.
-///
-/// The chosen row rests lit, so its hover has to lift from *there* rather than
-/// from nothing: a painter that sent it back to transparent would unchoose it
-/// on the way out.
+/// The look of one row and its ink; the chosen row rests lit.
 fn menu_row_look(chosen: bool) -> (impl Bundle, Color) {
     let rest = if chosen { ROW_HOT } else { FILL_NONE };
     let ink_rest = if chosen { INK_BRIGHT } else { INK_DIM };
@@ -3445,14 +2436,8 @@ fn menu_row_look(chosen: bool) -> (impl Bundle, Color) {
     )
 }
 
-/// Write the trigger's caption, and build or clear the list.
-///
-/// The list is a despawned subtree rather than a node whose `display` is
-/// toggled, and that is not a style choice: `sync_editor_chrome` writes
-/// `Display::Flex` on every `EditorChrome` node whenever a modal closes, so a
-/// folded list that wore the marker would be torn open by something that knows
-/// nothing about it. Under a trigger that wears it, a subtree that is simply
-/// not there cannot be revealed. `PlayerControls` holds its row the same way.
+/// Write the trigger's caption and build or clear the list.
+/// The list is despawned rather than hidden: `sync_editor_chrome` would reopen it.
 fn sync_view_menu(
     mut commands: Commands,
     open: Res<MenuOpen>,
@@ -3472,8 +2457,7 @@ fn sync_view_menu(
         }
     }
 
-    // Whether this list is unfolded, and which row is lit. `ViewEntry` is
-    // `PartialEq` but not `Hash`, which is all a latch needs.
+    // `ViewEntry` is `PartialEq` but not `Hash`, which is all a latch needs.
     let unfolded = *open == MenuOpen::View;
     let fp = (unfolded, current);
     if *cache == Some(fp) {
@@ -3497,9 +2481,7 @@ fn sync_view_menu(
                 menu_popup_node(),
                 BackgroundColor(Color::srgba(0.08, 0.08, 0.14, 0.98)),
                 BorderColor::all(Color::srgb(0.25, 0.25, 0.4)),
-                // Above everything that stacks by spawn order — the run panel
-                // is drawn after this one and would otherwise cover it — and
-                // well below the modals, which own the screen outright at 50.
+                // Above the run panel, below the modals (50).
                 GlobalZIndex(10),
                 Button,
                 ViewMenuPopup,
@@ -3521,7 +2503,6 @@ fn sync_view_menu(
     });
 }
 
-/// The same, for the camera list.
 fn sync_camera_menu(
     mut commands: Commands,
     open: Res<MenuOpen>,
@@ -3620,9 +2601,7 @@ fn spawn_view_bar(mut commands: Commands, ui_font: Res<UiFont>) {
                     },
                 )
             };
-            // Who steers first, then what is drawn: the camera decides whether
-            // the graph can be touched at all, which is the larger of the two
-            // answers.
+            // Camera first: it decides whether the graph can be touched at all.
             bar.spawn((trigger(), CameraMenuButton))
                 .with_children(|button| {
                     button.spawn((
@@ -3660,9 +2639,7 @@ fn spawn_view_bar(mut commands: Commands, ui_font: Res<UiFont>) {
         });
 }
 
-/// The flex twin of the old corner checkbox: the same row, the same swatch, but
-/// a child of a container rather than an address of its own. It carries no
-/// `EditorChrome` — the bar wears that for everything in it.
+/// A checkbox row as a flex child; the containing bar wears `EditorChrome`.
 fn spawn_inline_checkbox<C: Bundle, B: Bundle>(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -3682,9 +2659,7 @@ fn spawn_inline_checkbox<C: Bundle, B: Bundle>(
                 ..default()
             },
             BackgroundColor(CONTROL_REST),
-            // The swatch is the first child and carries no `TextColor`, which
-            // is the case `paint_hover` walks every child for: only the label
-            // beside it takes the ink.
+            // The swatch has no `TextColor`, so only the label takes the ink.
             HoverFill {
                 rest: CONTROL_REST,
                 hot: CONTROL_HOT,
@@ -3725,15 +2700,7 @@ struct ClippingCheckbox;
 #[derive(Component)]
 struct ClippingCheckboxBox;
 
-/// Whether the input anchors' captions are drawn: the `[i]` beside an Input
-/// and the `[i]:name` beside each of a FunctionCall's parameters.
-///
-/// Off to begin with. The type letters on the strands are not on it — they say
-/// what flows, the captions only which slot it flows into, and that is the
-/// part a reader who already knows the call can do without.
-///
-/// Baked into the scene like `lod::Clipping`: the captions are spawned with the
-/// nodes, so flipping it asks for a rebuild.
+/// Whether the input anchors' captions are drawn; baked into the scene, so toggling rebuilds.
 #[derive(Resource)]
 struct InputCaptions(bool);
 
@@ -3743,10 +2710,8 @@ impl Default for InputCaptions {
     }
 }
 
-/// The view-bar switches the spawn pass reads, as one parameter.
-///
-/// Bundled because `rebuild_scene` stands at Bevy's sixteen-parameter limit:
-/// each new switch joins this struct instead of growing the system.
+/// The view-bar switches the spawn pass reads, bundled because `rebuild_scene` is at
+/// Bevy's sixteen-parameter limit.
 #[derive(bevy::ecs::system::SystemParam)]
 struct SceneToggles<'w> {
     clipping: Res<'w, lod::Clipping>,
@@ -3769,8 +2734,7 @@ struct GuidesCheckbox;
 #[derive(Component)]
 struct GuidesCheckboxBox;
 
-/// Marker for the checkbox that turns the depth darkening on. The crease line
-/// is not on it: that one is always drawn.
+/// Marker for the checkbox that turns the depth darkening on (the crease line is always drawn).
 #[derive(Component)]
 struct DepthCueCheckbox;
 
@@ -3778,19 +2742,8 @@ struct DepthCueCheckbox;
 #[derive(Component)]
 struct DepthCueCheckboxBox;
 
-/// Toggle the depth darkening.
-///
-/// The odd one of the four, and only in where it writes: `Clipping`,
-/// `InputCaptions` and `Guides` each own a resource, while the cue is a
-/// component on the camera — that is what puts it in front of the render
-/// world, where the pass reaches it as a uniform. So this is a query and not a
-/// `ResMut`.
-///
-/// No rebuild: nothing about the cue is baked into a material. The pass reads
-/// the uniform every frame and simply reads a different number.
-///
-/// `sync_depth_cue` writes the projection and zoom fields and never this one,
-/// so the two do not fight over the component.
+/// Toggle the depth darkening. The cue is a camera component, not a resource, and needs
+/// no rebuild.
 fn handle_depth_cue_checkbox(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<DepthCueCheckbox>)>,
     mut cues: Query<&mut depth_cue::DepthCue>,
@@ -3823,12 +2776,7 @@ fn sync_depth_cue_checkbox(
     }
 }
 
-/// Toggle the guides.
-///
-/// No rebuild, unlike its neighbour: the guides are persistent entities that
-/// `update_guides` places afresh every frame, so turning them off is a matter
-/// of the next frame not placing them. Nothing about them is baked into the
-/// scene for a rebuild to have to unbake.
+/// Toggle the guides; no rebuild, `update_guides` places them every frame.
 fn handle_guides_checkbox(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<GuidesCheckbox>)>,
     mut guides: ResMut<guide::Guides>,
@@ -3856,10 +2804,7 @@ fn sync_guides_checkbox(
     }
 }
 
-/// Toggle the grading. Every opacity it decides is baked into a material at
-/// spawn — a caret move already rebuilds the scene, so nothing follows it per
-/// frame — which is why this has to ask for a rebuild itself, the way
-/// `apply_view_entry` does for the caret the screenshot mode removes.
+/// Toggle the grading; opacities are baked at spawn, so this requests a rebuild.
 fn handle_clipping_checkbox(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<ClippingCheckbox>)>,
     mut clipping: ResMut<lod::Clipping>,
@@ -3873,8 +2818,7 @@ fn handle_clipping_checkbox(
     }
 }
 
-/// Toggle the input captions. A rebuild, for the same reason as clipping: they
-/// are spawned with the scene and only a fresh scene leaves them out.
+/// Toggle the input captions; they are spawned with the scene, so this requests a rebuild.
 fn handle_input_captions_checkbox(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<InputCaptionsCheckbox>)>,
     mut captions: ResMut<InputCaptions>,
@@ -3920,24 +2864,8 @@ fn sync_clipping_checkbox(
     }
 }
 
-/// The bottom-right box: what is wrong with the graph, and the controls that
-/// run it — one frame around both.
-///
-/// They used to stand apart, the list a full-width bar near the top of the
-/// bottom edge and the controls centred below it. Which read as two unrelated
-/// things, and they are not: a run does not start while an error stands
-/// (`Diagnostics::blocking`), so the list is the *precondition* of the row
-/// under it. A shared frame with a rule between the two says that; adjacency
-/// alone did not.
-///
-/// Anchored at the bottom, so the box grows upward. The controls therefore keep
-/// their place whatever the list does, and the last error going away does not
-/// move the button the user is reaching for.
-///
-/// One `display` writer per node, which is the whole reason this is three nodes
-/// and not one: `EditorChrome` takes the outer box, and `sync_diagnostics_ui`
-/// takes the section and the rule. `PlayerControls` writes none — its children
-/// come and go instead (`sync_player_controls`).
+/// The bottom-right box: the problem list and the run controls, anchored at the bottom
+/// so it grows upward. Three nodes so each has a single `display` writer.
 fn spawn_run_panel(mut commands: Commands) {
     commands
         .spawn((
@@ -3949,10 +2877,7 @@ fn spawn_run_panel(mut commands: Commands) {
                 align_items: AlignItems::Stretch,
                 padding: UiRect::all(Val::Px(10.0)),
                 row_gap: Val::Px(6.0),
-                // Fixed, not content-sized. A box that grew with the longest
-                // message would change width every time the list did, and the
-                // controls under it would slide with it — the one thing a row
-                // of buttons must never do. Long messages wrap into it instead.
+                // Fixed width so the controls never slide; long messages wrap.
                 width: Val::Px(420.0),
                 border_radius: BorderRadius::all(Val::Px(6.0)),
                 border: UiRect::all(Val::Px(1.0)),
@@ -3960,9 +2885,7 @@ fn spawn_run_panel(mut commands: Commands) {
             },
             BackgroundColor(Color::srgba(0.10, 0.10, 0.16, 0.9)),
             BorderColor::all(RUN_PANEL_BORDER),
-            // Carried with no handler of its own, so that a click landing on the
-            // box does not fall through and move the caret to whatever cell is
-            // behind it. The two standing panels do the same.
+            // No handler; stops clicks on the box from falling through to the grid.
             Button,
             RunPanel,
             EditorChrome,
@@ -3974,18 +2897,11 @@ fn spawn_run_panel(mut commands: Commands) {
                     row_gap: Val::Px(4.0),
                     ..default()
                 },
-                // Clear at rest; the fill is the alarm's, which tints the list
-                // and only the list (`paint_diagnostics_alarm`).
+                // Clear at rest; the alarm tints only the list (`paint_diagnostics_alarm`).
                 BackgroundColor(Color::NONE),
                 DiagnosticsPanel,
             ));
-            // The rule between the two zones. Drawn as a one-pixel box rather
-            // than as a border on either neighbour, because it belongs to the
-            // seam and to neither side of it.
-            //
-            // Always there, like the heading above it: the two zones are what
-            // the box *is*, and a frame that lost a line when the list emptied
-            // would be a different frame.
+            // The rule between the two zones, always present.
             panel.spawn((
                 Node {
                     height: Val::Px(1.0),
@@ -4004,10 +2920,7 @@ fn spawn_run_panel(mut commands: Commands) {
                 },
                 PlayerControls,
             ));
-            // The notices stand on the box's roof rather than in it: placed
-            // off the box's own top edge, so they ride up and down with the
-            // list as it grows and shrinks, and taken out of the flow, so the
-            // box does not grow with them (`sync_notices`).
+            // Notices sit on the box's roof, out of the flow (`sync_notices`).
             panel.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -4026,14 +2939,8 @@ fn spawn_run_panel(mut commands: Commands) {
         });
 }
 
-/// One control in that row: a square button wearing a glyph or two.
-///
-/// A child of the row rather than an address of its own, and wide enough that
-/// the glyphs sit in the middle of it rather than filling it. Same colours and
-/// radius as the view bar's controls, which is what keeps the two ends of the
-/// bottom edge reading as one set. It carries no `EditorChrome`: the run panel
-/// wears that for the whole row. Colour is not its
-/// business either; `update_step_button_visuals` writes the whole row's.
+/// One square glyph button in the run controls row; `update_step_button_visuals`
+/// writes its colours.
 fn spawn_control_button<C: Bundle>(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -4064,12 +2971,8 @@ fn spawn_control_button<C: Bundle>(
         });
 }
 
-/// Take out what the caret stands on, where it stands on something that may
-/// go. Says whether the graph changed, like the `remove_node` it ends in;
-/// flagging the rebuild is the caller's.
-///
-/// Output and BranchInput are constitutive parts of their scope, not
-/// user-placed nodes — neither can be deleted.
+/// Remove what the caret stands on, if it may go. Returns whether the graph changed.
+/// Output and BranchInput can never be deleted.
 fn delete_node_at_caret(state: &mut GraphState, pick: &PickState) -> bool {
     let Some((caret_graph, local)) = state.caret_graph(pick) else {
         return false;
@@ -4087,14 +2990,8 @@ fn delete_node_at_caret(state: &mut GraphState, pick: &PickState) -> bool {
     remove_node(state, &node_id)
 }
 
-/// Take a node out of the graph it lives in, wherever that is. Returns whether
-/// the graph changed, so the caller knows whether to flag a rebuild.
-///
-/// Found through the node's own scope rather than through the caret's. The
-/// caret is where two of the three callers got the node from, but it is not
-/// where the third one is: walking away from an unfinished node is what unmakes
-/// it, and by the time that is noticed the caret is already standing somewhere
-/// else — possibly in another scope entirely.
+/// Remove a node wherever it lives. Returns whether the graph changed.
+/// Found through the node's own scope, since the caret may already be elsewhere.
 fn remove_node(state: &mut GraphState, node_id: &model::node::Id) -> bool {
     let Some(context) = state.root_graph().context_of_node(node_id) else {
         return false;
@@ -4107,28 +3004,17 @@ fn remove_node(state: &mut GraphState, node_id: &model::node::Id) -> bool {
         return false;
     };
     *owning_graph = updated;
-    // `minus_node` took the edges its own graph held. Every other edge in the
-    // scene is the root's — `plus_edge` is only ever called there — so a node
-    // removed from a branch leaves its wiring behind, pointing at anchors that
-    // are gone. Swept here, at the one removal in the program, rather than left
-    // for `edges()` to walk into.
+    // Edges live in the root graph, so a node removed from a branch leaves dangling
+    // edges there; sweep them.
     let swept = state.root_graph().minus_dangling_edges();
     *state.root_graph_mut() = swept;
-    // Removing a node can shrink a constraint-less input that fed off it, so
-    // shapes have to be recomputed, not just the layout.
+    // Removal can shrink a constraint-less input, so shapes must be recomputed.
     state.resettle();
     true
 }
 
-/// May a node of this kind come into being at `local`?
-///
-/// The single source for both the greying of the suggestions and what `Enter`
-/// accepts. It was written twice before — the handler and the button visuals —
-/// and the two copies disagreed about a branch scope's `z == 0` plane and
-/// about the Output row.
-///
-/// `graph` is the scope the caret addresses, `local` the caret in that scope's
-/// coordinates.
+/// May a node of this kind come into being at `local` (caret in the addressed scope)?
+/// Single source for both greying the suggestions and what `Enter` accepts.
 fn kind_allowed(
     graph: &layout::LayoutGraph,
     is_root_scope: bool,
@@ -4140,29 +3026,19 @@ fn kind_allowed(
         return false;
     }
     match kind {
-        // The one kind that *needs* an occupied cell: a Pattern is added below
-        // the Pattern the caret stands on. In practice that is always its gap
-        // cell — the other one names the arm's type, so INSERT there edits
-        // instead of building — and the gap belongs to the Pattern precisely so
-        // that this test can find it.
+        // A Pattern needs an occupied cell: it is added below the Pattern whose gap cell
+        // the caret stands on.
         AddKind::Pattern => matches!(
             graph
                 .node_at(local)
                 .and_then(|id| graph.graph.nodes.get(&id)),
             Some(model::node::ENode::Pattern { .. })
         ),
-        // Every scope reserves its Z=0 plane as the entry row, and only the
-        // root scope's holds Inputs — a branch's already holds its
-        // BranchInput.
+        // Z=0 is every scope's entry row; only the root's holds Inputs.
         AddKind::Input => {
             graph.node_at(local).is_none() && is_root_scope && local.z == 0 && local.y == 0
         }
-        // The mirror image, on the same row one scope in. A Tunnel is what an
-        // Input is to the root: where a value enters. The root has no
-        // enclosing graph to be tunnelled from, which is why this is the one
-        // kind refused *because* the scope is the root — and `node_at`
-        // refuses the branch's own (0,0,0), since the BranchInput already
-        // stands on it.
+        // A Tunnel is a branch's Input; the root has no enclosing graph to tunnel from.
         AddKind::Tunnel => {
             graph.node_at(local).is_none() && !is_root_scope && local.z == 0 && local.y == 0
         }
@@ -4170,9 +3046,7 @@ fn kind_allowed(
     }
 }
 
-/// The arm listed directly after `arm` in its Match — the order the Match
-/// decides by, and the one `plus_pattern_below` inserts a new arm into. `None`
-/// for the last arm, or for anything that is not a Pattern of `graph`.
+/// The arm listed directly after `arm` in its Match; `None` for the last arm or a non-Pattern.
 fn arm_after(graph: &layout::LayoutGraph, arm: &model::node::Id) -> Option<model::node::Id> {
     let Some(model::node::ENode::Pattern { parent_match, .. }) = graph.graph.nodes.get(arm) else {
         return None;
@@ -4185,22 +3059,13 @@ fn arm_after(graph: &layout::LayoutGraph, arm: &model::node::Id) -> Option<model
     patterns.get(index + 1).cloned()
 }
 
-/// Create a node of this kind at the caret. `None` when nothing was built.
-///
-/// For most kinds the caret does not follow: it keeps addressing the cell,
-/// which now holds the new node. The five kinds that come into the world
-/// unfinished are the exception — there the caret ends up on the cell that
-/// names the missing property, because that is where it has to be answered, and
-/// the `PendingEdit` that comes back is what an Escape undoes. For three of
-/// them that means moving; an Input and a Tunnel are built on that cell
-/// already.
+/// Create a node of this kind at the caret; `None` when nothing was built.
+/// Kinds that arrive unfinished move the caret to the cell naming the missing property.
 fn insert_node_kind(
     state: &mut GraphState,
     pick: &mut PickState,
     kind: &AddKind,
 ) -> Option<Inserted> {
-    // The caret's scope is the editing target — there is nothing else to
-    // agree with, so no context guard is needed here.
     let scope = state.scope_of_caret(pick)?;
     let caret_before = pick.selected_pos;
     let node_id_domain = state.node_id_domain.clone();
@@ -4210,9 +3075,7 @@ fn insert_node_kind(
         return None;
     }
     let new_pos = scope.local;
-    // What stands under the caret before anything is built. Only a Pattern
-    // reads it: it is the arm the new one goes below, and after the settle it
-    // is still how the new arm is found — as the one listed right behind it.
+    // Only a Pattern reads this: the new arm goes below it and is found as its successor.
     let arm_above = scope_graph.node_at(scope.local);
     let (new_layout, new_node_id_domain, new_anchor_id_domain) = match kind {
         AddKind::Constant(choice, value) => scope_graph.plus_constant(
@@ -4224,9 +3087,7 @@ fn insert_node_kind(
         AddKind::Input => scope_graph.plus_input(new_pos, node_id_domain, anchor_id_domain),
         AddKind::Tunnel => scope_graph.plus_tunnel(new_pos, node_id_domain, anchor_id_domain),
         AddKind::FunctionCall(function_declaration_id) => {
-            // The declaration decides the call's arity — `plus_function_call`
-            // mints one input anchor per parameter — so a kind naming a
-            // function the catalogue does not hold builds nothing.
+            // The declaration decides the arity, so an unknown function builds nothing.
             let declaration = state.function_declarations.get(function_declaration_id)?;
             scope_graph.plus_function_call(
                 (function_declaration_id.clone(), declaration),
@@ -4235,19 +3096,13 @@ fn insert_node_kind(
                 anchor_id_domain,
             )
         }
-        // Built without a type at all, rather than with a placeholder one: the
-        // caret lands on the cell that names it and INSERT stays on, so it is
-        // either typed in the next keystrokes or the node goes away with the
-        // Escape. Nothing that was never chosen is ever shown.
+        // Built without a type; it is typed next or removed by Escape.
         AddKind::TypeCast => {
             scope_graph.plus_type_cast(None, new_pos, node_id_domain, anchor_id_domain)
         }
         AddKind::Match => scope_graph.plus_match(new_pos, node_id_domain, anchor_id_domain),
         AddKind::Pattern => {
-            // `kind_allowed` already established that the caret stands on a
-            // Pattern — on its gap cell, which is the address for this. The
-            // selected arm keeps its row and the new one goes below it, which
-            // is where the caret follows to.
+            // `kind_allowed` ensured the caret stands on a Pattern's gap cell.
             let id = arm_above.clone()?;
             scope_graph.plus_pattern_below(&id, node_id_domain, anchor_id_domain)
         }
@@ -4259,21 +3114,9 @@ fn insert_node_kind(
     state.anchor_id_domain = new_anchor_id_domain;
     state.resettle();
 
-    // Where the property that is still missing is edited. All of them sit in
-    // the scope the node was built in, so no descent into a branch is needed.
-    //
-    // Two are `2 * Z` from the cell the node was built on for the same reason:
-    // both a TypeCast and a Match hold a gap open after their input anchor, so
-    // what names the type is the second cell behind it, not the first. An
-    // Input and a Tunnel need no step at all: each is built on the very cell
-    // that declares its type, so the caret is already standing on the
-    // question.
-    //
-    // A new Pattern is the one that cannot be stepped to. It is built one row
-    // below the arm the caret stood on, but the settle re-spaces the arms by
-    // their heights, so it ends up below that arm's *whole branch* — one row
-    // only while that branch is empty. Its cell is read back instead, and the
-    // caret goes one cell further on to the type the arm matches.
+    // Where the missing property is edited. TypeCast and Match are `2 * Z` away (gap after
+    // the input anchor); Input and Tunnel are already on it; a new Pattern is read back,
+    // since the settle re-spaces arms by their branch heights.
     let target = match kind {
         AddKind::TypeCast | AddKind::Match => caret_before + IVec3::Z * 2,
         AddKind::Pattern => {
@@ -4290,14 +3133,7 @@ fn insert_node_kind(
         _ => return Some(Inserted::Done),
     };
     pick.selected_pos = state.root_graph().clamp_to_volume(target);
-    // Read back rather than threaded out of the builders: every one of them
-    // mints its ids internally, and the node standing on the property cell is
-    // the node that was just built — for a Match that is its Pattern, which is
-    // both what the caret addresses and what removing takes the Match with.
-    //
-    // If it cannot be found the node is still there and the graph still
-    // changed; only the offer to unmake it is lost, and saying `Done` is the
-    // reading that leaves nothing dangling.
+    // Read back, since builders mint ids internally. If not found, report `Done`.
     let Some(node) = state
         .caret_graph(pick)
         .and_then(|(layout, local)| layout.node_at(local))
@@ -4307,23 +3143,14 @@ fn insert_node_kind(
     Some(Inserted::Pending(PendingEdit { node, caret_before }))
 }
 
-/// Declare a new type — and, where the row named a literal, that literal — on
-/// whichever node carries one. Returns whether the graph changed, so the caller
-/// knows whether to flag a rebuild.
-///
-/// Type and literal are written together, which is what lets one keystroke say
-/// both: `42` on a TypeCast makes it produce the integer 42, `Integer` makes it
-/// cast to integers. The two used to be two acts, a dropdown and a checkbox,
-/// and the half-state between them — a literal pinned but not yet typed — is
-/// gone with them.
+/// Declare a new type (and literal, if the row named one) on whichever node carries one.
+/// Returns whether the graph changed.
 fn set_node_type(
     state: &mut GraphState,
     node_id: &model::node::Id,
     choice: TypeChoice,
     value: Option<String>,
 ) -> bool {
-    // A new tree with the node swapped out, the way every `plus_*` builder
-    // makes one, rather than a write into the stored node.
     let Some(retyped) = state
         .layout_graph
         .with_node_type(node_id, make_etype(choice, value))
@@ -4331,15 +3158,12 @@ fn set_node_type(
         return false;
     };
     state.layout_graph = retyped;
-    // Anchor heights follow declared types, so a type change reshapes the node
-    // and its neighbours.
+    // Anchor heights follow declared types, so retyping reshapes the node and its neighbours.
     state.resettle();
     true
 }
 
-/// Rename an Input. The name is written along the body, so it decides how many
-/// cells that body claims — renaming reshapes the node exactly the way retyping
-/// a value does.
+/// Rename an Input; the name's length decides how many cells the body claims.
 fn set_input_name(state: &mut GraphState, node_id: &model::node::Id, name: &str) -> bool {
     let Some(renamed) = state.layout_graph.with_input_name(node_id, name) else {
         return false;
@@ -4349,15 +3173,8 @@ fn set_input_name(state: &mut GraphState, node_id: &model::node::Id, name: &str)
     true
 }
 
-/// Commit a prompt row. `None` when nothing changed.
-///
-/// Every setter takes the node from the **caret**, not from the row, for the
-/// same reason `Create` does: the caret is what the prompt is about, so a row
-/// can never point at something that has moved on since it was drawn. A row
-/// whose action does not fit the cell the caret now stands on commits nothing.
-///
-/// Only `Create` can come back `Pending` — answering a property is what *ends*
-/// a pending node, never what starts one.
+/// Commit a prompt row; `None` when nothing changed.
+/// Every setter takes the node from the caret, not from the row.
 fn apply_prompt_action(
     state: &mut GraphState,
     pick: &mut PickState,
@@ -4385,15 +3202,8 @@ fn apply_prompt_action(
     changed.then_some(Inserted::Done)
 }
 
-/// The mode control's three segments are the mouse's way between the modes,
-/// and each is the key it stands for: INSERT is what `i` does, NORMAL is what
-/// `Escape` does — down to the placeholder a cancelled insert drops, and the
-/// run a left EVALUATE drops — and EVALUATE is what `e` does.
-///
-/// INSERT is not offered from EVALUATE, as `i` is not: the run would end by a
-/// press that says "edit", and a run is left by saying so. From INSERT the
-/// EVALUATE segment does start a run, as `▶` does there; `yield_insert_to_run`
-/// leaves INSERT on the way.
+/// The mode control's segments act like `i`, `Escape` and `e`. INSERT is not offered
+/// from EVALUATE.
 #[allow(clippy::too_many_arguments)]
 fn handle_mode_toggle(
     interaction_q: Query<(&Interaction, &ModeToggle), Changed<Interaction>>,
@@ -4415,8 +3225,7 @@ fn handle_mode_toggle(
     }
     for (interaction, toggle) in interaction_q.iter() {
         let now = mode_now(*mode, &eval);
-        // Guarded so a press on the segment that is already on doesn't mark
-        // `EditorMode` changed for nothing.
+        // Skip presses on the segment that is already on.
         if *interaction != Interaction::Pressed || toggle.0 == now {
             continue;
         }
@@ -4424,8 +3233,7 @@ fn handle_mode_toggle(
             (EditorMode::Evaluate, EditorMode::Normal) => leave_evaluation(&mut eval),
             (EditorMode::Evaluate, _) => {}
             (_, EditorMode::Evaluate) => {
-                // The segment is far from the list, so a refusal is said the
-                // way a key's is (`DiagnosticsAlarm`).
+                // Far from the list, so a refusal raises the alarm (`DiagnosticsAlarm`).
                 if start_refused(&eval, &diagnostics) {
                     alarm.since = Some(time.elapsed_secs());
                 }
@@ -4434,7 +3242,7 @@ fn handle_mode_toggle(
             (_, EditorMode::Insert) => {
                 prompt.clear();
                 *mode = EditorMode::Insert;
-                // The caret is drawn per mode, and it is a scene entity.
+                // The caret is a scene entity drawn per mode.
                 rebuild.0 = true;
             }
             (_, EditorMode::Normal) => {
@@ -4452,15 +3260,13 @@ fn handle_mode_toggle(
     }
 }
 
-/// Clicking a suggestion is the same act as `Enter` on it — without this the
-/// mode control would hand a mouse user a list they cannot use.
+/// Clicking a suggestion is the same as `Enter` on it.
 fn handle_insert_prompt_click(
     interaction_q: Query<(&Interaction, &InsertPromptOption), Changed<Interaction>>,
     eval: Res<EvalState>,
     orbit: Res<camera::OrbitCamera>,
     mut state: ResMut<GraphState>,
-    // Written, not read: a kind that comes into the world unfinished moves the
-    // caret onto the cell that finishes it.
+    // Written: an unfinished kind moves the caret onto the cell that finishes it.
     mut pick: ResMut<PickState>,
     mut prompt: ResMut<InsertPrompt>,
     mut pending: ResMut<PendingNode>,
@@ -4488,17 +3294,8 @@ fn handle_insert_prompt_click(
     }
 }
 
-/// Leaving INSERT without committing anything — the one act behind `Escape`
-/// and behind a click on the control's NORMAL half.
-///
-/// What was typed is dropped: there is no half-written name worth keeping. And
-/// where what stands under the caret was built a moment ago and is still
-/// waiting for its one mandatory property, dropping what was typed means
-/// dropping the node: a cancelled insert leaves no placeholder behind, and the
-/// caret goes back to the cell it was standing on.
-///
-/// Says whether it did drop one, which is the one case where the graph a
-/// caller was still holding questions about is gone underneath it.
+/// Leave INSERT without committing: drops the typed text and an unfinished node, putting
+/// the caret back. Returns whether a node was dropped.
 fn leave_insert_mode(
     state: &mut GraphState,
     pick: &mut PickState,
@@ -4508,17 +3305,8 @@ fn leave_insert_mode(
     mode: &mut EditorMode,
     rebuild: &mut NeedsRebuild,
 ) -> bool {
-    // An edge being drawn is unmade the way a half-built node is, and by the
-    // same act: leaving INSERT is what cancels whatever INSERT had open. The
-    // pointer's draft goes too — it is the button that would have committed it
-    // and Escape is allowed to overrule a held button.
-    //
-    // The caret goes back to where the aim started, for the reason it goes back
-    // after a cancelled insert: an aim that was thought better of should leave
-    // no trace, and where the caret was standing is part of that. The cell and
-    // not the anchor, unlike after a commit — nothing was changed, so the cell
-    // the caret left is still exactly the cell it left. A pointer draft has no
-    // such cell and moves nothing.
+    // Leaving INSERT also cancels an edge draft; a caret draft puts the caret back on the
+    // cell where the aim started.
     let home = draft.caret_before();
     if draft.active.take().is_some() {
         if let Some(home) = home {
@@ -4538,19 +3326,13 @@ fn leave_insert_mode(
     prompt.clear();
     if *mode != EditorMode::Normal {
         *mode = EditorMode::Normal;
-        // The caret is drawn per mode, and it is a scene entity.
+        // The caret is a scene entity drawn per mode.
         rebuild.0 = true;
     }
     false
 }
 
-/// The next property of the panel after the one the caret stands on, and
-/// nothing else: gaps are skipped, and there is no wrap.
-///
-/// `TAB` walks every row and comes round again, because walking is what it is
-/// for. This is the other thing — what is left to answer after an answer — and
-/// a place to build is not something left to answer, nor is the row that was
-/// just filled in.
+/// The next property row after the caret's, skipping gaps and without wrapping.
 fn next_property_cell(state: &GraphState, pick: &PickState) -> Option<IVec3> {
     let subject = panel_subject(state, pick)?;
     let here = caret_row_address(state, pick);
@@ -4563,14 +3345,8 @@ fn next_property_cell(state: &GraphState, pick: &PickState) -> Option<IVec3> {
         .map(|row| row.cell)
 }
 
-/// What follows a committed row, whichever key or click committed it.
-///
-/// INSERT stays on while there is anything left to say about the node the
-/// caret stands on — first whatever the new node still owes, then every
-/// property of it that has not been reached yet. An Input is the whole rule in
-/// one: built, it owes a type; typed, the name is next; named, there is nothing
-/// further and INSERT ends. It is `TAB` without the wrap, which is what makes
-/// it an end rather than a round.
+/// What follows a committed row: INSERT stays on while the node still has properties
+/// left to answer.
 fn commit_outcome(
     state: &GraphState,
     pick: &mut PickState,
@@ -4582,12 +3358,8 @@ fn commit_outcome(
 ) {
     prompt.clear();
     rebuild.0 = true;
-    // A node that came into the world unfinished has already had the caret put
-    // on the cell that names what it owes, and that cell is where the answer
-    // has to be given — so there is nowhere else to go first.
     let stay = matches!(outcome, Inserted::Pending(_));
-    // Answering a property is what finishes a node, so any commit clears the
-    // mark — and a new one only ever comes from a `Create`.
+    // Any commit finishes the pending node; a new one only comes from `Create`.
     pending.0 = match outcome {
         Inserted::Pending(edit) => Some(edit),
         Inserted::Done => None,
@@ -4599,61 +3371,37 @@ fn commit_outcome(
     let next = next_property_cell(state, pick);
     match next {
         Some(cell) => pick.selected_pos = state.root_graph().clamp_to_volume(cell),
-        // Nothing further to say about it: a Constant *is* its literal and a
-        // call *is* its function, both already given by the row that built
-        // them, and the last property of a node is the last thing it has.
+        // Nothing left to answer.
         None => *mode = EditorMode::Normal,
     }
 }
 
-/// The suggestions the prompt currently offers — which is a question about the
-/// caret's cell first and about the typed text second. Each cell names one
-/// property, so each answers with the rows that property can take.
-///
-/// The prefix filters, the legality only greys — those are two different
-/// questions, and typing must not make a row silently disappear because the
-/// caret happens to stand somewhere it is not allowed. The typed literal is
-/// the exception that proves it: there the prefix is not something to filter
-/// by, it *is* the row.
+/// The suggestions the prompt offers for the caret's cell and the typed text.
+/// The prefix filters, legality only greys.
 fn prompt_candidates(state: &GraphState, pick: &PickState, text: &str) -> Vec<Suggestion> {
     match insert_target(state, pick) {
         InsertTarget::Create => create_candidates(state, pick, text),
-        // A wiring is not a row anything could offer. What the anchor's INSERT
-        // proposes is the blinking edge itself, out in the picture where the
-        // two ends it joins can be seen — a list naming anchors would be the
-        // same statement written worse.
+        // An anchor's INSERT proposes the blinking edge itself, not a list.
         InsertTarget::Connect(_) => Vec::new(),
-        // A name answers to no list. The one row is the text itself, which
-        // keeps what `Return` commits visible in the place it is visible for
-        // every other property.
+        // A name has one row: the text itself.
         InsertTarget::Edit(_, EditTarget::InputName) => vec![Suggestion {
             action: PromptAction::SetName(text.to_string()),
             label: text.to_string(),
             detail: "Name".to_string(),
-            // An empty name is a name: an Input is identified by its index,
-            // and clearing the name has to stay possible.
+            // An Input is identified by its index, so an empty name is allowed.
             allowed: true,
         }],
-        // A declared type is a closed set of five, all of them always legal —
-        // the node already stands there, so nothing about the caret can forbid
-        // one. No literal, and for the same reason on both: what an Input and
-        // a Tunnel declare is the *shape* of a value that arrives from
-        // somewhere else, never the value.
+        // A declared type: five rows, always legal, never a literal.
         InsertTarget::Edit(_, EditTarget::InputType | EditTarget::TunnelType) => type_rows(text),
-        // A Constant *is* its literal, so only literals are offered. Naming a
-        // bare type here would build a constant with nothing in it, which
-        // `eval_value_for_type` refuses anyway.
+        // A Constant is its literal, so only literals are offered.
         InsertTarget::Edit(_, EditTarget::ConstantValue) => literal_rows(text),
-        // Both at once, and that is the whole point of the cell: `Integer`
-        // casts to integers, `42` produces the integer 42. A cast has one
-        // answer it cannot give, which is `none`.
+        // `Integer` casts to integers, `42` produces 42; `none` is refused.
         InsertTarget::Edit(_, EditTarget::CastType) => refuse_none_cast(type_or_literal_rows(text)),
         InsertTarget::Edit(_, EditTarget::PatternType) => type_or_literal_rows(text),
     }
 }
 
-/// A base type or a literal, in one list — what a TypeCast's and a Pattern's
-/// cell can both be set to.
+/// A base type or a literal, in one list.
 fn type_or_literal_rows(text: &str) -> Vec<Suggestion> {
     literal_rows(text)
         .into_iter()
@@ -4661,16 +3409,7 @@ fn type_or_literal_rows(text: &str) -> Vec<Suggestion> {
         .collect()
 }
 
-/// Refuse `none` as a cast target.
-///
-/// A cast to `none` would ignore whatever flows in and hand back a fixed
-/// `none` — which is a Constant, spelled the long way round and with an input
-/// anchor that means nothing. A Pattern is the opposite case and keeps it: an
-/// arm that matches `none` is how the sad path is caught.
-///
-/// Greyed rather than dropped, because those are two different questions: the
-/// prefix filters and the legality only greys. A row that vanished as the word
-/// was typed would leave the user looking for a typo.
+/// Grey out `none` as a cast target: that would be a Constant with a meaningless input.
 fn refuse_none_cast(rows: Vec<Suggestion>) -> Vec<Suggestion> {
     rows.into_iter()
         .map(|mut row| {
@@ -4683,8 +3422,7 @@ fn refuse_none_cast(rows: Vec<Suggestion>) -> Vec<Suggestion> {
         .collect()
 }
 
-/// Shift reports the uppercase character and the labels are CamelCase, so every
-/// prefix test has to ignore case in both directions.
+/// Case-insensitive prefix test (Shift reports uppercase, labels are CamelCase).
 fn matches_prefix(label: &str, text: &str) -> bool {
     label
         .to_ascii_lowercase()
@@ -4705,10 +3443,7 @@ fn type_rows(text: &str) -> Vec<Suggestion> {
         .collect()
 }
 
-/// The literal the text spells, if any, and the three that are written as a
-/// word — as rows that *set* a property rather than build a node. The create
-/// prompt spells the same two sources of literals its own way, because there
-/// they build a Constant instead.
+/// The literal the text spells, if any, plus the three word literals, as setter rows.
 fn literal_rows(text: &str) -> Vec<Suggestion> {
     let typed = typed_literal(text).map(|(choice, raw, _closed)| {
         let r#type = make_etype(choice, Some(raw.clone()));
@@ -4740,9 +3475,8 @@ fn literal_rows(text: &str) -> Vec<Suggestion> {
         .collect()
 }
 
-/// What the prompt offers on a cell that names nothing: the node kinds, the
-/// literals and every declared function, each with whether it may be created
-/// where the caret stands.
+/// Node kinds, literals and declared functions for a cell that names nothing, each with
+/// whether it may be created there.
 fn create_candidates(state: &GraphState, pick: &PickState, text: &str) -> Vec<Suggestion> {
     let prefix = text.to_ascii_lowercase();
     let scope = state.scope_of_caret(pick);
@@ -4753,9 +3487,7 @@ fn create_candidates(state: &GraphState, pick: &PickState, text: &str) -> Vec<Su
             s.local,
         )
     });
-    // A HashMap has no order, so an as-it-comes iteration would reshuffle the
-    // list between frames. Sorted by name — byte order, which puts the symbols
-    // ahead of the words and leaves `||` behind `substr`.
+    // Sorted by name for a stable order between frames.
     let mut functions: Vec<_> = state.function_declarations.iter().collect();
     functions.sort_by(|a, b| a.1.name.cmp(&b.1.name));
 
@@ -4764,26 +3496,16 @@ fn create_candidates(state: &GraphState, pick: &PickState, text: &str) -> Vec<Su
     };
 
     let mut candidates: Vec<Suggestion> = Vec::new();
-    // The typed literal is not prefix-filtered — it *is* the text, and nothing
-    // could hide behind it: no declared name begins with a digit or a quote.
-    // It leads the list because it is the most literal reading of what stands
-    // there.
+    // The typed literal is not prefix-filtered and leads the list.
     if let Some((choice, raw, _closed)) = typed_literal(text) {
         let r#type = make_etype(choice, Some(raw.clone()));
-        // Checked with the one validator this codebase has, and the same one
-        // the value will meet again at evaluation time — so a row that commits
-        // here cannot fail there. It reads the raw text, not the typed one:
-        // its `Char` arm wants exactly one character and would refuse `'c'`.
+        // Same validator as evaluation, so a row that commits here cannot fail there.
         let parses = eval::EValue::parse(&r#type, &raw).is_ok();
         let kind = AddKind::Constant(choice, Some(raw));
         let allowed = parses && caret_allows(&kind);
         candidates.push(Suggestion {
             action: PromptAction::Create(kind),
-            // Through the type's own rendering while it parses, which puts the
-            // quotes back on: `'a` is offered as `'a'`, so the closing quote
-            // reads as implied rather than as missing. What does not parse
-            // keeps the typed text — dressing `'ab` up as `'ab'` would promise
-            // something that cannot be built.
+            // Show the parsed rendering (closing quote implied) only if it parses.
             label: if parses {
                 r#type.to_string()
             } else {
@@ -4826,17 +3548,9 @@ fn create_candidates(state: &GraphState, pick: &PickState, text: &str) -> Vec<Su
     candidates
 }
 
-/// The literal the prompt text spells, if it spells one: its type, the raw
-/// text between the quotes, and whether a closing quote has been typed.
-///
-/// The closing quote is optional — `'a` and `'a'` name the same character — so
-/// the raw text drops a leading quote and *at most one* matching trailing one.
-/// That makes `'''` the apostrophe and `''` nothing at all, which is not a
-/// character and so cannot be committed. The empty *string* on the other hand
-/// exists, so a lone `"` is a complete literal while a lone `'` is not.
-///
-/// A bare `-` or `+` is not a number, it is the name of a function, and the
-/// list has to keep offering it.
+/// The literal the prompt text spells: its type, the raw text between the quotes, and
+/// whether a closing quote was typed. The closing quote is optional; `''` is not a char,
+/// `"` is the empty string. A bare `-` or `+` is a function name, not a number.
 fn typed_literal(text: &str) -> Option<(TypeChoice, String, bool)> {
     let first = text.chars().next()?;
     let quote = match first {
@@ -4857,11 +3571,7 @@ fn typed_literal(text: &str) -> Option<(TypeChoice, String, bool)> {
     Some((quote, raw.to_string(), closed))
 }
 
-/// Whether `Space` writes a space instead of making room: inside a quote that
-/// has not been closed yet, and only there. Without it a string with a space
-/// in it could not be typed at all. It asks `typed_literal`, so opening and
-/// closing are decided in one place — were the two to drift apart, `Space`
-/// would type into a literal the parser already considers finished.
+/// Whether `Space` writes a space: only inside an unclosed quote.
 fn in_open_quote(text: &str) -> bool {
     matches!(
         typed_literal(text),
@@ -4869,21 +3579,13 @@ fn in_open_quote(text: &str) -> bool {
     )
 }
 
-/// The parameter types of a declared function, for the prompt's muted right
-/// column: it is what tells `charAt` from `concat`, and `substr` from `min`,
-/// before the node exists.
-///
-/// Inputs only. The output type is what the finished node's own output anchor
-/// shows, and spelling it out here would nearly double the widest row.
+/// The parameter types of a declared function, for the prompt's muted right column.
 fn signature_detail(declaration: &model::function_declaration::FunctionDeclaration) -> String {
     declaration
         .inputs
         .iter()
         .map(|parameter| match &parameter.r#type {
-            // An unconstrained parameter — `=` and `!=` compare any two values
-            // — has no name in the type language: `EType::None` is the failed
-            // result, not a top type, and the declaration's doc says `EType`
-            // must not grow one. So this column says it in prose instead.
+            // An unconstrained parameter has no name in the type language.
             None => "any".to_string(),
             Some(r#type) => short_type_name(r#type),
         })
@@ -4891,17 +3593,12 @@ fn signature_detail(declaration: &model::function_declaration::FunctionDeclarati
         .join(",")
 }
 
-/// A literal's type for that same column — through `short_type_name` as well,
-/// so `Int` reads as `Int` in both halves of the list rather than as `Integer`
-/// in one of them. `type_choice_label` keeps the long word for the rows that
-/// *are* a type, where it is the thing being named rather than an aside.
+/// A literal's type for that column, spelled short like the parameter types.
 fn literal_type_name(choice: TypeChoice) -> String {
     short_type_name(&infer::from_model_type(&make_etype(choice, None)))
 }
 
-/// A type as the suggestion list spells it. `EType`'s own rendering writes
-/// `Integer`, which is the right word everywhere it has room; a row that has
-/// to fit `Char|String,Char|String` beside a name does not.
+/// A type as the suggestion list spells it (`Int` rather than `Integer`).
 fn short_type_name(r#type: &infer::EType) -> String {
     match r#type {
         infer::EType::Int(_) => "Int".to_string(),
@@ -4914,14 +3611,8 @@ fn short_type_name(r#type: &infer::EType) -> String {
     }
 }
 
-/// Step the highlight to the next committable suggestion. Rows that are greyed
-/// out can never be committed, so the highlight does not stop on them.
-///
-/// It walks in one direction and **does not wrap**: stepping off either end
-/// leaves the list, and with nothing highlighted `Return` is the editor's
-/// newline again. That is the way back out, and a wrapping list would have none
-/// short of `Escape`. From outside the list the two ends are one keypress away —
-/// down enters at the first row, up at the last.
+/// Step the highlight to the next committable suggestion, skipping greyed rows.
+/// Does not wrap: stepping off either end leaves the list, so `Return` is a newline again.
 fn step_selection(candidates: &[Suggestion], from: Option<usize>, delta: isize) -> Option<usize> {
     let len = candidates.len();
     if len == 0 {
@@ -4941,21 +3632,8 @@ fn step_selection(candidates: &[Suggestion], from: Option<usize>, delta: isize) 
     None
 }
 
-/// Where the highlight lands after the text changed: the first suggestion that
-/// can actually be committed — and none at all while nothing is typed, because
-/// nothing typed is nothing chosen. On a create prompt a highlight there would
-/// also take `Return` away from the column it opens; on a node that was built a
-/// keystroke ago and is waiting for its type, it would answer the question with
-/// whatever row happened to sort first.
-///
-/// The one exception is a row that *is* the text. An Input's name answers to no
-/// list: its single row carries whatever has been typed, and an empty name is a
-/// name — an Input is told apart by its index, so clearing the name has to stay
-/// committable. So an empty prompt highlights a row whose label is empty too,
-/// and nothing else.
-///
-/// The rule lives here rather than in the callers, so there is one place that
-/// decides it.
+/// Where the highlight lands after the text changed: the first committable row, or none
+/// while nothing is typed (except a row whose label is empty, e.g. an Input's name).
 fn first_selection(text: &str, candidates: &[Suggestion]) -> Option<usize> {
     let index = candidates
         .iter()
@@ -4963,39 +3641,23 @@ fn first_selection(text: &str, candidates: &[Suggestion]) -> Option<usize> {
     (!text.is_empty() || candidates[index].label.is_empty()).then_some(index)
 }
 
-/// Re-ask the list after the text changed. Every key that edits the text ends
-/// in this, and it is a function rather than six copies because the list
-/// depends on the caret as much as on the text, and that pair is easy to get
-/// half right.
+/// Re-ask the list after the text changed.
 fn reselect(prompt: &mut InsertPrompt, state: &GraphState, pick: &PickState) {
     let candidates = prompt_candidates(state, pick, &prompt.text);
     prompt.selected = first_selection(&prompt.text, &candidates);
 }
 
-/// The highlight as it stands against *this* list. Clamped on read rather than
-/// on write: a caret move under a standing prompt can shorten the list, and a
-/// stale index must not survive that. Sole reader of `InsertPrompt::selected`,
-/// so the row that is drawn highlighted and the row `Return` commits can never
-/// come apart.
+/// The highlight clamped against this list; sole reader of `InsertPrompt::selected`.
 fn clamped_selection(candidates: &[Suggestion], selected: Option<usize>) -> Option<usize> {
     selected
         .filter(|_| !candidates.is_empty())
         .map(|index| index.min(candidates.len() - 1))
 }
 
-/// How many suggestions are on screen at once. There is no scrolling in this
-/// codebase, so a longer list is windowed rather than clipped — the highlight
-/// has to be able to walk all the way to the last entry.
+/// How many suggestions are on screen at once; longer lists are windowed.
 const PROMPT_ROWS: usize = 8;
 
-/// The slice of the candidate list that is on screen, always containing
-/// `selected`.
-///
-/// Derived from `selected` rather than remembered: a stored scroll offset
-/// would go stale the moment a keystroke or a caret move reshapes the list,
-/// the same reason `selected` itself is re-clamped on read. The cost is that
-/// the list slides by one per keypress once the highlight passes the middle,
-/// instead of standing still until the highlight reaches an edge.
+/// The slice of the candidate list that is on screen, always containing `selected`.
 fn prompt_window(len: usize, selected: usize) -> std::ops::Range<usize> {
     if len <= PROMPT_ROWS {
         return 0..len;
@@ -5006,21 +3668,16 @@ fn prompt_window(len: usize, selected: usize) -> std::ops::Range<usize> {
     start..start + PROMPT_ROWS
 }
 
-/// The prompt's suggestion rows, windowed around the highlight. Shared by the
-/// prompt that creates nodes and the ones that change a property: the rows are
-/// the same rows, only the container differs — which is why this takes no
-/// marker of its own and the caller tags its own container.
+/// The prompt's suggestion rows, windowed around the highlight; the caller tags the container.
 fn spawn_prompt_rows(
     options: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     candidates: &[Suggestion],
     selected: Option<usize>,
 ) {
-    // With no highlight the window has nothing to follow, so it sits where the
-    // list starts — which is where the first arrow keypress enters it.
+    // With no highlight the window sits at the start.
     let window = prompt_window(candidates.len(), selected.unwrap_or(0));
-    // What the window hides is said, not swallowed: the list can be long
-    // enough that a silent cut would read as "that is all there is".
+    // Say what the window hides.
     if window.start > 0 {
         spawn_prompt_hint(options, font, format!("… {} more above", window.start));
     }
@@ -5030,8 +3687,7 @@ fn spawn_prompt_rows(
         .take(window.end)
         .skip(window.start)
     {
-        // Only a committable row can hold the highlight, so a greyed one never
-        // looks like the answer to `Enter`.
+        // Only a committable row can hold the highlight.
         let highlighted = selected == Some(index) && suggestion.allowed;
         let label_color = if suggestion.allowed {
             Color::srgb(0.85, 0.85, 0.9)
@@ -5050,18 +3706,9 @@ fn spawn_prompt_rows(
             },
             BackgroundColor(if highlighted { ROW_HOT } else { FILL_NONE }),
         ));
-        // A greyed row is not clickable at all, for the same reason the "… N
-        // more" tally is not: what cannot be committed must not be committable
-        // by another route. `Enter` filters on `allowed`, but the click path
-        // commits whatever the row carries — and only the *create* actions are
-        // checked a second time, inside `insert_node_kind`.
+        // Greyed rows are not clickable: the click path does not re-check `allowed`.
         if suggestion.allowed {
-            // A quieter lift than the highlight, and deliberately so: in this
-            // list the full `ROW_HOT` already means *this is what `Enter`
-            // takes*, and a pointer that said the same thing would be a second
-            // answer to a question with one. The highlighted row still lifts,
-            // just barely, so that hovering it is not the one place the
-            // pointer goes unanswered.
+            // A quieter lift than the highlight, which already means "what `Enter` takes".
             entity.insert((
                 Button,
                 InsertPromptOption(suggestion.action.clone()),
@@ -5081,9 +3728,7 @@ fn spawn_prompt_rows(
                 text_font(font, 14.0),
                 TextColor(label_color),
             ));
-            // Spawned only when it says something — `SpaceBetween` already
-            // puts a lone child at the start, so a row without a detail
-            // needs no empty placeholder to stay left-aligned.
+            // Spawned only when non-empty; `SpaceBetween` keeps a lone child left-aligned.
             if !suggestion.detail.is_empty() {
                 row.spawn((
                     Text::new(suggestion.detail.clone()),
@@ -5093,9 +3738,7 @@ fn spawn_prompt_rows(
                     } else {
                         label_color
                     }),
-                    // The signature is the row's width, not its slack:
-                    // shrinking it would wrap `Char|String,Char|String`
-                    // onto a second line and make the rows uneven.
+                    // Do not shrink the signature, or rows would wrap unevenly.
                     Node {
                         flex_shrink: 0.0,
                         ..default()
@@ -5113,8 +3756,7 @@ fn spawn_prompt_rows(
     }
 }
 
-/// A row that counts what the window leaves off. It carries neither `Button`
-/// nor `InsertPromptOption`: clicking a tally must not build anything.
+/// A row counting what the window leaves off; not clickable.
 fn spawn_prompt_hint(options: &mut ChildSpawnerCommands, font: &Handle<Font>, text: String) {
     options
         .spawn(Node {
@@ -5133,14 +3775,7 @@ fn spawn_prompt_hint(options: &mut ChildSpawnerCommands, font: &Handle<Font>, te
 // ── Editor panel UI ─────────────────────────────────────────
 
 /// Build the left column: the two address lines, then the panel under them.
-///
-/// `top: 56.0` clears the New/Help row above — 12 px down, and about 33 high
-/// with `chrome_button_node`'s padding around 14 px text.
-///
-/// Spanned from edge to edge rather than given the panel's width, because the
-/// relative line is as long as the caret is deep and there is no reason to
-/// fold it while the screen is still going. The panel states its own 280 and
-/// so keeps it; the lines take what is left, and wrap at the far margin.
+/// `top: 56.0` clears the New/Examples row above.
 fn spawn_editor_column(mut commands: Commands, ui_font: Res<UiFont>) {
     commands
         .spawn((
@@ -5170,12 +3805,8 @@ fn spawn_editor_column(mut commands: Commands, ui_font: Res<UiFont>) {
                 TextColor(Color::srgb(0.85, 0.85, 0.9)),
                 AddressLine::Absolute,
             ));
-            // The panel's frame, spawned once and never taken down. Empty at
-            // startup — `sync_editor_panel` fills it. It flows under the lines
-            // rather than standing at a `top` of its own, so however far they
-            // wrapped is how far down it begins. `Button` on the root so
-            // `pick_cells`' `over_ui` test covers it and a click on the panel
-            // doesn't move the caret to whatever cell lies behind it.
+            // The panel's frame, never despawned; `sync_editor_panel` fills it. `Button` keeps
+            // clicks on it from moving the caret.
             column.spawn((
                 Node {
                     width: Val::Px(280.0),
@@ -5195,38 +3826,21 @@ fn spawn_editor_column(mut commands: Commands, ui_font: Res<UiFont>) {
 
 #[derive(Default, PartialEq, Eq, Clone)]
 struct EditorPanelFingerprint {
-    /// The whole drawn view, values included — every row's text is in here, so
-    /// a commit that changes one under a standing panel moves the fingerprint.
+    /// The whole drawn view, values included.
     subject: Option<PanelSubject>,
-    /// Which row the caret stands on. Moving between two cells of the *same*
-    /// node changes only this, which is why it is not folded into the subject.
+    /// Which row the caret stands on (moves without the subject changing).
     focus: Option<usize>,
-    /// The prompt's text, cursor and highlight, but only while the panel is
-    /// drawing it. That is also the bit that catches the NORMAL→INSERT switch,
-    /// where nothing else in here moves.
+    /// The prompt's text, cursor and highlight, while the panel draws it.
     prompt: Option<(String, usize, Option<usize>)>,
     candidates: Vec<Suggestion>,
-    /// Where the edge being drawn has got to, while one is being drawn. Its own
-    /// field because nothing else in here moves when the aim steps: the caret
-    /// has not moved, the node's rows say the same as before, and the panel
-    /// would otherwise stand still while the picture changed under it.
+    /// Where the edge being drawn has got to, while one is.
     connect: Option<String>,
     visible: bool,
 }
 
-/// The panel beside the caret: the node the caret stands on, every property
-/// that node has, and the addressed one picked out — outlined in NORMAL, typed
-/// into in INSERT.
-///
-/// One panel and not two. It also carries the create prompt, because a cell
-/// that names no property is still a cell of the same volume, and standing
-/// there is still standing somewhere: on the gap between two arms of a Match it
-/// is the row that would open, and on an empty cell it is the panel's whole
-/// content.
-///
-/// Sole writer of the panel's `display`, so the modals are folded in here
-/// rather than left to `EditorChrome`; contents are respawned only when the
-/// fingerprint moves.
+/// The panel beside the caret: the node it stands on, its properties, and the addressed
+/// one outlined (NORMAL) or typed into (INSERT); also hosts the create prompt.
+/// Sole writer of the panel's `display`; contents respawn only when the fingerprint moves.
 fn sync_editor_panel(
     mut commands: Commands,
     state: Res<GraphState>,
@@ -5246,9 +3860,7 @@ fn sync_editor_panel(
     let focus = subject
         .as_ref()
         .and_then(|s| s.rows.iter().position(|row| row.address == here));
-    // Where the caret's cell is not a row the panel drew — an empty cell, or a
-    // hole in a node that names nothing — the create prompt stands on its own
-    // at the foot of the panel instead of inside a row.
+    // Where the caret's cell is not a panel row, the create prompt stands alone at the foot.
     let loose_prompt =
         *mode == EditorMode::Insert && focus.is_none() && matches!(here, RowAddress::ArmGap(_));
     let visible = (subject.is_some() || loose_prompt)
@@ -5262,19 +3874,8 @@ fn sync_editor_panel(
         Vec::new()
     };
     let selected = clamped_selection(&candidates, prompt.selected);
-    // The edge being drawn, said the way every other address in the editor is
-    // said. Not a row: a row of the panel names a property, and an anchor names
-    // none — which is the whole reason the caret standing on one means "wire
-    // this" and not "answer that". So it stands under the rows instead, and
-    // only while there is an edge being drawn.
-    //
-    // Both ends, and in the direction the edge would be stored — producer to
-    // consumer — rather than in the order the two were reached. The caret marks
-    // one end and the panel's own heading says which node that is, so a line
-    // naming only the other end would leave the reader assembling the sentence
-    // from two places. And there is the end the caret cannot stand on: a
-    // Tunnel's input has no addressable cell, so for that one this line is the
-    // only thing that says where the edge goes.
+    // The edge being drawn, producer to consumer. The only place a Tunnel input end is named,
+    // as it has no addressable cell.
     let connect = (editing && matches!(here, RowAddress::Connect(_))).then(|| {
         let address = |anchor: &model::anchor::Id| {
             state
@@ -5285,8 +3886,7 @@ fn sync_editor_panel(
         };
         match draft.wiring() {
             Some((from, to)) => format!("{} → {}", address(&from), address(&to)),
-            // Only the Output of an otherwise empty program can say this: there
-            // is no producer anywhere for its input to come from.
+            // Only an Output in an otherwise empty program: no producer exists.
             None => "nothing to reach".to_string(),
         }
     });
@@ -5327,8 +3927,7 @@ fn sync_editor_panel(
             for (index, row) in subject.rows.iter().enumerate() {
                 let focused = focus == Some(index);
                 if matches!(row.address, RowAddress::ArmGap(_)) {
-                    // A gap is a row at every arm for `TAB`'s sake; for the eye
-                    // it opens only where the caret is standing in it.
+                    // A gap is a row for `TAB`, but only visible where the caret stands.
                     if focused {
                         spawn_arm_gap(panel, font, editing, &prompt, &candidates, selected);
                     }
@@ -5345,9 +3944,7 @@ fn sync_editor_panel(
                             selected,
                         );
                     } else if focused {
-                        // The same box INSERT types in, only quiet: nothing
-                        // moves on the switch, the border lights up and the
-                        // text starts answering.
+                        // The same box INSERT types in, only quiet.
                         slot.spawn((
                             editor_text_input_node(),
                             BackgroundColor(Color::srgba(0.06, 0.06, 0.12, 0.95)),
@@ -5361,8 +3958,7 @@ fn sync_editor_panel(
                             ));
                         });
                     } else {
-                        // Dimmer than the addressed row, and no box: it is here
-                        // to be read, and reaching it is what `TAB` is for.
+                        // Dimmer than the addressed row, and no box.
                         slot.spawn((
                             Text::new(row.value.clone()),
                             text_font(font, 14.0),
@@ -5404,8 +4000,7 @@ fn sync_editor_panel(
     });
 }
 
-/// The place a new arm would go: the line it would open on, and in INSERT the
-/// prompt that builds it — which on this cell offers nothing but `Pattern`.
+/// The place a new arm would go; in INSERT the prompt there offers only `Pattern`.
 fn spawn_arm_gap(
     panel: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -5467,11 +4062,7 @@ fn spawn_labeled_row(
                 Text::new(label.to_string()),
                 text_font(font, 13.0),
                 TextColor(Color::srgb(0.6, 0.6, 0.7)),
-                // A label is one word and stays one line. `min_width` and not
-                // `width`, because an arm's number grows with the arm count and
-                // no fixed column is provably wide enough: the short labels
-                // still line up on the same edge they always did, and a long
-                // one takes the room it needs instead of breaking in half.
+                // `min_width`, not `width`: an arm's number grows with the arm count.
                 TextLayout::new_with_no_wrap(),
                 Node {
                     min_width: Val::Px(70.0),
@@ -5490,8 +4081,7 @@ fn spawn_labeled_row(
         });
 }
 
-/// Shape of a one-line input: the prompt's own text line, and the modal fields
-/// that still are real text boxes.
+/// Shape of a one-line input field.
 fn editor_text_input_node() -> Node {
     Node {
         padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
@@ -5503,13 +4093,7 @@ fn editor_text_input_node() -> Node {
     }
 }
 
-/// The prompt itself: the line being typed with the caret drawn at the cursor,
-/// and the suggestion rows under it.
-///
-/// The same widget wherever it stands — in a property's row, on the line where
-/// an arm would open, or alone in a panel that is about no node. It carries no
-/// marker of its own, for the reason `spawn_prompt_rows` carries none: whatever
-/// holds it is already tagged, and `despawn` takes its children with it.
+/// The prompt itself: the line being typed with the caret at the cursor, and the rows under it.
 fn spawn_prompt_body(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -5538,9 +4122,7 @@ fn spawn_prompt_body(
                     row.spawn((
                         Text::new(format!("{}|{}", before, after)),
                         text_font(font, 14.0),
-                        // A prefix nothing answers to is shown on the text
-                        // itself. An empty box below would read as a broken
-                        // widget instead of as a refusal.
+                        // A prefix nothing answers to is shown on the text itself.
                         TextColor(if candidates.is_empty() {
                             Color::srgb(0.95, 0.30, 0.30)
                         } else {
@@ -5567,13 +4149,7 @@ fn spawn_prompt_body(
         });
 }
 
-/// Begin a run: the checks a press has to pass, and whichever phase comes of
-/// them — the values modal where there are Inputs to answer for, otherwise the
-/// run itself, at step 0.
-///
-/// A free function because two buttons start a run now. `▶` takes a step at a
-/// time from here on, `▶▌` goes to the end, but what it takes to *start* is the
-/// same question asked once.
+/// Begin a run: the values modal if there are Inputs, otherwise the run at step 0.
 fn begin_evaluation(
     eval: &mut EvalState,
     state: &GraphState,
@@ -5584,21 +4160,12 @@ fn begin_evaluation(
         // Already showing a modal or running — ignore.
         return;
     }
-    // What used to be one question asked here — is anything wired to the Output —
-    // is now the whole of what `lint` finds, and it is asked of the graph
-    // standing still rather than discovered a step into the run.
-    //
-    // No modal. A modal names one thing, has to be dismissed before the graph
-    // can be looked at, and would take the list with it; the panel is already
-    // on screen, says all of them at once, and each row goes to the cell it is
-    // about. Unfolding it is the whole of the answer — the press is not
-    // ignored, it is answered somewhere the answer can be acted on.
+    // Blocking diagnostics refuse the run; the problem list is already on screen.
     if diagnostics.blocking() {
         open.0 = true;
         return;
     }
-    // Flatten pattern sub-scenes in so eval and var-decl collection see every
-    // node, not just the program-level ones.
+    // Flatten pattern sub-scenes so eval sees every node.
     let graph = state.root_graph().flattened_graph();
     let inputs = infer::collect_inputs(&graph);
     if !inputs.is_empty() {
@@ -5610,10 +4177,7 @@ fn begin_evaluation(
         };
         return;
     }
-    // A program with no Inputs still opens on step 0. There is nothing waiting
-    // at its edges to look at, which is what a program given nothing looks like
-    // — and the alternative is starting such a run one step in while every other
-    // run starts at zero, so that the number on screen would mean two things.
+    // A program with no Inputs also opens on step 0.
     eval.phase = EvalPhase::Running {
         states: vec![eval::State::nothing_yet()],
         current: 0,
@@ -5621,10 +4185,7 @@ fn begin_evaluation(
     };
 }
 
-/// Nothing but the press. What the button *looks* like is
-/// `update_step_button_visuals`' business, along with the rest of the row —
-/// see the note there about why the tint used to live in each handler and no
-/// longer does.
+/// Only the press; the look is `update_step_button_visuals`' job.
 fn handle_evaluate_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<EvaluateButton>)>,
     mut eval: ResMut<EvalState>,
@@ -5637,13 +4198,8 @@ fn handle_evaluate_button(
     }
 }
 
-/// Identifier of the currently displayed modal kind, used by sync_modal_ui
-/// to detect phase transitions without comparing full enum payloads.
-///
-/// And by `keymap::Context`, for the same reason from the other side: which
-/// dialog stands is all a key binding asks, never what it holds — so moving
-/// the lit row of the Examples list neither respawns the modal nor rebuilds
-/// the panel.
+/// The currently displayed modal kind, without its payload; used to detect phase
+/// transitions and by `keymap::Context`.
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum ModalKind {
     #[default]
@@ -5695,10 +4251,7 @@ fn sync_modal_ui(
         EvalPhase::InputPrompt { inputs } => {
             let root = state.root_graph();
             let graph = root.flattened_graph();
-            // Asked for by index as well as by name, and listed in the index's
-            // order: the index is the one label every Input is certain to
-            // have — a name may be empty and two Inputs may carry the same
-            // one — so it leads, and the same number stands on the node itself.
+            // Listed by index: the one label every Input is certain to have.
             let mut rows: Vec<(Option<usize>, model::node::Id, String)> = inputs
                 .iter()
                 .map(|(id, _)| {
@@ -5709,9 +4262,7 @@ fn sync_modal_ui(
                     (root.input_index(id), id.clone(), name)
                 })
                 .collect();
-            // An Input with no index cannot happen — every one of them is laid
-            // out in the root scope — but were it to, it sorts last rather than
-            // first, where it would renumber what the eye already read.
+            // An Input with no index cannot happen; it would sort last.
             rows.sort_by(|(a_index, a_id, _), (b_index, b_id, _)| {
                 a_index
                     .unwrap_or(usize::MAX)
@@ -5776,10 +4327,7 @@ fn spawn_error_modal(commands: &mut Commands, font: &Handle<Font>, msg: String) 
         });
 }
 
-/// The question a New has to get through. Same frame as the error modal, two
-/// buttons instead of one, and the affirmative one named after what it does
-/// rather than after agreeing — "Discard" is the fact of the matter, and the
-/// graph is not recoverable once it is pressed.
+/// The confirmation before a New; the graph is not recoverable once confirmed.
 fn spawn_confirm_new_modal(commands: &mut Commands, font: &Handle<Font>) {
     commands
         .spawn((
@@ -5851,19 +4399,8 @@ fn spawn_confirm_new_modal(commands: &mut Commands, font: &Handle<Font>) {
         });
 }
 
-/// The list of examples, one row per thesis figure. Same frame as the New
-/// question, and it says the same thing that question says, because a row does
-/// what Discard does and then builds: the graph on screen is gone once a row is
-/// pressed. There is no second question — this modal is the question, and
-/// Cancel is its other answer.
-///
-/// One text per row, number and title together: the UI font is monospaced, so
-/// padding the number is what lines the titles up, and a row with one text is
-/// one that `HoverInk` lights whole.
-///
-/// `lit` is the row the keyboard stands on, drawn lit from the start so the
-/// first frame already says what `Return` would load; `sync_example_lit` keeps
-/// it so as `j`/`k` move it.
+/// The list of examples, one row per thesis figure; loading one discards the graph.
+/// `lit` is the row the keyboard stands on.
 fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>, lit: usize) {
     commands
         .spawn((
@@ -5911,8 +4448,7 @@ fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>, lit: usize
                         ModalEntity,
                     ))
                     .with_children(|list| {
-                        // The font is monospaced, so padding the names to the
-                        // longest one puts the figure numbers in a column.
+                        // Monospaced font: padding the names aligns the figure numbers.
                         let name_width = example::CATALOGUE
                             .iter()
                             .map(|entry| entry.name.chars().count())
@@ -5972,12 +4508,7 @@ fn spawn_examples_modal(commands: &mut Commands, font: &Handle<Font>, lit: usize
         });
 }
 
-/// How an Examples row answers the pointer, lit by the keyboard or not.
-///
-/// The lit row rests where a hovered one is lifted to, and lifts a little
-/// further under the pointer — `menu_row_look`'s arrangement, for its reason:
-/// a painter that sent the lit row back to transparent as the pointer left it
-/// would unlight the row `Return` is about to load.
+/// How an Examples row answers the pointer; the lit row rests lifted.
 fn example_row_look(lit: bool) -> (HoverFill, HoverInk) {
     if lit {
         (
@@ -6004,17 +4535,8 @@ fn example_row_look(lit: bool) -> (HoverFill, HoverInk) {
     }
 }
 
-/// Keep the Examples list lit on the row the keyboard stands on.
-///
-/// A second writer of these rows' colours beside `paint_hover`, and the one
-/// arrangement in which two writers cannot take turns: this rewrites the
-/// `HoverFill` and `HoverInk` that `paint_hover` reads, and paints from the
-/// same `Interaction` that it would. Whichever of the two runs last in a frame
-/// paints what the other would have.
-///
-/// Asked every frame rather than on a change of `EvalState`, which is written
-/// mutably all over and so changes far more often than the lit row does; a row
-/// that already looks right is compared and left alone.
+/// Keep the Examples list lit on the row the keyboard stands on. Rewrites the
+/// `HoverFill`/`HoverInk` that `paint_hover` reads, so the two writers agree.
 fn sync_example_lit(
     eval: Res<EvalState>,
     mut row_q: Query<(
@@ -6095,12 +4617,7 @@ fn spawn_input_modal(
                                 text_font(font, 14.0),
                                 TextColor(Color::srgb(0.85, 0.85, 0.9)),
                                 Node {
-                                    // Wide enough for the index that now leads
-                                    // the name: at this size the bracketed
-                                    // number costs about four characters, and
-                                    // a column that cannot hold it wraps the
-                                    // label onto a second line and pulls the
-                                    // field beside it out of line.
+                                    // Wide enough for the leading index, or the label wraps.
                                     width: Val::Px(150.0),
                                     ..default()
                                 },
@@ -6120,9 +4637,7 @@ fn spawn_input_modal(
                                 TextInputBox,
                                 TextInput {
                                     value: String::new(),
-                                    // The first field opens focused, so the
-                                    // modal can be answered without the mouse:
-                                    // `e`, the values, `Return`.
+                                    // The first field opens focused, for keyboard-only use.
                                     focused: order == 0,
                                     cursor: 0,
                                 },
@@ -6197,11 +4712,7 @@ fn panel_node() -> Node {
     }
 }
 
-/// A button inside a modal: its shape, its fill, and how it answers the
-/// pointer — a bundle rather than a `Node`, because all six of them are the
-/// same button and the three things that made them one were being written out
-/// six times. The margin is what separates it from `chrome_button_node`: a
-/// modal's buttons stand in a row that sets no gap of its own.
+/// A button inside a modal; unlike `chrome_button_node` it carries its own margin.
 fn modal_button() -> impl Bundle {
     (
         Button,
@@ -6223,13 +4734,7 @@ fn modal_button() -> impl Bundle {
     )
 }
 
-/// Ask before resetting. The question is a modal phase like any other, so
-/// everything that already steps aside for a modal steps aside for this one
-/// too; `handle_confirm_new_button` is what carries it out.
-///
-/// A run owns the graph, so it refuses then. `Explore` does not: its read-only
-/// promise is about edits under a flying camera, and starting over is not an
-/// edit of the graph — it is another graph, and asked about first.
+/// Ask before resetting; refused during a run.
 fn handle_new_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<NewButton>)>,
     mut eval: ResMut<EvalState>,
@@ -6242,8 +4747,7 @@ fn handle_new_button(
     }
 }
 
-/// Open the Examples list, under the same one refusal as New: a run owns the
-/// graph. `Explore` lets it open, for the reason `handle_new_button` gives.
+/// Open the Examples list; refused during a run.
 fn handle_examples_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<ExamplesButton>)>,
     mut eval: ResMut<EvalState>,
@@ -6256,21 +4760,8 @@ fn handle_examples_button(
     }
 }
 
-/// The top bar's two buttons, and the thing they could not say: that a run has
-/// taken them.
-///
-/// Help stood beside New until the bar along the bottom edge took the job over;
-/// Examples stands there now. The argument is the same for both: their handlers
-/// refuse to act while `is_evaluating`, and the bar is *not* hidden for it —
-/// `sync_editor_chrome` steps aside for a modal or a screenshot, and a
-/// `Running` phase is neither. So it stood there answering the pointer and
-/// doing nothing. A `HoverFill` would have kept that promise; this keeps the
-/// one `update_step_button_visuals` settled on for the transport row instead:
-/// one writer, three states, the switched-off one first, because it outranks
-/// wherever the pointer is.
-///
-/// No `Changed<Interaction>` filter: what turns it grey is the phase, and a
-/// phase moves without the pointer moving with it.
+/// The top bar's buttons, greyed out while a run owns the graph. One writer for all
+/// three states; no `Changed<Interaction>` filter, since the phase moves independently.
 fn sync_chrome_buttons(
     eval: Res<EvalState>,
     mut button_q: Query<
@@ -6298,16 +4789,8 @@ fn sync_chrome_buttons(
     }
 }
 
-/// Replace the program with a fresh one: what a New does, and what loading an
-/// example does before it builds.
-///
-/// Only the root sub-layout is replaced; the wrapper and its `root_id` stand,
-/// which is what keeps the caret's addresses meaning the same thing. The id
-/// domains are threaded through rather than reset, so an id minted before the
-/// New can never collide with one minted after it.
-///
-/// The run is not ended here. Both callers are pressed from a modal, so the
-/// phase is that modal's, and each sets it to `Idle` itself.
+/// Replace the program with a fresh one (New, and before loading an example).
+/// Only the root sub-layout is replaced; id domains are kept so ids never collide.
 fn start_over(state: &mut GraphState, pick: &mut PickState) {
     let node_id_domain = state.node_id_domain.clone();
     let anchor_id_domain = state.anchor_id_domain.clone();
@@ -6320,10 +4803,7 @@ fn start_over(state: &mut GraphState, pick: &mut PickState) {
     state.resettle();
 }
 
-/// Carry out the New that was asked about. See `start_over`.
-///
-/// No guard: the button only exists while the modal stands, and
-/// `handle_new_button` refuses to open that modal while a run owns the graph.
+/// Carry out the confirmed New; the button only exists while the modal stands.
 fn handle_confirm_new_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<ConfirmNewButton>)>,
     mut state: ResMut<GraphState>,
@@ -6336,9 +4816,7 @@ fn handle_confirm_new_button(
     }
 }
 
-/// What `Discard` and `Return` on the New question both do: start over, and
-/// close the question. One function, so that the key and the button beside it
-/// cannot come to mean two things.
+/// What `Discard` and `Return` on the New question both do.
 fn discard_graph(
     state: &mut GraphState,
     pick: &mut PickState,
@@ -6350,10 +4828,7 @@ fn discard_graph(
     eval.phase = EvalPhase::Idle;
 }
 
-/// Load the example whose row was pressed. See `load_example`.
-///
-/// Only while the list stands; `Explore` does not refuse it, for the reason
-/// `handle_new_button` gives.
+/// Load the example whose row was pressed.
 fn handle_example_option(
     interaction_q: Query<(&Interaction, &ExampleOption), Changed<Interaction>>,
     mut state: ResMut<GraphState>,
@@ -6374,9 +4849,7 @@ fn handle_example_option(
     load_example(entry, &mut state, &mut pick, &mut rebuild, &mut eval);
 }
 
-/// Start over exactly as New does, then let the example build onto the fresh
-/// graph, and close the list. A pressed row and `Return` on the lit one both
-/// come here.
+/// Start over, build the example onto the fresh graph, and close the list.
 fn load_example(
     entry: &example::Example,
     state: &mut GraphState,
@@ -6385,25 +4858,19 @@ fn load_example(
     eval: &mut EvalState,
 ) {
     start_over(state, pick);
-    // A step the editor refuses leaves the graph as far as it got. That is a
-    // bug in the example, not a state a user meets, and the half-built graph
-    // is the quickest way to see which step it was.
+    // A refused step is a bug in the example; the half-built graph shows where.
     match (entry.build)(state, pick) {
         Ok(()) => info!("loaded example {}", entry.name),
         Err(step) => warn!("example {} stopped: {step}", entry.name),
     }
-    // The builder walked the caret all over the program; a figure starts with
-    // it at the origin, in the top-level volume, the way a New leaves it.
+    // A figure starts with the caret at the origin, as after a New.
     pick.selected_pos = IVec3::ZERO;
     rebuild.0 = true;
     eval.phase = EvalPhase::Idle;
 }
 
-/// Sole writer of every `EditorChrome` node's `display`.
-///
-/// Two reasons and one answer: a modal owns the screen, or the point is that
-/// nothing of the editor is on it at all. Both say the same thing about the
-/// chrome, so both are decided here rather than at each widget.
+/// Sole writer of every `EditorChrome` node's `display`: hidden under a modal or in
+/// screenshot mode.
 fn sync_editor_chrome(
     eval: Res<EvalState>,
     screenshot: Res<ScreenshotMode>,
@@ -6421,11 +4888,7 @@ fn sync_editor_chrome(
     }
 }
 
-/// What the button does, and nothing about how it looks: `modal_button` hands
-/// every one of them a `HoverFill`, and `paint_hover` is their only painter. A
-/// modal button is only on screen while its own modal is, so there is no state
-/// here for a look to depend on — which is the whole condition `HoverFill`
-/// states for itself.
+/// The button's action only; `paint_hover` paints it.
 fn handle_modal_ok_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<ModalOkButton>)>,
     mut eval: ResMut<EvalState>,
@@ -6461,9 +4924,8 @@ fn handle_modal_evaluate_button(
     }
 }
 
-/// Answer the values modal: parse what was typed against each Input's declared
-/// type and begin the run on step 0, or name what did not parse. The
-/// `Evaluate` button and `Return` in the modal both come here.
+/// Answer the values modal: parse each value against its Input's declared type and
+/// begin the run on step 0, or name what did not parse.
 fn submit_input_values<'a>(
     eval: &mut EvalState,
     state: &GraphState,
@@ -6475,10 +4937,7 @@ fn submit_input_values<'a>(
     let mut parse_errors: Vec<String> = Vec::new();
     for (node_id, typed) in values {
         if let Some(model::node::ENode::Input { r#type, name, .. }) = graph.nodes.get(node_id) {
-            // An Input that declares nothing has nothing to parse the
-            // answer as. Like a cast with no target, that is a half-built
-            // node and so an error of the graph, not a `none` travelling
-            // along an edge.
+            // An Input with no declared type is a half-built node, an error of the graph.
             let Some(r#type) = r#type else {
                 parse_errors.push(format!("{}: no type declared", name));
                 continue;
@@ -6502,28 +4961,9 @@ fn submit_input_values<'a>(
     }
 }
 
-/// The keyboard's half of the four dialogs: the values modal and the error
-/// modal on the way into a run and out of one, and the New question and the
-/// Examples list in front of a fresh graph. Without it, `e` on a program with
-/// Inputs opened a modal only the mouse could answer, and New and Examples
-/// could not be answered from the keyboard at all.
-///
-/// Which key does what is `keymap::BINDINGS`' to say, as it is for every other
-/// system that reads the keyboard: the dialog is a field of `keymap::Context`,
-/// the editor's rows step aside while one stands, and the dialog's own rows
-/// are the only ones `resolve` can answer with. So the panel shows these keys
-/// while the dialog is open, and the README lists them from the same rows.
-///
-/// Every arm calls what the button beside it calls — `submit_input_values` for
-/// `Evaluate`, `discard_graph` for `Discard`, `load_example` for a row — so a
-/// key and its button cannot come to mean two things.
-///
-/// After `text_input_keyboard`, so that what was typed in the same batch as
-/// the `Return` is in the fields when they are read.
-///
-/// The context is asked afresh per message, as the editor's systems ask it: a
-/// `Return` that answers one dialog may open another, and the keys behind it
-/// in the batch are that one's.
+/// Keyboard handling for the four dialogs (values, error, New, Examples), via
+/// `keymap::BINDINGS`. Each arm calls what its button calls.
+/// Runs after `text_input_keyboard` so the fields are up to date when read.
 #[allow(clippy::too_many_arguments)]
 fn handle_modal_keys(
     mut key_events: MessageReader<KeyboardInput>,
@@ -6581,9 +5021,7 @@ fn handle_modal_keys(
                 if count == 0 {
                     continue;
                 }
-                // From the focused field, or from before the first one when
-                // none is — so `Tab` lands on the first and `Shift+Tab` on the
-                // last.
+                // From the focused field, or from before the first one when none is.
                 let from = input_q
                     .iter()
                     .find(|(_, input)| input.focused)
@@ -6607,9 +5045,7 @@ fn handle_modal_keys(
             keymap::Action::DiscardGraph => {
                 discard_graph(&mut state, &mut pick, &mut rebuild, &mut eval);
             }
-            // Stopping at either end rather than wrapping round, unlike `Tab`
-            // in the values modal: a held `j` is how the last row is reached,
-            // and a list that wrapped would carry it past and back to the top.
+            // Stops at either end rather than wrapping, so a held `j` reaches the last row.
             keymap::Action::ExampleStep(delta) => {
                 let last = example::CATALOGUE.len().saturating_sub(1);
                 if let EvalPhase::ExamplesPrompt { lit } = &mut eval.phase {
@@ -6625,24 +5061,13 @@ fn handle_modal_keys(
                 };
                 load_example(entry, &mut state, &mut pick, &mut rebuild, &mut eval);
             }
-            // Everything else is the editor's, the caret's, the wiring's or
-            // the run's, and no dialog is open for it to be this system's.
             _ => {}
         }
     }
 }
 
-/// End the screenshot mode at the first sign of life.
-///
-/// The input is not swallowed: it does whatever it normally does, and the mode
-/// ending is a side effect of the editor being used again rather than a command
-/// of its own. That is also why no system ordering is needed — nothing here
-/// races anything, and a `MessageReader` carries its own cursor, so the camera
-/// draining motion for itself does not drain it for us.
-///
-/// The readers are drained whatever the mode, because a message lives two
-/// frames: left standing, the movement that reached for the button would be
-/// waiting the moment the mode began, and end it before the grace could.
+/// End screenshot mode at the first sign of life; the input still does what it
+/// normally does. Readers are drained in every mode so stale input cannot end it early.
 fn end_screenshot_mode(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -6652,9 +5077,7 @@ fn end_screenshot_mode(
     mut screenshot: ResMut<ScreenshotMode>,
     mut rebuild: ResMut<NeedsRebuild>,
 ) {
-    // `fold` and `count`, not `any`/`next`: both have to walk the whole queue.
-    // A short-circuiting read leaves the rest of it standing for next frame,
-    // and next frame it would end a mode that had only just begun.
+    // `fold` and `count`, not `any`/`next`: the whole queue has to be drained.
     let moved = motion
         .read()
         .fold(false, |seen, m| seen || m.delta != Vec2::ZERO);
@@ -6672,25 +5095,8 @@ fn end_screenshot_mode(
     }
 }
 
-/// Fill the control row with what the current phase has to offer.
-///
-/// Idle is `▶ ▶▌` — begin, or begin and go all the way. Running is `◀ ■ ▶ ▶▌`,
-/// and `■` stands exactly where `▶` did: the same place answers "begin" and
-/// "stop", so the row grows outward from a fixed point rather than shuffling
-/// under the pointer. `▶▌` keeps its own place at the end throughout, because
-/// it means the same thing in both.
-///
-/// The shapes are the ones the bundled font has, which is why they are not the
-/// media-control block: it carries neither `⏭` (U+23ED) nor `⏩`, so `▶▌` is
-/// U+25B6 with U+258C — a left half block, which fills the left half of its
-/// cell and so sits against the triangle. Likewise `■` (U+25A0) rather than
-/// `⏹`. No pause at all, and none is wanted: a run already sits on its step
-/// until told to take another.
-///
-/// Latched on the phase, so the row is rebuilt only when it changes. The latch
-/// is an `Option` rather than a `bool` so the first run fills the idle row too;
-/// as a bare `bool` it would start out agreeing with "not running" and put
-/// nothing on screen until the first evaluation.
+/// Fill the control row for the current phase: idle `▶ ▶▌`, running `◀ ■ ▶ ▶▌`.
+/// Glyphs are limited to what the bundled font has. Latched on the phase.
 fn sync_player_controls(
     mut commands: Commands,
     eval: Res<EvalState>,
@@ -6716,14 +5122,8 @@ fn sync_player_controls(
             spawn_control_button(parent, &ui_font.0, "\u{25B6}\u{258C}", FullRunButton);
             return;
         }
-        // Ahead of the buttons, so it reads to the *left* of them. The row is
-        // right-aligned, and a counter on the right would shove every button
-        // sideways the moment "Step 9" became "Step 10". Here it grows into the
-        // empty half of the box and nothing else moves — which is the whole
-        // point of the row being pinned to that edge.
-        //
-        // Spawned empty: `update_step_button_visuals` writes it every frame, and
-        // it is the only thing that knows which step the row has moved to since.
+        // Ahead of the buttons in a right-aligned row, so a growing counter moves nothing else.
+        // Spawned empty; `update_step_button_visuals` writes it.
         parent.spawn((
             Text::new(""),
             text_font(&ui_font.0, 14.0),
@@ -6731,9 +5131,7 @@ fn sync_player_controls(
             StepCounterText,
             PlayerControlsEntity,
         ));
-        // Prev before Exit before Next: the two arrows sit either side of the
-        // step they move, and what stops the run is between them, where the
-        // thing that started it stood.
+        // Prev, Exit, Next: the arrows sit either side of the step they move.
         spawn_control_button(parent, &ui_font.0, "\u{25C0}", PrevStepButton);
         spawn_control_button(parent, &ui_font.0, "\u{25A0}", ExitEvaluationButton);
         spawn_control_button(parent, &ui_font.0, "\u{25B6}", NextStepButton);
@@ -6760,14 +5158,12 @@ fn handle_eval_step_buttons(
     }
 }
 
-/// `■`, and `Escape` in EVALUATE: the run is dropped, and with it the mode,
-/// since EVALUATE is nothing but a run being on screen (`mode_now`).
+/// `■`, and `Escape` in EVALUATE: drop the run, and with it the mode.
 fn leave_evaluation(eval: &mut EvalState) {
     eval.phase = EvalPhase::Idle;
 }
 
-/// `◀`, and `Ctrl+h`. At step 0 there is nothing behind, and the press is
-/// simply not answered — the run stays where it is.
+/// `◀`, and `Ctrl+h`. Does nothing at step 0.
 fn step_back(eval: &mut EvalState) {
     if let EvalPhase::Running { current, .. } = &mut eval.phase {
         if *current > 0 {
@@ -6776,9 +5172,7 @@ fn step_back(eval: &mut EvalState) {
     }
 }
 
-/// `Ctrl+Shift+h`: back to the step a run opens on. The history is kept, so
-/// `Ctrl+l` walks forward through the same snapshots rather than computing
-/// them again — a rewind, not a restart.
+/// `Ctrl+Shift+h`: rewind to step 0, keeping the history.
 fn step_to_start(eval: &mut EvalState) {
     if let EvalPhase::Running { current, .. } = &mut eval.phase {
         *current = 0;
@@ -6788,8 +5182,7 @@ fn step_to_start(eval: &mut EvalState) {
 /// `▶` while running, and `Ctrl+l`: one more step past the one on screen.
 fn step_next(eval: &mut EvalState, state: &GraphState) {
     let graph = state.root_graph().flattened_graph();
-    // Compute the next step first (immutable borrow of `eval.phase`), then
-    // apply it — `Err` reassigns `eval.phase`, which the borrow would block.
+    // Compute first (immutable borrow of `eval.phase`), then apply.
     let step_result = if let EvalPhase::Running {
         states,
         current,
@@ -6817,8 +5210,7 @@ fn step_next(eval: &mut EvalState, state: &GraphState) {
                 states, current, ..
             } = &mut eval.phase
             {
-                // Only record a new snapshot if the step actually resolved
-                // more nodes, so a dead `Next` press does not grow history.
+                // Only record a snapshot if the step resolved more nodes.
                 if next_state.node_ids_to_values.len() > states[*current].node_ids_to_values.len() {
                     states.truncate(*current + 1);
                     states.push(next_state);
@@ -6833,15 +5225,7 @@ fn step_next(eval: &mut EvalState, state: &GraphState) {
     }
 }
 
-/// Say that the run should reach its end, and start one if none is going.
-///
-/// Only ever says it — `apply_run_to_end` is what does it. That split is what
-/// carries the wish across the values modal: pressed on an idle graph with
-/// Inputs, this opens the modal and the run begins a few presses later, with
-/// nothing in between that could have remembered what was asked for.
-///
-/// No hover tint, like `Prev` and `Next` beside it: these three say whether they
-/// can be pressed, not whether they are being looked at.
+/// Wish the run to its end, starting one if none is going; `apply_run_to_end` does it.
 fn handle_full_run_button(
     interaction_q: Query<&Interaction, (Changed<Interaction>, With<FullRunButton>)>,
     mut eval: ResMut<EvalState>,
@@ -6854,8 +5238,8 @@ fn handle_full_run_button(
     }
 }
 
-/// What `▶▌` says, and `Shift+e` from NORMAL and `Ctrl+Shift+l` in EVALUATE
-/// with it: begin a run if none is going, and wish it to its end.
+/// `▶▌`, `Shift+e` in NORMAL and `Ctrl+Shift+l` in EVALUATE: begin a run if needed and
+/// wish it to its end.
 fn request_run_to_end(
     eval: &mut EvalState,
     state: &GraphState,
@@ -6864,9 +5248,7 @@ fn request_run_to_end(
 ) {
     if matches!(eval.phase, EvalPhase::Idle) {
         begin_evaluation(eval, state, diagnostics, open);
-        // A graph that will not run must not be left with a standing wish to
-        // run to its end: the wish would be granted the moment the last hole
-        // was filled, by a press nobody made.
+        // A blocked graph must not keep a standing wish that a later fix would grant.
         if diagnostics.blocking() {
             return;
         }
@@ -6874,35 +5256,14 @@ fn request_run_to_end(
     eval.run_to_end = true;
 }
 
-/// Take the run to its end, one step at a time, in a single frame.
-///
-/// Exactly what pressing `Next` until it goes quiet would do, and for the same
-/// reason: every snapshot is kept, so `Step N` lands on the last number and
-/// `Prev` walks back through the run rather than jumping over it. The button
-/// spares presses, not the history.
-///
-/// Three ways to stop, and all three are needed:
-///
-/// - the Output has a value, which is what being evaluated *is*;
-/// - the step failed, which ends the run the way a failed `Next` does;
-/// - the step resolved nothing new. This is the one that matters: a node whose
-///   inputs never all arrive leaves `eval_next_step` returning the state
-///   unchanged, for ever. `Next` already tests for it — a press that resolves
-///   nothing does not grow the history — and here it is the difference between
-///   stopping and hanging.
-///
-/// The cap behind them is a real bound rather than a guess: a productive round
-/// resolves at least one node, so there cannot be more rounds than there are
-/// nodes. It is there in case a fourth way to stand still is ever invented.
-///
-/// The graph is flattened once. A step never changes it, and flattening deep
-/// clones every sub-layout — doing it per round would cost more than the steps.
+/// Take the run to its end, one step at a time, in a single frame, keeping every snapshot.
+/// Stops when the Output has a value, a step fails, or a step resolves nothing new;
+/// capped at the node count.
 fn apply_run_to_end(mut eval: ResMut<EvalState>, state: Res<GraphState>) {
     if !eval.run_to_end {
         return;
     }
-    // Still on its way to a run — the values modal is open, and the wish waits
-    // for it rather than being spent on a phase that is not one.
+    // The values modal is open; the wish waits for it.
     if matches!(eval.phase, EvalPhase::InputPrompt { .. }) {
         return;
     }
@@ -6923,9 +5284,7 @@ fn apply_run_to_end(mut eval: ResMut<EvalState>, state: Res<GraphState>) {
             break;
         }
         rounds += 1;
-        // Computed in a block of its own so the read of `eval.phase` is over
-        // before the write below — the same two-step the `Next` press takes,
-        // and for the same reason.
+        // Separate block so the read of `eval.phase` ends before the write below.
         let stepped = {
             let EvalPhase::Running {
                 states,
@@ -6958,8 +5317,7 @@ fn apply_run_to_end(mut eval: ResMut<EvalState>, state: Res<GraphState>) {
         else {
             break;
         };
-        // Nothing new resolved: the run is standing still and no further press
-        // would move it either.
+        // Nothing new resolved: the run is standing still.
         if next_state.node_ids_to_values.len() <= states[*current].node_ids_to_values.len() {
             break;
         }
@@ -6973,10 +5331,7 @@ fn update_step_button_visuals(
     eval: Res<EvalState>,
     state: Res<GraphState>,
     diagnostics: Res<Diagnostics>,
-    // One query over the whole row rather than one per button with `Without`
-    // filters of each other, which grow as the square of them. Which button an
-    // entity is, it says itself; the two that are simply pressable whenever they
-    // are on screen say nothing and fall through.
+    // One query over the whole row instead of mutually-`Without` queries per button.
     mut row_q: Query<
         (
             &Interaction,
@@ -6998,15 +5353,8 @@ fn update_step_button_visuals(
     mut text_color_q: Query<&mut TextColor>,
     mut counter_q: Query<&mut Text, With<StepCounterText>>,
 ) {
-    // Running to the end is the one of the three that can be asked for with no
-    // run going: it starts one. The other two only move within a run.
-    // An error standing in the list above these buttons is the one reason a run
-    // cannot start, and now that the list is directly over them it is worth
-    // saying in the buttons too. `begin_evaluation` refuses either way — this
-    // only makes the refusal visible before it is met.
-    //
-    // It bears only on *starting*: inside a run the graph cannot change, so a
-    // diagnostic cannot appear mid-run to grey out the step that is under way.
+    // Only full-run can be asked for with no run going; blocking diagnostics grey the
+    // buttons that would start one.
     let startable = !diagnostics.blocking();
     let (prev_enabled, next_enabled, full_enabled, start_enabled) = match &eval.phase {
         EvalPhase::Running {
@@ -7019,13 +5367,7 @@ fn update_step_button_visuals(
         // A modal owns the screen and the row is hidden behind it anyway.
         _ => (false, false, false, false),
     };
-    // The index itself: snapshot 0 is a run at rest
-    // (`eval::State::nothing_yet`), with the prompt's answers waiting at the
-    // Inputs and nothing read yet, so step 0 is where a run honestly starts.
-    //
-    // A number and no total. The history grows one press at a time and its
-    // length is how far the run has been stepped, not how long it is — a
-    // denominator here would move as the numerator did and mean nothing.
+    // Step index only, no total: the history length is not the run's length.
     let counted = match &eval.phase {
         EvalPhase::Running { current, .. } => format!("Step {}", current),
         _ => String::new(),
@@ -7035,10 +5377,6 @@ fn update_step_button_visuals(
             text.0 = counted.clone();
         }
     }
-    // Three states and one writer for all of them. It used to be two — the
-    // greying here, the hover tint in each button's own handler — which left
-    // `Evaluate` resting a shade darker than the `Prev` beside it, for no
-    // reason either of them stated.
     let apply = |enabled: bool,
                  interaction: &Interaction,
                  bg: &mut BackgroundColor,
@@ -7052,8 +5390,7 @@ fn update_step_button_visuals(
         text_color.0 = ink;
     };
     for (interaction, mut bg, children, is_prev, is_next, is_full, is_start) in row_q.iter_mut() {
-        // `Exit` falls through: it is only ever on screen during a run, and a
-        // run can always be left.
+        // `Exit` is only on screen during a run, and a run can always be left.
         let enabled = if is_prev {
             prev_enabled
         } else if is_next {
@@ -7071,9 +5408,7 @@ fn update_step_button_visuals(
     }
 }
 
-/// The yellow a value a run has produced is written in. Named because the label
-/// is spawned in one place and regraded in another, and the two have to agree
-/// on what colour they are fading.
+/// Colour of the value labels a run produces.
 const VALUE_LABEL_COLOR: Color = Color::srgb(1.0, 0.95, 0.3);
 
 fn sync_value_labels(
@@ -7097,10 +5432,7 @@ fn sync_value_labels(
         return;
     };
 
-    // These labels outlive a rebuild — they are reconciled by hand rather than
-    // cleared with the scene — so the grading has to be asked here too, and
-    // asked every frame: the caret moves, the picture around it regrades, and
-    // nothing else would tell a standing label about it.
+    // These labels outlive rebuilds, so the grading is asked every frame.
     let grading = caret_grading(&state, &pick, &clipping);
     let opacity_of = |id: &model::node::Id| match state.root_graph().context_of_node(id) {
         Some(context) if grading.hidden(&context) => None,
@@ -7109,22 +5441,8 @@ fn sync_value_labels(
         None => Some(1.0),
     };
 
-    // What *this* step resolved, rather than everything the run knows by now.
-    //
-    // A snapshot is cumulative — `eval_next_step` folds the state it started
-    // from into the one it hands back (`eval::State::merged_with`) — so the
-    // whole history stands in every entry, and a label per entry says nothing
-    // about the press that produced it. The difference to the snapshot behind
-    // does: it is exactly the frontier that press resolved. Snapshot 0 has
-    // nothing behind it, and there the difference is the whole of it — which
-    // is nothing at all, step 0 having produced nothing. What it shows instead
-    // stands on the Inputs' own front cells (`infer::Known::offered_at`), and
-    // that is the right place for it: those values were not produced here, they
-    // were handed in.
-    //
-    // The values a step is no longer the news of are not lost with their
-    // label: they are written on the anchors themselves, as the literals the
-    // run narrowed them to.
+    // Only what this step resolved (difference to the previous snapshot); snapshots are
+    // cumulative.
     let resolved_now: std::collections::HashMap<&model::node::Id, &eval::EValue> = match current {
         0 => states[0].node_ids_to_values.iter().collect(),
         n => {
@@ -7140,9 +5458,7 @@ fn sync_value_labels(
     let mut kept: std::collections::HashSet<model::node::Id> = std::collections::HashSet::new();
     for (entity, label, mut text, mut color) in existing_q.iter_mut() {
         let Some(opacity) = opacity_of(&label.node_id) else {
-            // Inside a volume the grading has closed over or taken to nothing.
-            // A label is screen chrome and would otherwise hang in front of a
-            // box that is supposed to be shut.
+            // Inside a closed or hidden volume.
             commands.entity(entity).despawn();
             continue;
         };
@@ -7161,28 +5477,8 @@ fn sync_value_labels(
         }
     }
 
-    // Where the new labels go, asked of every scope rather than of the root's
-    // own map.
-    //
-    // The step driver runs on `flattened_graph()` (see the `Next` handler),
-    // which holds the nodes of every branch alongside the root's: a
-    // `BranchInput`, a `Tunnel`, a branch's own Output, anything built inside
-    // an arm. Those live one `LayoutGraph` further in, under
-    // `sub_layouts[pattern_id]`, and asking `root_graph().layout_nodes` for
-    // them found nothing and said nothing about it. So a step that resolved a
-    // node inside a branch grew the snapshot, advanced the history and drew
-    // exactly nothing — several presses of `Next` that read as a dead button,
-    // and then the answer appearing at the Output as if from nowhere.
-    //
-    // `walk_all` is the walk `spawn_graph_nodes` already takes, and
-    // `extra_offset` is what carries a branch-local position out into the
-    // world — composed exactly as `render::layoutnode_to_rendernode` composes
-    // it, so a value stands over the node it belongs to whichever scope that
-    // node lives in.
-    //
-    // Taken only when there is something new to place. This runs every frame
-    // and the walk allocates; with every label already standing there is
-    // nothing for it to answer.
+    // Positions from every scope, since the step driver runs on the flattened graph.
+    // Walked only when there is something new to place.
     let missing: Vec<(&model::node::Id, &eval::EValue)> = resolved_now
         .into_iter()
         .filter(|(id, _)| !kept.contains(*id))
@@ -7190,18 +5486,7 @@ fn sync_value_labels(
     if missing.is_empty() {
         return;
     }
-    // A node's own cell, except where that is not where it answers.
-    //
-    // A Match hands its value out behind its arms — `match_output_z` is how far
-    // behind, the same call the renderer places the anchor with — and its own
-    // cell is the entry in front of them. Written there, the answer to a large
-    // Match appears at the far end of the run from the branch that produced it,
-    // as if the value had jumped back over everything. So it is written where
-    // it is handed out, which is also the next thing anything downstream reads.
-    //
-    // Every other kind keeps its cell. Their outputs sit a cell or two along a
-    // body the eye crosses in one go, and moving those labels would buy nothing
-    // but a second rule.
+    // A Match's value is placed where it is handed out, behind its arms.
     let positions: std::collections::HashMap<model::node::Id, Vec3> = state
         .layout_graph
         .walk_all()
@@ -7255,32 +5540,19 @@ fn sync_value_labels(
     }
 }
 
-/// One of the twelve dashed guides: six leaving the caret, six the pointer.
-///
-/// A caret says which cell is addressed; its guides say where that cell *is* —
-/// how far it stands from each wall of its own scope, on all three axes at
-/// once. That is the question a lone box several cells deep in a volume cannot
-/// answer, and the one the wheel makes worth asking.
-///
-/// Persistent, like the pointer's outline and for the same reason: the hovered
-/// cell changes with the mouse. The caret's six are persistent too, though its
-/// cell only moves on a rebuild — one system placing all twelve is simpler than
-/// two saying the same thing in two places.
+/// One of the twelve dashed guides (six from the caret, six from the pointer), running
+/// from the cell to each wall of its scope. Persistent entities placed every frame.
 #[derive(Component)]
 struct GuideLine {
     /// 0 = X, 1 = Y, 2 = Z.
     axis: usize,
-    /// Running toward the volume's greater face rather than its lesser one.
+    /// Runs toward the volume's greater face.
     greater: bool,
-    /// Following the pointer rather than the caret.
+    /// Follows the pointer rather than the caret.
     hover: bool,
 }
 
-/// The cell a guide ends on, filled in that guide's colour.
-///
-/// A separate entity and not a child of the line: a guide's transform is
-/// stretched along one axis, and anything hanging off it would be stretched
-/// with it.
+/// The cell a guide ends on; a separate entity so it is not stretched with the line.
 #[derive(Component)]
 struct GuideTile {
     axis: usize,
@@ -7306,20 +5578,10 @@ fn spawn_guides(
         })
         .collect();
 
-    // Three axes, two carets. A guide's colour and the axis its dashes are
-    // counted along are both fixed for its whole life, so six materials serve
-    // all twelve lines — the pair leaving a cell in either direction along one
-    // axis differ only by their transform.
-    //
-    // `Assets<GuideMaterial>` is not one of the registries `clear_scene` wipes,
-    // so unlike the mesh these need no protecting.
+    // Six materials serve all twelve lines (colour and axis); not wiped by `clear_scene`.
     for (hover, level) in [(false, render::DISPLAY_WHITE), (true, render::HOVER_GREY)] {
-        // Divided by the alpha it will be blended at, so what lands on screen
-        // is the guide's own brightness rather than a fraction of it: a tile is
-        // meant to read as its line does, filled in.
-        //
-        // `Assets<StandardMaterial>` *is* one of the registries `clear_scene`
-        // wipes, unlike the guides' own, so this one has to be kept.
+        // Divided by the blend alpha so the tile reads as bright as its line. Must be
+        // persistent: `clear_scene` wipes `Assets<StandardMaterial>`.
         let fill = level / render::GUIDE_TILE_ALPHA;
         let tile_material = tile_materials.add(StandardMaterial {
             base_color: Color::LinearRgba(LinearRgba::new(
@@ -7364,12 +5626,8 @@ fn spawn_guides(
     }
 }
 
-/// Stretch each guide from its caret's cell to the face of the volume that
-/// cell stands in.
-///
-/// A cell in no drawn volume has no walls to measure against, so its guides go
-/// off screen rather than running to the world origin — the same reading the
-/// picker takes when it drops a cell outside every volume.
+/// Stretch each guide from its caret's cell to the face of the volume that cell stands in;
+/// a cell in no drawn volume hides its guides.
 fn update_guides(
     pick: Res<PickState>,
     index: Res<PickIndex>,
@@ -7378,8 +5636,7 @@ fn update_guides(
     mut guide_q: Query<(&GuideLine, &mut Transform, &mut Visibility), Without<GuideTile>>,
     mut tile_q: Query<(&GuideTile, &mut Transform, &mut Visibility), Without<GuideLine>>,
 ) {
-    // Switched off, or in screenshot mode where neither caret is drawn and so
-    // neither has anything to lead away from.
+    // Switched off, or in screenshot mode where no caret is drawn.
     let (caret, hover) = if screenshot.active() || !guides.0 {
         (None, None)
     } else {
@@ -7406,12 +5663,7 @@ fn update_guides(
     }
 }
 
-/// Where a guide's line or its tile stands, or `None` where that direction has
-/// nothing to show.
-///
-/// Both go through `render`'s own pair, which share a span helper — so a line
-/// and the tile closing it can never disagree about whether the direction
-/// exists, and a tile is never left hanging where its line was dropped.
+/// Where a guide's line or its tile stands, or `None` where that direction has nothing to show.
 fn resolve_guide(
     index: &PickIndex,
     cell: Option<IVec3>,
@@ -7432,8 +5684,7 @@ fn resolve_guide(
 fn place_guide(transform: &mut Transform, visibility: &mut Visibility, placed: Option<Transform>) {
     match placed {
         Some(next) => {
-            // Guarded, like the carets': written every frame, and a
-            // `Transform` written is a `Transform` changed.
+            // Guarded: a written `Transform` counts as changed.
             if *transform != next {
                 *transform = next;
             }
@@ -7449,17 +5700,8 @@ fn place_guide(transform: &mut Transform, visibility: &mut Visibility, placed: O
     }
 }
 
-/// Build the pointer's caret once, at the cell origin, and hide it.
-///
-/// The twelve edges become children, so the whole outline moves by the parent's
-/// translation alone. They come out cell-local for free: `layout_to_world` is a
-/// componentwise scale and therefore linear, so building them at cell `(0,0,0)`
-/// and translating by `layout_to_world(cell)` is the same geometry as building
-/// them at `cell`.
-///
-/// One material for all twelve — they are identical, and twelve copies would be
-/// twelve draw batches saying the same thing. Every id is registered as
-/// persistent, or the first rebuild would drop the assets out from under it.
+/// Build the pointer's caret once at the cell origin, hidden; edges are children so it
+/// moves by translation alone. Its asset ids are registered as persistent.
 fn spawn_hover_caret(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -7473,9 +5715,7 @@ fn spawn_hover_caret(
     let material = materials.add(first.material.clone());
     kept.materials.insert(material.id());
 
-    // Children hang off the cell's *centre* rather than its origin corner, so
-    // the inset below shrinks the outline in place instead of dragging it
-    // toward the corner.
+    // Children hang off the cell's centre so the inset shrinks the outline in place.
     let centre = render::cell_centre_offset();
     commands
         .spawn((
@@ -7497,18 +5737,8 @@ fn spawn_hover_caret(
         });
 }
 
-/// Move the pointer's caret onto the cell the pointer is on, or take it off
-/// screen.
-///
-/// Drawn on every cell the pointer can reach, the addressed one included. It
-/// used to be held back where the two coincided, on the grounds that a second
-/// mark on the cell the caret already stands on says nothing — but stepping the
-/// wheel onto that cell then looked exactly like a step that did nothing, and
-/// the cell read as missing from the list it is plainly in. The inset is what
-/// answers the z-fighting that reasoning was really about.
-///
-/// Screenshot mode is the one case left: the caret itself is not built there
-/// either, because the editor takes no picture of its own.
+/// Move the pointer's caret onto the hovered cell, or hide it (always in screenshot mode).
+/// The inset avoids z-fighting with the caret on the same cell.
 fn update_hover_caret(
     pick: Res<PickState>,
     screenshot: Res<ScreenshotMode>,
@@ -7526,8 +5756,7 @@ fn update_hover_caret(
         Some(cell) => {
             let translation =
                 render::layout_to_world(cell.as_vec3()) + render::cell_centre_offset();
-            // Guarded, both of them: these are written every frame, and a
-            // `Transform` written is a `Transform` changed.
+            // Guarded: a written `Transform` counts as changed.
             if transform.translation != translation {
                 transform.translation = translation;
             }
@@ -7556,9 +5785,7 @@ fn clear_scene(
             commands.entity(entity).despawn();
         }
 
-        // Everything the scene put here goes, and only what said it would
-        // outlive the rebuild stays — see `PersistentAssets` for why that has
-        // to be stated rather than inferred from who still holds a handle.
+        // Remove everything except what was registered in `PersistentAssets`.
         let mesh_ids: Vec<_> = meshes.ids().collect();
         for id in mesh_ids {
             if !kept.meshes.contains(&id) {
@@ -7574,13 +5801,8 @@ fn clear_scene(
         }
     }
 }
-/// Forward the whole spawn pass, once, when something has asked for it.
-///
-/// Note this sits at exactly sixteen system parameters, which is Bevy's limit
-/// for one system. Anything `spawn_graph_nodes` needs next has to arrive
-/// bundled rather than as a parameter of its own — a view-bar switch joins
-/// `SceneToggles` — or this wrapper has to go, in favour of a run condition on
-/// `spawn_graph_nodes` itself.
+/// Run the spawn pass once when requested.
+/// At Bevy's sixteen-parameter limit; new switches go into `SceneToggles`.
 fn rebuild_scene(
     commands: Commands,
     meshes: ResMut<Assets<Mesh>>,
@@ -7622,12 +5844,6 @@ fn rebuild_scene(
 }
 
 /// Redraw when the run moves, because a step changes what the anchors say.
-///
-/// Watching rather than flagging. `Running` is entered from the Evaluate button
-/// and from the input modal, left by `Exit Evaluation` and by any error a step
-/// raises, and `current` moves under both `Prev` and `Next` — six places that
-/// would each have to remember, against one that cannot forget. The pair it
-/// compares is the whole of what the drawing reads out of `EvalState`.
 fn sync_eval_rebuild(
     eval: Res<EvalState>,
     mut rebuild: ResMut<NeedsRebuild>,
@@ -7643,11 +5859,7 @@ fn sync_eval_rebuild(
     }
 }
 
-/// Where every label pinned into the scene stacks among the UI roots: below all
-/// of them. A label names something in the scene and so belongs to it, under
-/// whatever panel is drawn over that scene — the suggestions, the editor, a
-/// menu. Without it labels stack by spawn order, and a rebuild spawns them
-/// after every panel, printing them across the panels' opaque backgrounds.
+/// Stack world labels below every UI root, so panels cover them.
 const WORLD_LABEL_Z: i32 = -1;
 
 #[derive(Component)]
@@ -7655,18 +5867,12 @@ const WORLD_LABEL_Z: i32 = -1;
 pub struct WorldLabel {
     pub world_pos: Vec3,
     pub offset: Vec2, // screen-space pixel offset
-    /// Which edge of the text box `world_pos` holds in X. Y is always its
-    /// middle — see `render::LabelAlign`.
+    /// Which edge of the text box `world_pos` holds in X; Y is always its middle.
     pub align: render::LabelAlign,
 }
 
-/// What a scope's surfaces carry beyond the plain grey plane: the component
-/// naming their scope and the focus the caret gives it — both on all four —
-/// and the footprint rects that flatten multi-cell nodes, which only the floor
-/// takes.
-///
-/// One struct rather than four more parameters on the spawner, which is the
-/// whole of why it exists.
+/// What a scope's surfaces carry beyond the plain plane: scope tag, caret focus, and the
+/// footprint rects (floor only).
 struct ScopeSurfaces {
     scope: ScopeGridEntity,
     focus: SurfaceFocus,
@@ -7674,43 +5880,18 @@ struct ScopeSurfaces {
     footprint_count: u32,
 }
 
-/// Which kind of volume `spawn_volume_surfaces` frames. Both are drawn alike —
-/// the same four surfaces, the same outline, the same grading — and differ in
-/// what the pointer and the caret may do with them.
+/// Which kind of volume `spawn_volume_surfaces` frames; both are drawn alike.
 enum VolumeKind {
-    /// A scope: a `LayoutGraph` whose cells are addressed. Its surfaces name it,
-    /// take the caret's focus and can be pointed into.
+    /// A scope: a `LayoutGraph` whose cells are addressed and can be pointed into.
     Scope(ScopeSurfaces),
-    /// A Match's own volume, its envelope around the arms
-    /// (`LayoutGraph::match_footprint`). The thesis gives every node a volume
-    /// and nests the branch volumes inside the Match's, so the Match is drawn as
-    /// one — but it is no scope: it owns no `LayoutGraph`, its cells between
-    /// the arms belong to the scope around it, and nothing addresses a cell in
-    /// it. So it gets no `ScopeGridEntity`, no grid lines, and no place in the
-    /// pick index beyond blocking what its closed box hides. Its focus can only
-    /// ever be the outline: it is the volume the caret stands in while in its
-    /// envelope and outside its arms (`SurfaceFocus`).
+    /// A Match's envelope around its arms. Not a scope: no grid lines, no addressable cells;
+    /// it only blocks picking once its box is closed.
     Match(SurfaceFocus),
 }
 
 /// How a volume's surfaces are dressed for where the caret stands.
-///
-/// Only the caret's own volume draws its interior grid lines: that is the one
-/// whose cells are being addressed, and lines in every other volume were a
-/// lattice seen through a lattice. The others keep the bare grey plane and
-/// their outline, which is what still says where they are.
-///
-/// The caret's volume also outlines all four of its surfaces in white rather
-/// than in line colour — except in screenshot mode, where nothing on screen is
-/// being pointed at. Its lines stay there: they are how a cell is read, not a
-/// pointer.
-///
-/// The two answer different questions, so they may land on different volumes.
-/// The lines go with the scope whose cells the caret *addresses*
-/// (`GraphState::scope_of_caret`); the outline goes with the volume the caret
-/// *stands in* (`graded_caret_path`), which is the same one except inside a
-/// Match's envelope: there the cells are still the scope's, but the volume the
-/// caret has stepped into is the Match's.
+/// Grid lines follow the scope the caret addresses; the white outline follows the volume
+/// it stands in (they differ only inside a Match's envelope).
 #[derive(Clone, Copy)]
 struct SurfaceFocus {
     lines_active: f32,
@@ -7733,35 +5914,9 @@ impl SurfaceFocus {
     }
 }
 
-/// Spawn the four grid surfaces that frame one volume: the floor it stands on,
-/// the back wall on its lesser-X side, and the two Z faces closing it front and
-/// back.
-///
-/// Four for every volume there is — the program's scope, every Match and every
-/// branch of every Match — so that a volume is recognisable as one wherever it
-/// sits. What
-/// tells them apart is `fade`, which says how much of this volume survives at
-/// the distance it stands from the one the caret is in.
-///
-/// `tone` darkens the four surfaces the further out of the caret's volume this
-/// one stands (`lod::Lod::tone`), so the rooms around the work recede.
-///
-/// `shell` is the other direction: a closed grey body drawn around the whole
-/// volume, filling in and lightening the deeper inside the caret's own the
-/// volume sits (`lod::Lod::shell_color`). At alpha `1.0` it is all there is — `spawn_graph_nodes` builds nothing
-/// inside a sealed volume, so the sub-graph reads as the one node-sized box it
-/// has become. `0.0` spawns none.
-///
-/// `kind` says whether the volume is a scope or a Match's envelope; only a
-/// scope is a room the caret and the pointer enter (see `VolumeKind`).
-///
-/// `min`/`max` are the volume's inclusive cell bounds in coordinates `offset`
-/// carries to global, always `grid_bounds()`. Cells are corner-anchored, so
-/// every far edge is `max + 1`.
-///
-/// `fog_origin` goes to all four surfaces unchanged: it is the caret's, not the
-/// volume's, and a fade that re-centred per volume would say nothing about
-/// where the work is.
+/// Spawn the four grid surfaces framing one volume (floor, back wall, two Z faces).
+/// `fade`/`tone`/`shell` come from the grading; a shell at alpha 1 is all that is drawn.
+/// `min`/`max` are inclusive cell bounds; cells are corner-anchored, so far edges are `max + 1`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_volume_surfaces(
     commands: &mut Commands,
@@ -7796,8 +5951,7 @@ fn spawn_volume_surfaces(
             0,
         ),
     };
-    // Every surface is a scene entity; a scope's also names the scope, which
-    // is what `update_grid_material` finds it by.
+    // A scope's surfaces also name the scope, for `update_grid_material`.
     fn spawn_surface(
         commands: &mut Commands,
         tag: Option<&ScopeGridEntity>,
@@ -7811,23 +5965,15 @@ fn spawn_volume_surfaces(
     let size_x = (max.x - min.x + 1) as f32 * render::LAYOUT_SCALE.x.abs();
     let size_y = (max.y - min.y + 1) as f32 * render::LAYOUT_SCALE.y.abs();
     let size_z = (max.z - min.z + 1) as f32 * render::LAYOUT_SCALE.z.abs();
-    // The inclusive range spans [min, max+1], so its centre is (min+max+1)/2 on
-    // every axis. Where a surface pins one of the three, it takes an edge
-    // instead — and which edge is the whole of what that surface says.
+    // The inclusive range spans [min, max+1], so its centre is (min+max+1)/2.
     let centre =
         |x: f32, y: f32, z: f32| render::layout_to_world(Vec3::new(x, y, z) + offset.as_vec3());
     let mid_x = (min.x + max.x + 1) as f32 * 0.5;
     let mid_y = (min.y + max.y + 1) as f32 * 0.5;
     let mid_z = (min.z + max.z + 1) as f32 * 0.5;
 
-    // ── The shell. Closed where the four surfaces below are open, because it is
-    // saying the opposite thing: they frame a volume to be looked into, and this
-    // one stands in for a volume that is not to be. Back faces are culled, so it
-    // reads as a body rather than as a room seen from inside.
-    //
-    // Drawn first so what follows can simply leave: by the step where the shell
-    // is whole the volume itself has nothing left, and the four surfaces would
-    // be four blended planes inside a closed box.
+    // ── The shell: a closed body standing in for a volume not to be looked into. Back faces
+    // are culled.
     if shell.alpha > 0.0 {
         let shell_center = centre(mid_x, mid_y, mid_z);
         commands.spawn((
@@ -7835,9 +5981,7 @@ fn spawn_volume_surfaces(
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: shell.into(),
                 unlit: true,
-                // Opaque once it is whole: a sealed volume has to occlude, and a
-                // blended fragment at alpha 1 still spends an OIT slot to say
-                // the same thing.
+                // Opaque once whole, so it occludes and spends no OIT slot.
                 alpha_mode: if shell.alpha >= 1.0 {
                     AlphaMode::Opaque
                 } else {
@@ -7850,28 +5994,14 @@ fn spawn_volume_surfaces(
         ));
     }
 
-    // What the pointer may reach into, decided here and not asked a second time
-    // anywhere else. The volume goes on one list or the other and the guard
-    // below is the only thing that chooses, so there is no copy of this
-    // condition left to fall out of step with it.
+    // What the pointer may reach into is decided only here.
     let lifted = PickVolume {
         min: min + offset,
         max: max + offset,
     };
 
-    // Nothing of the volume itself survives the grading. With no floor there is
-    // also no way to click into it, which is the point: what is not drawn is not
-    // edited either.
-    //
-    // Blocked rather than merely absent, because a volume is nested: its cells
-    // still lie inside the bounds of the scope around it, and that one may well
-    // be drawn. Saying only "not here" would leave the inside of a closed box
-    // reading as ordinary empty cells of its parent.
-    //
-    // A Match's volume is no room to point into: the cells between its arms
-    // are the scope's around it, and its arms answer for themselves. It blocks
-    // only once its box is closed, because then the box hides what is in it —
-    // its own patterns included — from every direction there is.
+    // Nothing of the volume survives: block it, since its cells lie inside the parent's
+    // bounds. A Match's volume blocks only once its box is closed.
     if tag.is_none() {
         if shell.alpha >= 1.0 {
             index.blocked.push(lifted);
@@ -7887,16 +6017,9 @@ fn spawn_volume_surfaces(
         index.volumes.push(lifted);
     }
 
-    // Every surface is outlined at its own four edges, so together they trace
-    // all twelve edges of the volume — which nothing else would: the surfaces
-    // blend, never reach the depth buffer, and so stay invisible to the depth
-    // cue's rim and crease. One world box, read on each surface along its own
-    // two axes; those are unit world axes, so a dot product just picks the
-    // coordinate and min stays min.
-    //
-    // `layout_range_to_world` re-normalises min/max: LAYOUT_SCALE negates Y and
-    // Z, so scaling the corners individually would yield an inverted rect and
-    // the shader would draw no outline at all.
+    // Outline each surface at its four edges so the volume's twelve edges show (blended
+    // surfaces are invisible to the depth cue). `layout_range_to_world` re-normalises
+    // min/max, since LAYOUT_SCALE negates Y and Z.
     let (world_lo, world_hi) =
         render::layout_range_to_world((min + offset).as_vec3(), (max + offset).as_vec3(), 0.0);
     let surface = |axis_u: Vec3, axis_v: Vec3| grid::GridMaterial {
@@ -7907,8 +6030,7 @@ fn spawn_volume_surfaces(
         ..grid::GridMaterial::scope_surface(axis_u, axis_v, fade, tone, fog_origin)
     };
 
-    // ── The floor: the lower bounding edge of the volume's last row, so what
-    // stands in it stands *on* it rather than hanging under it.
+    // ── The floor: the lower edge of the last row, so contents stand on it.
     let floor_center = centre(mid_x, (max.y + 1) as f32, mid_z);
     spawn_surface(
         commands,
@@ -7924,9 +6046,7 @@ fn spawn_volume_surfaces(
         ),
     );
 
-    // ── The back wall, on the lesser-X side. The bound camera's depth axis is
-    // world X, so this is the surface the volume is seen *against* — the one
-    // that says where it ends behind everything in it.
+    // ── The back wall, on the lesser-X side (the bound camera's depth axis).
     let wall_center = centre(min.x as f32, mid_y, mid_z);
     spawn_surface(
         commands,
@@ -7934,27 +6054,19 @@ fn spawn_volume_surfaces(
         (
             Mesh3d(
                 meshes.add(
-                    // `Plane3d::new` takes half sizes and rotates a Y-up plane
-                    // onto the normal, so which world axis each one lands on
-                    // depends on that normal: for +X the first goes to Y and the
-                    // second to Z, where the Z faces' first goes to X and second
-                    // to Y.
+                    // `Plane3d::new` takes half sizes; for +X they map to Y and Z.
                     Plane3d::new(Vec3::X, Vec2::new(size_y * 0.5, size_z * 0.5))
                         .mesh()
                         .build(),
                 ),
             ),
-            // `u` runs the way the volume does, `v` is its rows — the same
-            // reading the Z faces' `(X, Y)` gives.
+            // `u` runs along the volume, `v` its rows.
             MeshMaterial3d(materials_grid.add(surface(Vec3::Z, Vec3::Y))),
             Transform::from_xyz(wall_center.x, wall_center.y, wall_center.z),
         ),
     );
 
-    // ── The two Z faces. The front one is where the volume opens — the entry
-    // row's face, looking toward the origin — and the back one the far side of
-    // its last cell. Both span its X and Y, so the four surfaces together frame
-    // the volume without closing it off.
+    // ── The two Z faces: front at the entry row, back past the last cell.
     let face_center = centre(mid_x, mid_y, 0.0);
     for z_cell in [min.z, max.z + 1] {
         let face_z = centre(0.0, 0.0, z_cell as f32).z;
@@ -7976,21 +6088,8 @@ fn spawn_volume_surfaces(
     }
 }
 
-/// Spawn one structural link: a ribbon from `from` to `to` whose two ends may
-/// wear different shapes — and, since a strand may be a conversion rather
-/// than a carriage, different colours.
-///
-/// Two leaves and not one. Almost every link has the same type at both ends
-/// and passes the same leaf twice; a cast is where they part, because what
-/// leaves an input row is not what arrives at its target. Both are looked up
-/// through `render::strand_color`, which is also what paints the flat anchor
-/// segments the ribbon meets, so each seam falls on an exact match.
-///
-///
-/// No `Edge` component and no parent entity. `Edge` holds an `Entity` for each
-/// end, and a Pattern's band is no anchor — there is nothing to point at. A
-/// link is not something the user wired, so nothing needs to pick it, follow it
-/// or take it apart.
+/// Spawn one structural link: a ribbon whose two ends may differ in shape and colour
+/// (a cast converts). Carries no `Edge`; nothing picks a link.
 #[allow(clippy::too_many_arguments)]
 fn spawn_link_ribbon(
     commands: &mut Commands,
@@ -8004,9 +6103,7 @@ fn spawn_link_ribbon(
     end: edge::RibbonEnd,
     opacity: edge::StrandOpacity,
 ) {
-    // A leaf that claims no row of its own — a sum type, or `Pending` — has no
-    // strand to draw, and a strand has to know what it is at *both* ends
-    // before it can be coloured at either.
+    // A leaf with no row of its own (sum type, `Pending`) has no strand.
     if edge::leaf_kind_of(start_leaf).is_none() || edge::leaf_kind_of(end_leaf).is_none() {
         return;
     }
@@ -8034,17 +6131,8 @@ fn spawn_link_ribbon(
 }
 
 /// Where a strand meets `anchor`, and what survives of the strand there.
-///
-/// A placed anchor answers with the point it was drawn at and the grading it
-/// was drawn with. One the grading did not place — its node stands in a scope
-/// closed over or taken to nothing — answers from the layout instead, at the
-/// centre of its first cell (which is where a placed one stands too), and with
-/// nothing surviving. A strand into it then fades out on the way rather than
-/// being dropped whole, which is what left anchors standing at full strength
-/// with nothing running out of them. Where it runs into a sealed box, the box
-/// is opaque and hides the rest.
-///
-/// `None` only for an anchor the layout does not know at all.
+/// An anchor the grading did not place answers from the layout with zero opacity, so the
+/// strand fades out. `None` only for an anchor the layout does not know.
 fn strand_end(
     state: &GraphState,
     positions: &std::collections::HashMap<model::anchor::Id, Vec3>,
@@ -8060,16 +6148,8 @@ fn strand_end(
         .map(|cell| (render::cell_center_world(cell), 0.0))
 }
 
-/// Everything an edge is made of, from the two anchors it joins.
-///
-/// Shared by the edges the graph holds and by the one the editor is still
-/// proposing. A draft drawn by machinery of its own would be a promise *about*
-/// a picture instead of the picture itself — and the whole reason to draw it at
-/// all is that what is promised can be looked at before it is agreed to.
-///
-/// `parent` is what the strands hang off. The caller owns it, because what the
-/// entity *means* differs: an edge the graph holds carries `Edge`, the draft
-/// carries `DraftEdge` and blinks.
+/// Everything an edge is made of, from the two anchors it joins; also draws the draft.
+/// `parent` carries `Edge` or `DraftEdge`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_edge_strands(
     commands: &mut Commands,
@@ -8090,25 +6170,12 @@ fn spawn_edge_strands(
 ) {
     let src_type = infer::anchor_type(flat_graph, src_id, function_declarations)
         .unwrap_or(infer::EType::Pending);
-    // The row a run settled this edge's source on, if one has. Read once
-    // and used at both ends: the same narrowing has to reach the target's
-    // rows, or a ribbon would leave a row that is no longer drawn or land
-    // on one that is not there.
+    // The row a run settled the source on, applied at both ends.
     let taken = known.at_output(flat_graph, src_id);
     let source_rows = render::drawn_rows(&src_type, taken);
 
-    // A source type with no rows — `Pending`, or an anchor the inferer
-    // could not resolve at all — leaves no row for a strand to run along.
-    // Drawn all the same: what is undecided is the type, not the wiring,
-    // and an edge left out reads as an edge never made. One band on the
-    // anchors' own row, wearing the grey `plain_anchor_body` gives either
-    // end, cut across by the pattern that says the type is still open.
-    //
-    // It stops short of the target, at the same boundary a mismatched strand
-    // stops at: a type with no cases is accepted by no case of the anchor.
-    // Both leave the same half cell open, and the dashes are what tell the
-    // two apart — a solid strand is a type that does not fit, a dashed one a
-    // type not known yet.
+    // A source type with no rows (`Pending` or unresolved): one dashed grey band that stops
+    // short of the target, like a mismatched strand.
     if source_rows.is_empty() {
         let short = render::input_cell_near_boundary_world(to_world);
         spawn_pending_ribbon(
@@ -8117,9 +6184,7 @@ fn spawn_edge_strands(
             materials_edge,
             from_world,
             short,
-            // A band at both ends: there is nothing to taper into, and a
-            // hairline would spell a value where there is not even a type
-            // yet.
+            // A band at both ends: there is not even a type yet.
             whole_row_end(from_world.y, false),
             whole_row_end(short.y, false),
             Some(parent),
@@ -8130,9 +6195,7 @@ fn spawn_edge_strands(
 
     let curve = edge::EdgeCurve::from_endpoints(from_world, to_world);
 
-    // A target that constrains nothing renders as tall as what arrives,
-    // so the ribbons must use that same type — otherwise every leaf
-    // would collapse onto the anchor's first row.
+    // A target that constrains nothing is as tall as what arrives, so use that type.
     let tgt_type = infer::anchor_type(flat_graph, tgt_id, function_declarations)
         .or_else(|| infer::incoming_anchor_type(flat_graph, tgt_id, function_declarations));
     let target_rows = tgt_type
@@ -8140,47 +6203,25 @@ fn spawn_edge_strands(
         .map(|t| render::drawn_rows(t, taken))
         .unwrap_or_default();
 
-    // graph-level literal on the source anchor. When present, the sole
-    // rendered leaf swaps to the thin "value line" style — same rule
-    // the anchor strands follow, via the same lookup.
+    // A graph-level literal on the source turns the leaf into a thin value line.
     let src_graph_value = infer::anchor_literal(flat_graph, src_id, known);
-    // And the literal the target's rows are drawn with, which is not the
-    // source's: a parameter shows the `Integer` it declares however many `3`s
-    // run into it, a Tunnel shows the `3`. Read through the call the target
-    // anchor itself is drawn from, so each strand finds the shape that is
-    // actually there.
+    // The literal the target's rows are drawn with, which may differ from the source's.
     let tgt_graph_value = render::input_anchor_value(flat_graph, tgt_id, known);
 
     for (k, leaf) in source_rows.iter() {
-        // Same row offsets the anchor strands use, so each ribbon meets
-        // the strand it continues exactly — the index comes from
-        // `drawn_rows` rather than from the loop, so a narrowed row is met
-        // where the layout still keeps it.
+        // Same row offsets as the anchor strands, so each ribbon meets its strand exactly.
         let y_src = render::leaf_row_offset(*k);
-        // Which row at the target will accept this strand: the one that
-        // admits it. Asked as subsumption rather than by kind because a
-        // row may be a literal now — a `1` strand belongs on the `1`
-        // row of a `1|2` anchor, not merely on some Integer row.
+        // The target row that admits this strand, by subsumption (a `1` lands on the `1` row).
         let landing = target_rows
             .iter()
             .find(|(_, target_leaf)| infer::subsumes(target_leaf, leaf));
         let target_row = landing.map(|(idx, _)| *idx);
-        // A leaf that claims no row of its own — a sum type, or `Pending` —
-        // has no strand to draw.
+        // A leaf with no row of its own (sum type, `Pending`) has no strand.
         if edge::leaf_kind_of(leaf).is_none() {
             continue;
         }
-        // Where the strand ends. A row that accepts it is reached, even at
-        // another Y level. With none, the strand keeps its own row and stops
-        // at the near boundary of the anchor's cell, and the half cell left
-        // open there is the mismatch. It used to dock onto row 0 instead —
-        // which drew a `Bool` strand consuming an `Integer` band, the one
-        // thing that is not happening.
-        //
-        // Its own curve rather than the edge's one cut short: a curve aimed at
-        // the boundary runs toward −Z as the edge's does, where cutting the
-        // shared cubic at a Z would have no single answer on an edge that
-        // swings back.
+        // With no accepting row, the strand keeps its own row and stops at the anchor cell's
+        // near boundary; the open half cell shows the mismatch.
         let short_curve;
         let (strand_curve, y_end) = match target_row {
             Some(row) => (&curve, to_world.y + render::leaf_row_offset(row)),
@@ -8190,18 +6231,8 @@ fn spawn_edge_strands(
                 (&short_curve, short.y + y_src)
             }
         };
-        // A row carrying a value is a line, a row carrying a type is a band,
-        // and the strand wears at each end the shape of the row it meets
-        // there. Literally the same question the anchors' own strands ask,
-        // asked through the same function and of the same leaves, so a strand
-        // and the rows it joins cannot end up wearing different shapes.
-        //
-        // Where the two differ — a literal arriving at a row of its base type
-        // — the strand is the one place the line becomes the band, and it
-        // does so over its whole length, the way a value entering a Match arm
-        // does. Each strand decides this alone: two literals landing on one
-        // band each open into the whole of it, and lie on top of each other
-        // where they arrive.
+        // Line for a value row, band for a type row; a literal arriving at a base-type row
+        // widens over the strand's whole length.
         let (leaves_as_line, lands_as_line) = render::strand_ends_as_line(
             leaf,
             src_graph_value.as_deref(),
@@ -8210,10 +6241,7 @@ fn spawn_edge_strands(
         let start = whole_row_end(from_world.y + y_src, leaves_as_line);
         let end = whole_row_end(y_end, lands_as_line);
         let (mesh, arc_total) = edge::build_tapered_ribbon_mesh(strand_curve, &start, &end);
-        // An edge carries one type from end to end, so both ends of the
-        // ribbon are the one colour — and it is bound here rather than
-        // called for twice, because the strand has to be able to say later
-        // what colour it was.
+        // One colour end to end, kept for the hop highlight to restore.
         let color = render::strand_color(leaf).to_linear();
         commands.spawn((
             Mesh3d(meshes.add(mesh)),
@@ -8221,10 +6249,7 @@ fn spawn_edge_strands(
                 band_color_start: color,
                 band_color_end: color,
                 time: 0.0,
-                // Equal at the two ends for almost every strand, and then
-                // there is nothing to interpolate. The arc length is the real
-                // one all the same — it is where a fragment *is*, not merely
-                // what the modes are read against.
+                // Usually equal at both ends.
                 line_mode_start: start.line_mode,
                 line_half_thickness: edge::RIBBON_LINE_HALF_THICKNESS_UV,
                 line_mode_end: end.line_mode,
@@ -8247,17 +6272,8 @@ fn spawn_edge_strands(
     }
 }
 
-/// Spawn one pending ribbon: the connection is there, the type that would
-/// colour it is not.
-///
-/// The twin of `spawn_link_ribbon`, and deliberately without its `leaf` — there
-/// is none to ask. What it fixes instead is the one appearance every undecided
-/// strand in the picture wears: the neutral grey of a pending anchor body, cut
-/// across by gaps. One function for all of them, so an edge and a link cannot
-/// end up saying "not decided yet" in two different ways.
-///
-/// `parent` is what a graph edge hangs its strands off — its `Edge` root. A
-/// link passes `None`, for the reason `spawn_link_ribbon` gives just above.
+/// Spawn one pending ribbon: connected, but the type is not known yet (grey, dashed).
+/// `parent` is the edge's root; links pass `None`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_pending_ribbon(
     commands: &mut Commands,
@@ -8272,11 +6288,7 @@ fn spawn_pending_ribbon(
 ) {
     let curve = edge::EdgeCurve::from_endpoints(from, to);
     let (mesh, arc_total) = edge::build_tapered_ribbon_mesh(&curve, &start, &end);
-    // Through the same call the coloured strands go through, of the same type
-    // the grey anchor bodies are drawn from, so a band and the two cells it
-    // joins cannot come apart. Bound once and used at both ends: an undecided
-    // strand is undecided along its whole length, and two greys read from two
-    // places could drift.
+    // The same grey as pending anchor bodies.
     let grey = render::strand_color(&infer::EType::Pending).to_linear();
     let mut spawned = commands.spawn((
         Mesh3d(meshes.add(mesh)),
@@ -8302,42 +6314,14 @@ fn spawn_pending_ribbon(
     }
 }
 
-/// A ribbon end that takes a whole leaf row as a band: what a strand wears
-/// where nothing narrower has been said about it.
-///
-/// The row an undecided anchor offers is its own — `plain_anchor_body` draws
-/// exactly one, a full `STRAND_BAND_HEIGHT` tall — so a pending band meets it
-/// by claiming all of it.
+/// A ribbon end claiming a whole leaf row as a band.
 fn whole_row_end(row_center_y: f32, as_line: bool) -> edge::RibbonEnd {
     edge::ribbon_end(row_center_y, &infer::RowSpan::FULL, as_line)
 }
 
-/// Fan a Match input's rows out onto one arm's declared-type cell: every row
-/// that arm can describe gets a strand, claiming the share of the row it takes.
-///
-/// The Match's alone. A TypeCast used to borrow it, on the grounds that an arm
-/// and a cast target make the same statement with their cell — they do not. An
-/// arm **selects**, and a selection has one destination per row: the arm, or
-/// nothing. A cast **converts**, and a conversion has two, the target and
-/// `none`, which between them are a partition of the row. One destination
-/// cannot describe two, so the cast has its own pass (`spawn_cast_links`) and
-/// this one is free to say the simple thing again.
-///
-/// The two ways a row can end up with no coloured strand are not the same thing
-/// and are not drawn the same way.
-///
-/// A row the arm **can never describe** gets nothing. Docking a `Bool` arm onto
-/// an `Integer` band would draw the lie that it consumes it; here the gap *is*
-/// the statement — the Match reads as non-exhaustive. The edge pass says the
-/// same thing differently, and on purpose: a wired edge that does not fit is
-/// still wired, so its strand is drawn up to the anchor's cell and stops there,
-/// where an arm that does not take a row was never connected to it at all.
-///
-/// A cell that has **not said yet** what it describes — `declared` is `None`,
-/// an arm the user has not typed — makes no such statement, and neither does a
-/// row that is not there because what arrives is still `Pending`. Those get a
-/// pending band: the cell is wired to the anchor either way, and only what
-/// travels between them is open.
+/// Fan a Match input's rows out onto one arm's declared-type cell, one strand per row the
+/// arm describes. A row the arm can never describe gets nothing (non-exhaustive);
+/// an undeclared arm or a `Pending` input gets a pending band.
 #[allow(clippy::too_many_arguments)]
 fn spawn_declared_cell_links(
     commands: &mut Commands,
@@ -8352,26 +6336,15 @@ fn spawn_declared_cell_links(
 ) {
     let declared_leaf = declared.map(infer::from_model_type);
     let declared_value = declared.and_then(layout::value_of_etype);
-    // Leave by the band's far face. The cell centre is the outward face, where
-    // the *incoming* edge already ends.
+    // Leave by the band's far face; the cell centre is where the incoming edge ends.
     let from = render::anchor_body_face_world(in_pos, true);
-    // The cell fills its own row whatever it declares — or fails to declare —
-    // so the taper happens entirely at the anchor end.
+    // The cell fills its own row, so the taper happens entirely at the anchor end.
     let cell_is_line = declared_leaf
         .as_ref()
         .is_some_and(|leaf| render::leaf_is_drawn_as_line(leaf, declared_value.as_deref()));
 
-    // Every row the cell can take something from, not just one: an `Integer`
-    // arm against a `1|2` anchor consumes both rows, and has to be seen doing
-    // it or the match would read as missing an arm.
-    //
-    // The rows carry their own indices (`render::drawn_rows`), because a run
-    // may have dropped the ones it did not take and the survivors keep the
-    // places the layout gave them.
-    //
-    // An empty list still draws one row: an anchor whose type is undecided has
-    // no leaf rows, but it still has the one its grey `plain_anchor_body` is
-    // drawn on, and that is where its band leaves from.
+    // Every row the cell can take from (an `Integer` arm consumes both rows of `1|2`), with
+    // the indices `render::drawn_rows` kept. An undecided anchor still draws its one grey row.
     let rows: Vec<(usize, Option<&infer::EType>)> = if in_rows.is_empty() {
         vec![(0, None)]
     } else {
@@ -8385,17 +6358,14 @@ fn spawn_declared_cell_links(
         let row_is_line =
             anchor_leaf.is_some_and(|leaf| render::leaf_is_drawn_as_line(leaf, in_value));
 
-        // Both sides have to have spoken before the strand can carry a type:
-        // what travels here is what the cell consumes, and it takes an arriving
-        // type *and* a declared one to say how much of it that is.
+        // Both the arriving and the declared type are needed to colour the strand.
         let (Some(anchor_leaf), Some(declared_leaf)) = (anchor_leaf, declared_leaf.as_ref()) else {
             spawn_pending_ribbon(
                 commands,
                 meshes,
                 materials_edge,
                 from,
-                // A declared-type cell is drawn input-side, so its near face is
-                // the cell centre — which is the face this meets.
+                // A declared-type cell is drawn input-side, so its near face is the cell centre.
                 band_pos,
                 whole_row_end(row_y, row_is_line),
                 whole_row_end(band_pos.y, cell_is_line),
@@ -8422,27 +6392,9 @@ fn spawn_declared_cell_links(
     }
 }
 
-/// Draw the connections a Match is made *of* rather than wired from: what
-/// arrives at its input reaching each arm's band, and what each branch produces
-/// reaching its output.
-///
-/// These are not edges. No `Edge` ever crosses a branch's volume boundary — a
-/// branch reads the matched value from its own `BranchInput` instead — so the
-/// edge table says nothing about them and they have to be drawn from the
-/// structure itself.
-///
-/// What they show is a **consumption**. Each arm claims a slice of the band its
-/// scrutinee arrives on (`infer::RowSpan`): a whole band for a base type, half
-/// of one for `true` or `false`, and nothing at all — a line at the band's top
-/// edge — for a literal of a type with infinitely many values. Claimed exactly
-/// once over the anchor's whole height, the Match is exhaustive. A gap is a
-/// missing arm and an overlap a redundant one, and both are left standing where
-/// they can be seen rather than reported: the picture is the report, and the
-/// linter that will read these same spans comes after it.
-///
-/// A plain `fn` and not a system: the two maps it needs are locals of
-/// `spawn_graph_nodes`, and making them a resource would buy nothing but an
-/// ordering constraint.
+/// Draw the connections a Match is made of (input to each arm, each branch Output to the
+/// output); not edges, so drawn from the structure. Each arm claims a slice of the
+/// scrutinee's band (`infer::RowSpan`), so gaps and overlaps stay visible.
 #[allow(clippy::too_many_arguments)]
 fn spawn_match_links(
     commands: &mut Commands,
@@ -8457,16 +6409,10 @@ fn spawn_match_links(
     grading: &lod::Lod,
 ) {
     let decls = &state.function_declarations;
-    // `walk_all` reaches every scope with its offset already composed, and a
-    // Match's Patterns always live in the same LayoutGraph the Match does
-    // (`plus_match`), so a nested Match needs nothing path-aware here — it is
-    // reached like any other and resolves its arms by lookup.
+    // A Match's Patterns live in the same LayoutGraph as the Match, so nesting needs nothing
+    // path-aware.
     for walked in state.layout_graph.walk_all() {
-        // Graded with the Match where a link stays in the Match's own scope —
-        // its input reaching the Patterns, which stand beside it. A leg out of
-        // an arm starts two walls further in, at the branch's Output, and takes
-        // that anchor's grading at its start (see below), the way an edge
-        // takes each end's.
+        // Graded with the Match; a leg out of an arm starts at the branch Output's grading.
         let scope = scope_of_walk(state, &walked.context);
         if grading.hidden(scope) {
             continue;
@@ -8486,20 +6432,14 @@ fn spawn_match_links(
         };
 
         // ── What arrives, reaching the arms ──
-        //
-        // Read through the same calls the Match's own anchor is drawn from, so
-        // the rows a strand aims at are the rows that are actually there — the
-        // run's narrowing included, or a strand would leave a row that is no
-        // longer drawn.
+        // Read like the Match's own anchor, the run's narrowing included.
         let in_rows = infer::incoming_anchor_type(flat_graph, input_anchor, decls)
             .map(|t| render::drawn_rows(&t, known.at_input(flat_graph, input_anchor)))
             .unwrap_or_default();
         let in_value = infer::incoming_anchor_literal(flat_graph, input_anchor, known);
         if let Some(&in_pos) = anchor_world_positions.get(input_anchor) {
             for pattern_id in patterns {
-                // An arm that declares nothing is still an arm: what reaches it
-                // is undecided, not absent, and `spawn_declared_cell_links`
-                // draws that as a pending band.
+                // An undeclared arm still gets a pending band.
                 let Some(model::node::ENode::Pattern {
                     r#type: arm_type, ..
                 }) = flat_graph.nodes.get(pattern_id)
@@ -8524,16 +6464,8 @@ fn spawn_match_links(
         }
 
         // ── What each branch produces, reaching the output ──
-        //
-        // The mirror image: here the branch's Output is the declared, narrow side
-        // and the Match's output is the band. Several Outputs landing on one
-        // output row is what sum-type normalisation looks like.
-        //
-        // Empty while the Match output is `Pending`, which one undecided branch
-        // is enough to cause (`infer::match_output_type`). That decides which
-        // *row* a strand lands on and nothing else: a branch whose own type is
-        // settled still draws its strand, aimed at the anchor's own row, rather
-        // than being blanked by a sibling it has nothing to do with.
+        // Empty while the Match output is `Pending`; settled branches still draw, aimed at the
+        // anchor's own row.
         let out_rows = render::drawn_rows(
             &infer::anchor_type(flat_graph, output_anchor, decls).unwrap_or(infer::EType::Pending),
             known.at_output(flat_graph, output_anchor),
@@ -8542,9 +6474,7 @@ fn spawn_match_links(
             continue;
         };
         for pattern_id in patterns {
-            // The whole branch resolves through the flattened graph: a Pattern
-            // names its Output, an Output names its anchor, and every branch node is
-            // in `flat_graph`. No layout traversal is needed for any of it.
+            // Everything resolves through the flattened graph; no layout traversal needed.
             let Some(model::node::ENode::Pattern { output_node_id, .. }) =
                 flat_graph.nodes.get(pattern_id)
             else {
@@ -8556,10 +6486,7 @@ fn spawn_match_links(
             else {
                 continue;
             };
-            // Leaves at the branch Output's own grading and arrives at the
-            // Match's, so neither anchor has the strand standing a step off it.
-            // An arm the grading did not draw is still left from, fading out
-            // toward it, for the reason `strand_end` gives.
+            // Leaves at the branch Output's grading and arrives at the Match's.
             let Some((output_pos, start)) =
                 strand_end(state, anchor_world_positions, anchor_opacity, output_input)
             else {
@@ -8577,15 +6504,10 @@ fn spawn_match_links(
                 .map(|t| render::drawn_rows(&t, known.at_input(flat_graph, output_input)))
                 .unwrap_or_default();
             let from = render::anchor_body_face_world(output_pos, true);
-            // Arrive at the output band's near face, in front of it — aiming at
-            // the cell centre would run the strand through the whole band
-            // before stopping at its back.
+            // Arrive at the output band's near face.
             let to = render::anchor_body_face_world(out_pos, false);
 
-            // What travels here is what the branch produces, so the branch's
-            // own Output is what is asked. Nothing wired into it, or wired and
-            // itself still `Pending`, and there is a connection to draw with no
-            // type to draw it in.
+            // Nothing (settled) wired into the branch Output: a pending band.
             if output_rows.is_empty() {
                 spawn_pending_ribbon(
                     commands,
@@ -8602,12 +6524,7 @@ fn spawn_match_links(
             }
 
             for (k, leaf) in output_rows.iter() {
-                // The output has not decided what it is yet, so there is no row
-                // to pick and the strand aims at the anchor's own — the same
-                // fallback the edge pass uses for a leaf its target has no row
-                // for. It carries the branch's own colour all the same: what
-                // *this* branch produces is settled even while the union of all
-                // of them is not.
+                // The output is undecided: aim at the anchor's own row, in the branch's own colour.
                 if out_rows.is_empty() {
                     let as_line = render::leaf_is_drawn_as_line(leaf, output_value.as_deref());
                     spawn_link_ribbon(
@@ -8619,20 +6536,13 @@ fn spawn_match_links(
                         from,
                         to,
                         whole_row_end(output_pos.y + render::leaf_row_offset(*k), as_line),
-                        // The same shape at both ends: there is nothing at the
-                        // output end that could ask for a different one.
                         whole_row_end(out_pos.y, as_line),
                         opacity,
                     );
                     continue;
                 }
                 for (row, out_leaf) in out_rows.iter() {
-                    // What this branch produces claims its share of the output
-                    // row it lands on. Two branches yielding `true` and `false`
-                    // cover the Bool band between them — which is why the
-                    // output *is* `Bool` and not `true|false`. Two yielding `1`
-                    // and `2` land on their own rows, because the output kept
-                    // them apart rather than widening to `Integer`.
+                    // This branch claims its share of the output row (`true` + `false` cover Bool).
                     let Some(span) = infer::claimed_span(out_leaf, leaf) else {
                         continue;
                     };
@@ -8641,12 +6551,7 @@ fn spawn_match_links(
                         &span,
                         render::leaf_is_drawn_as_line(leaf, output_value.as_deref()),
                     );
-                    // The Match output is drawn from its type alone — deriving
-                    // an extra literal for it would be constant folding — so it
-                    // is a line only where its own type says so. Under a run
-                    // the type *does* say so, the run having narrowed it to the
-                    // value: proved rather than folded, which is the whole
-                    // difference.
+                    // The Match output is a line only where its type says so (e.g. after a run).
                     let end = edge::ribbon_end(
                         out_pos.y + render::leaf_row_offset(*row),
                         &span,
@@ -8670,47 +6575,9 @@ fn spawn_match_links(
     }
 }
 
-/// Draw the connections a TypeCast is made of: what arrives at its input
-/// reaching its target cell, and what cannot get there reaching the `none` its
-/// output carries.
-///
-/// These are not edges. No `Edge` ever runs between a cast's own cells — the
-/// node *is* the connection — so the edge table says nothing about them and
-/// they have to be drawn from the structure itself, the way a Match's are.
-///
-/// What they show is a **partition**. One input row leaves in two pieces and
-/// the two pieces are the whole of it: the share that converts goes to the
-/// target cell, the share that cannot goes past the cell to `none`. Past it,
-/// not through it — a cast that fails never reaches its target. Which share is
-/// which is `infer::cast_row_split`'s answer and nothing here re-decides it;
-/// this places geometry and no more.
-///
-/// That both pieces come out of one call, in one pass over the row, is the
-/// point and not an accident of style. They used to be worked out in two
-/// places — the target leg through `spawn_declared_cell_links`, the `none` leg
-/// here — and two places agreeing by convention is exactly how a `String`
-/// cast to `Integer` came to be drawn twice at full height, once into the
-/// target and once into `none`, as though the same values did both.
-///
-/// The third leg is the reverse one a Match has: target cell → output anchor,
-/// the path taken when the cast succeeds. It is drawn when the output has a
-/// `none` row **and** at least one input row actually arrived at the cell, and
-/// both halves of that condition earn their place.
-///
-/// A **total** cast does without it because its target cell and its output say
-/// the same thing one cell apart, and a strand between them would only spell
-/// it twice. The moment a `none` row appears that stops being true: the output
-/// is two rows now, no longer one statement repeated, and without this leg the
-/// only strand arriving anywhere on it is the one reaching `none` — a cast
-/// that could perfectly well succeed, drawn as a cast that always fails.
-///
-/// And a cast nothing can get through — `none` alone arriving at a cast to
-/// `Integer` — has a `none` row all the same, so the first half would draw a
-/// leg out of a cell that nothing ever reaches. `reaches_target` is set by the
-/// loop that draws the strands rather than worked out a second time, so the
-/// condition *is* the drawing and the two cannot drift apart.
-///
-/// A plain `fn` and not a system, for the reason `spawn_match_links` gives.
+/// Draw the connections a TypeCast is made of: input → target cell for the share that
+/// converts, input → `none` for the share that cannot (`infer::cast_row_split`), and
+/// target cell → output when the output has a `none` row and something reached the target.
 #[allow(clippy::too_many_arguments)]
 fn spawn_cast_links(
     commands: &mut Commands,
@@ -8725,8 +6592,7 @@ fn spawn_cast_links(
 ) {
     let decls = &state.function_declarations;
     for walked in state.layout_graph.walk_all() {
-        // Graded with the cast, the same way a Match grades the legs that stay
-        // in its scope — and every leg of a cast does: its cells are its own.
+        // Every leg of a cast is graded with the cast.
         let scope = scope_of_walk(state, &walked.context);
         if grading.hidden(scope) {
             continue;
@@ -8747,8 +6613,7 @@ fn spawn_cast_links(
         let Some(&band_pos) = declared_band_positions.get(node_id) else {
             continue;
         };
-        // Read through the same call the cast's own input anchor is drawn from,
-        // so the rows a strand aims at are the rows that are actually there.
+        // Read like the cast's own input anchor.
         let in_rows = infer::incoming_anchor_type(flat_graph, input_anchor, decls)
             .map(|t| render::drawn_rows(&t, known.at_input(flat_graph, input_anchor)))
             .unwrap_or_default();
@@ -8756,42 +6621,29 @@ fn spawn_cast_links(
 
         let target_leaf = r#type.as_ref().map(infer::from_model_type);
         let target_value = r#type.as_ref().and_then(layout::value_of_etype);
-        // The cell fills its own row whatever it declares — or fails to
-        // declare — so the taper happens entirely at the anchor end.
+        // The cell fills its own row, so the taper happens entirely at the anchor end.
         let cell_is_line = target_leaf
             .as_ref()
             .is_some_and(|leaf| render::leaf_is_drawn_as_line(leaf, target_value.as_deref()));
 
-        // Held as options rather than behind a `continue`: a total cast has no
-        // `none` row and still has strands to draw, and an output that has not
-        // been placed must not take the target leg down with it.
+        // Options, not `continue`: a total cast has no `none` row but still draws.
         let out_pos = anchor_world_positions.get(output_anchor).copied();
         let out_rows = render::drawn_rows(
             &infer::anchor_type(flat_graph, output_anchor, decls).unwrap_or(infer::EType::Pending),
             known.at_output(flat_graph, output_anchor),
         );
         let out_value = infer::anchor_literal(flat_graph, output_anchor, known);
-        // The row index the `none` still owns, not where it sits in the list: a
-        // run that took the happy path leaves no `none` row at all, and then
-        // the sad leg has nowhere to arrive and is not drawn.
+        // The row index `none` still owns; absent after a run took the happy path.
         let none_row = out_rows
             .iter()
             .find(|(_, leaf)| matches!(leaf, infer::EType::None))
             .map(|(row, _)| *row);
 
-        // Leave by the band's far face. The cell centre is the outward face,
-        // where the *incoming* edge already ends.
+        // Leave by the band's far face; the cell centre is where the incoming edge ends.
         let from = render::anchor_body_face_world(in_pos, true);
         let mut reaches_target = false;
 
-        // The rows carry their own indices, for the reason
-        // `spawn_declared_cell_links` gives: a run drops the rows it did not
-        // take and the survivors keep their places.
-        //
-        // An empty list still draws one row: an anchor whose type is undecided
-        // has no leaf rows, but it still has the one its grey
-        // `plain_anchor_body` is drawn on, and that is where its band leaves
-        // from.
+        // Rows keep their own indices; an undecided anchor still draws its one grey row.
         let rows: Vec<(usize, Option<&infer::EType>)> = if in_rows.is_empty() {
             vec![(0, None)]
         } else {
@@ -8805,17 +6657,14 @@ fn spawn_cast_links(
             let row_is_line = anchor_leaf
                 .is_some_and(|leaf| render::leaf_is_drawn_as_line(leaf, in_value.as_deref()));
 
-            // Both sides have to have spoken before the row can be divided:
-            // nothing arriving, or no target chosen, and there is a connection
-            // to draw with nothing yet to say about what travels along it.
+            // Both the arriving type and a chosen target are needed to divide the row.
             let (Some(anchor_leaf), Some(target_leaf)) = (anchor_leaf, target_leaf.as_ref()) else {
                 spawn_pending_ribbon(
                     commands,
                     meshes,
                     materials_edge,
                     from,
-                    // A declared-type cell is drawn input-side, so its near
-                    // face is the cell centre — which is the face this meets.
+                    // A declared-type cell is drawn input-side; its near face is the cell centre.
                     band_pos,
                     whole_row_end(row_y, row_is_line),
                     whole_row_end(band_pos.y, cell_is_line),
@@ -8843,12 +6692,7 @@ fn spawn_cast_links(
                 );
             }
 
-            // ── The share that cannot, reaching the `none` ──
-            //
-            // There is no `none` row to reach when the cast is total, and then
-            // there is no share to send there either — the two are the same
-            // fact, stated once by `cast_row_split` and once by
-            // `infer::type_cast_output_type`, which reads the same function.
+            // ── The share that cannot, reaching the `none` ── (absent for a total cast)
             let (Some(span), Some(none_row), Some(out_pos)) = (to_none, none_row, out_pos) else {
                 continue;
             };
@@ -8856,20 +6700,14 @@ fn spawn_cast_links(
                 commands,
                 meshes,
                 materials_edge,
-                // It leaves as the value it was and arrives as the absence of
-                // one. The strand used to be `none` along its whole length,
-                // on the grounds that the colour should say where a strand
-                // ends up; it can say both now, and what it shows is the
-                // conversion rather than the destination claimed from the
-                // start.
+                // Leaves as the value it was, arrives as `none`.
                 anchor_leaf,
                 &infer::EType::None,
                 from,
                 // Arrive at the output band's near face, in front of it.
                 render::anchor_body_face_world(out_pos, false),
                 edge::ribbon_end(row_y, &span, row_is_line),
-                // `none` is always a line, so the strand tapers into one
-                // however much of the band it left with.
+                // `none` is always a line.
                 edge::ribbon_end(
                     out_pos.y + render::leaf_row_offset(none_row),
                     &infer::RowSpan::FULL,
@@ -8886,20 +6724,15 @@ fn spawn_cast_links(
         let Some(out_pos) = out_pos else {
             continue;
         };
-        // `reaches_target` cannot be set without a target, so this holds
-        // wherever the two guards above did — asked outright rather than
-        // unwrapped, because a picture is not worth a panic.
+        // Cannot fail given `reaches_target`, but a picture is not worth a panic.
         let Some(target_leaf) = target_leaf.as_ref() else {
             continue;
         };
-        // Leave by the band's far face and arrive at the output's near one,
-        // the way every leg between two cells is drawn here.
+        // Leave by the band's far face, arrive at the output's near one.
         let from = render::anchor_body_face_world(band_pos, true);
         let to = render::anchor_body_face_world(out_pos, false);
         for (row, out_leaf) in out_rows.iter() {
-            // Every row but the sad one: what the target produces may itself
-            // be more than a single leaf, and each of those rows is reached on
-            // success.
+            // Every output row but `none`.
             if matches!(out_leaf, infer::EType::None) {
                 continue;
             }
@@ -8907,10 +6740,6 @@ fn spawn_cast_links(
                 commands,
                 meshes,
                 materials_edge,
-                // The same type at both ends in practice, and passed twice
-                // all the same: if the output ever grows a row the target
-                // does not name, the leg should show it rather than assert
-                // the target's colour over it.
                 target_leaf,
                 out_leaf,
                 from,
@@ -8926,13 +6755,8 @@ fn spawn_cast_links(
     }
 }
 
-/// Spawn a UI text label that tracks a world position.
-
-/// Spawn one stack of strands: per leaf, the band and its type letter, or the
-/// line and its value when that leaf carries a literal.
-///
-/// Shared by the per-anchor stacks and the node-level ones a Pattern uses, so a
-/// Pattern's band is built exactly like an anchor's.
+/// Spawn one stack of strands: per leaf, the band and its type letter, or the line and
+/// its value when the leaf carries a literal. Also used for a Pattern's band.
 fn spawn_anchor_strands(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -8948,8 +6772,6 @@ fn spawn_anchor_strands(
             line,
             line_label,
         } = strand;
-        // Exactly one of the two shapes stands per strand, but nothing here
-        // needs to know which: each is spawned if it is there.
         for shape in [band, line].into_iter().flatten() {
             commands.spawn((
                 Mesh3d(meshes.add(shape.mesh)),
@@ -9000,18 +6822,13 @@ fn update_world_labels(
     };
 
     for (label, mut node, mut vis, computed) in label_q.iter_mut() {
-        // The orthographic view box reaches behind the camera on purpose (see
-        // `camera::oblique_projection`), so a point behind it still projects to a
-        // perfectly plausible screen position instead of being rejected. Ask
-        // which side of the camera it is on directly.
+        // The orthographic view box reaches behind the camera, so test the side explicitly.
         let offset = label.world_pos - cam_gt.translation();
         let in_front = cam_gt.forward().dot(offset) > 0.0;
         let screen = camera.world_to_viewport(cam_gt, label.world_pos);
         if let (true, Ok(screen_pos)) = (in_front, screen) {
             let size = computed.size();
-            // Y hangs the box's middle on the point; X hangs whichever edge
-            // the label asked for, so that words meant to stack start
-            // together instead of each spreading about its own centre.
+            // Y centres the box on the point; X hangs the edge the label asked for.
             let x = match label.align {
                 render::LabelAlign::Centered => screen_pos.x - size.x / 2.0,
                 render::LabelAlign::LeftEdge => screen_pos.x,
@@ -9025,21 +6842,11 @@ fn update_world_labels(
     }
 }
 
-/// How far from the cursor the hovered address sits, in logical pixels. Clear
-/// of the pointer itself without drifting off the thing it names.
+/// Offset of the hovered address from the cursor, in logical pixels.
 const HOVER_ADDRESS_OFFSET: Vec2 = Vec2::new(16.0, 16.0);
 
-/// The address of the cell under the pointer, set down beside the cursor.
-///
-/// The grey outline says which cell is meant, but a box standing several cells
-/// deep in a volume looks much like the same box one cell nearer — and the
-/// wheel makes exactly that difference reachable. The three numbers are what
-/// tell them apart.
-///
-/// Beside the cursor rather than beside the cell: under a projection whose rays
-/// are near enough parallel, stepping along one barely moves where it lands on
-/// screen, so a label anchored to the cell would sit still while saying
-/// something new. Anchored to the hand, it is always where the eye already is.
+/// The address of the cell under the pointer, shown beside the cursor (not the cell, which
+/// barely moves on screen when stepping in depth).
 #[derive(Component)]
 struct HoverAddress;
 
@@ -9047,8 +6854,7 @@ fn spawn_hover_address(mut commands: Commands, ui_font: Res<UiFont>) {
     commands.spawn((
         Text::new(""),
         text_font(&ui_font.0, 12.0),
-        // The same ink the panel's own `Absolute:` line is written in, because
-        // it is the same fact, read off the pointer instead of off the caret.
+        // Same ink as the panel's `Absolute:` line.
         TextColor(Color::srgb(0.85, 0.85, 0.9)),
         BackgroundColor(Color::srgba(0.06, 0.06, 0.12, 0.95)),
         Node {
@@ -9061,11 +6867,7 @@ fn spawn_hover_address(mut commands: Commands, ui_font: Res<UiFont>) {
     ));
 }
 
-/// Follow the cursor with the hovered cell's address.
-///
-/// Flipped to the other side of the cursor where it would otherwise run off the
-/// window, so the one place it is most needed — the far edge of a wide volume —
-/// is not the one place it is cut off.
+/// Follow the cursor with the hovered cell's address, flipping sides at the window edge.
 fn update_hover_address(
     pick: Res<PickState>,
     screenshot: Res<ScreenshotMode>,
@@ -9092,16 +6894,13 @@ fn update_hover_address(
         return;
     };
 
-    // Only on a change, for the reason `update_address_lines` gives: a `Text`
-    // written every frame is a `Text` changed every frame, and the layout is
-    // recomputed for it.
+    // Only on a change: writing `Text` triggers a relayout.
     let next = cell_text(cell);
     if text.0 != next {
         text.0 = next;
     }
 
-    // `ComputedNode` measures in physical pixels; the cursor and `Node` are in
-    // logical ones, so the two only compare through the scale factor.
+    // `ComputedNode` is in physical pixels; the cursor and `Node` in logical ones.
     let size = computed.size() * computed.inverse_scale_factor;
     let mut left = at.x + HOVER_ADDRESS_OFFSET.x;
     if left + size.x > window.width() {
@@ -9147,10 +6946,8 @@ fn update_fps_display(
     let Ok((mut text, mut node)) = text_q.single_mut() else {
         return;
     };
-    // The one readout that stays lit behind the start menu — a frame rate is
-    // true of the program whoever is looking at it. A screenshot is the one
-    // case where it is not wanted, so this writes its own `display` rather
-    // than wearing `EditorChrome` and answering to every reason at once.
+    // Hidden only in screenshot mode, so it writes its own `display` instead of wearing
+    // `EditorChrome`.
     let desired = if screenshot.active() {
         Display::None
     } else {
@@ -9162,8 +6959,7 @@ fn update_fps_display(
     let fps = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FPS)
         .and_then(|d| d.smoothed());
-    // Current (non-smoothed) frame time in ms — reveals stutter that
-    // the smoothed FPS number hides.
+    // Unsmoothed frame time in ms, to reveal stutter.
     let ms = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
         .and_then(|d| d.value());
@@ -9174,13 +6970,7 @@ fn update_fps_display(
     };
 }
 
-/// How many diagnostic rows are on screen at once.
-///
-/// The list is sorted worst-first, so a plain prefix window shows the rows
-/// worth reading first — unlike the prompt's window, which has a highlight to
-/// keep in view and so has to slide. What does not fit is *stated*, never
-/// clipped, for the reason `spawn_prompt_rows` states it: a list that silently
-/// ends reads as a list that finished.
+/// How many diagnostic rows are on screen at once (worst first; the rest is counted).
 const DIAGNOSTIC_ROWS: usize = 6;
 
 /// Everything wrong with the graph as it stands, recomputed whenever it moves.
@@ -9192,16 +6982,14 @@ impl Diagnostics {
         self.0.iter().filter(|d| d.severity == severity).count()
     }
 
-    /// Whether a run may start. The definition of `Error` and nothing more.
+    /// Whether a run may start: true iff any diagnostic is an `Error`.
     fn blocking(&self) -> bool {
         self.count(lint::Severity::Error) > 0
     }
 }
 
-/// Whether the list is unfolded. Not derived from whether there is anything to
-/// show: a fold the editor opened and closed behind the user's back is a fold
-/// that cannot be trusted. Pressing `▶` on a graph that will not run opens it —
-/// that is the one place anything but a click writes it.
+/// Whether the list is unfolded. Only clicks write it, except `▶` on a graph that will
+/// not run, which opens it.
 #[derive(Resource)]
 struct DiagnosticsOpen(bool);
 
@@ -9214,35 +7002,15 @@ impl Default for DiagnosticsOpen {
 #[derive(Component)]
 struct DiagnosticsPanel;
 
-/// A start that the graph's errors refused, being said.
-///
-/// `▶` needs no such thing: the press lands a hand's width below the list,
-/// and the list unfolding is in plain sight of it. A key is struck with the
-/// eyes on the caret, anywhere on the screen, and the mode control's EVALUATE
-/// stands at the bottom centre, a screen's width from the list — and a refusal
-/// that only unfolds a panel in the corner, or unfolds nothing because it
-/// already was, is a press that seemed to do nothing. So the list blinks, and
-/// with it the EVALUATE the press asked for (`sync_mode_toggles`): one says
-/// *why*, the other *what* was refused, and both on the same beat.
-///
-/// `None` while quiet; otherwise when the refusal was. A second refusal
-/// restarts it rather than being lost inside the first.
+/// A start refused by the graph's errors, being signalled: the list and the EVALUATE
+/// segment blink together. `None` while quiet; a second refusal restarts it.
 #[derive(Resource, Default)]
 struct DiagnosticsAlarm {
     since: Option<f32>,
 }
 
-/// Things the editor has to say that are not keys and not errors: a press that
-/// was refused for a reason no other press gets past.
-///
-/// They used to stand in the key bar as rows with `blocked` in the key column.
-/// But the bar is a table of keys, and a row in it says *this key does that*;
-/// a row that names no key is a sentence in the wrong form. Nor are they
-/// diagnostics — nothing about the graph is wrong, it simply has no room.
-///
-/// Said as lines on the run panel's roof, the newest at the bottom pushing the
-/// older ones up, each going by itself (`NOTICE_LIFETIME_SECONDS`). Nothing
-/// has to be dismissed: what a notice reports is over by the time it is read.
+/// Refusals that are neither keys nor errors (e.g. a shove with no room), shown as lines
+/// on the run panel's roof that fade by themselves.
 #[derive(Resource, Default)]
 struct Notices {
     entries: Vec<Notice>,
@@ -9252,12 +7020,9 @@ struct Notices {
 struct Notice {
     id: u64,
     text: String,
-    /// How many times in a row it was said. A shove held against a wall says
-    /// the same thing on every repeat, and a stack of identical lines would
-    /// push everything else off for nothing.
+    /// How many times in a row it was said; repeats collapse into one line.
     count: u32,
-    /// When it was first shown, stamped by `sync_notices` on the frame it
-    /// appears — so a writer needs no clock, and a repeat restarts it.
+    /// When it was first shown, stamped by `sync_notices`; a repeat restarts it.
     since: Option<f32>,
 }
 
@@ -9277,8 +7042,7 @@ impl Notices {
             since: None,
         });
         self.next_id += 1;
-        // The oldest go first: past a handful the stack would climb into the
-        // key bar, and a notice that old is not news.
+        // Drop the oldest past `NOTICE_MAX`.
         if self.entries.len() > NOTICE_MAX {
             let excess = self.entries.len() - NOTICE_MAX;
             self.entries.drain(..excess);
@@ -9286,12 +7050,10 @@ impl Notices {
     }
 }
 
-/// How long a notice stands, all told, and how much of that is its fade.
+/// How long a notice stands in total, fade included.
 const NOTICE_LIFETIME_SECONDS: f32 = 20.0;
 const NOTICE_FADE_SECONDS: f32 = 6.0;
-/// How many stand at once.
 const NOTICE_MAX: usize = 5;
-/// The space between the lowest notice and the run panel's top edge.
 const NOTICE_GAP: f32 = 6.0;
 
 /// The column the notices stand in, on the run panel's roof.
@@ -9314,16 +7076,12 @@ fn blocked_notice(reason: layout::Blocked) -> String {
     }
 }
 
-/// How opaque a notice of this age is: whole until its fade, then down to
-/// nothing at the end of its lifetime.
+/// Opacity at this age: whole until the fade, then down to zero at the end of its lifetime.
 fn notice_alpha(age: f32) -> f32 {
     ((NOTICE_LIFETIME_SECONDS - age) / NOTICE_FADE_SECONDS).clamp(0.0, 1.0)
 }
 
-/// The notices' only writer: stamps the new ones, lets the old ones go, and
-/// fades each by its age. A line is spawned once per notice and only its
-/// colour and text change after that, so a quiet stack costs a few
-/// comparisons a frame.
+/// The notices' only writer: stamps new ones, drops old ones, and fades each by age.
 fn sync_notices(
     mut commands: Commands,
     time: Res<Time>,
@@ -9377,8 +7135,7 @@ fn sync_notices(
     let Ok(stack) = stack_q.single() else {
         return;
     };
-    // Appended in the order they were said, and the column is packed to its
-    // foot — so the newest stands lowest, and each one pushes the rest up.
+    // The column is packed to its foot, so the newest stands lowest.
     for notice in notices.entries.iter().filter(|n| !shown.contains(&n.id)) {
         commands.entity(stack).with_children(|column| {
             column
@@ -9402,8 +7159,7 @@ fn sync_notices(
     }
 }
 
-/// The fill behind one notice: the run panel's own, so the notices read as
-/// belonging to it.
+/// The run panel's own fill, so the notices read as belonging to it.
 const NOTICE_FILL: Color = Color::srgba(0.10, 0.10, 0.16, 0.9);
 
 /// A notice's line, with the count when it was said more than once.
@@ -9415,21 +7171,16 @@ fn notice_text(notice: &Notice) -> String {
     }
 }
 
-/// How many times the list blinks, and how long one blink is, on and off.
-/// Three quick ones: enough to catch the eye from across the screen, over
-/// before it turns into a light that has to be waited out.
+/// How many times the list blinks, and how long one blink is.
 const ALARM_BLINKS: u32 = 3;
 const ALARM_PERIOD_SECONDS: f32 = 0.3;
 
 /// Whether a start asked for now would be refused for the graph's errors.
-/// Asked *before* asking, because a refusal leaves no trace in the phase —
-/// `begin_evaluation` returns and the graph stays Idle, as it was.
 fn start_refused(eval: &EvalState, diagnostics: &Diagnostics) -> bool {
     matches!(eval.phase, EvalPhase::Idle) && diagnostics.blocking()
 }
 
-/// Whether the alarm is on the lit half of a blink at `now`. Stated once
-/// because two things blink on it and they have to blink *together*.
+/// Whether the alarm is on the lit half of a blink at `now`; shared so both blink together.
 fn alarm_lit(since: Option<f32>, now: f32) -> bool {
     match since {
         None => false,
@@ -9441,10 +7192,7 @@ fn alarm_lit(since: Option<f32>, now: f32) -> bool {
     }
 }
 
-/// The alarm's only writer of the box's border and the list's fill: lit in
-/// the error red for the first half of each period, back to rest after the
-/// last. Written only when the answer changes, so a quiet alarm costs a
-/// comparison a frame.
+/// The alarm's only writer of the box border and the list fill; writes only on change.
 fn paint_diagnostics_alarm(
     time: Res<Time>,
     mut alarm: ResMut<DiagnosticsAlarm>,
@@ -9477,16 +7225,14 @@ fn paint_diagnostics_alarm(
     }
 }
 
-/// On every row and heading the panel rebuilds, so the sweep that clears them
-/// cannot reach the other panels' rows. Same reason `EditorPanelEntity` exists.
+/// On every row and heading the diagnostics panel rebuilds, so its sweep reaches nothing else.
 #[derive(Component)]
 struct DiagnosticsEntity;
 
 #[derive(Component)]
 struct DiagnosticsHeader;
 
-/// The cell a row points at. Only rows that have one carry it, so a row about
-/// the graph as a whole is not a button that goes nowhere.
+/// The cell a row points at; only rows that have one carry it.
 #[derive(Component)]
 struct DiagnosticTarget(IVec3);
 
@@ -9496,12 +7242,7 @@ struct DiagnosticsFingerprint {
     open: bool,
 }
 
-/// The cell a node stands on, in the coordinates the caret is addressed in.
-///
-/// The same three steps the click-to-select path takes in `pick_cells`: the
-/// owner path, the node's position inside that scope, and the scope's own
-/// offset. A node the layout does not hold has no cell, which is why this is an
-/// `Option` rather than an assertion.
+/// The cell a node stands on, in global caret coordinates; `None` if the layout lacks it.
 fn cell_of_node(state: &GraphState, id: &model::node::Id) -> Option<IVec3> {
     let root = state.root_graph();
     let context = root.context_of_node(id)?;
@@ -9509,12 +7250,7 @@ fn cell_of_node(state: &GraphState, id: &model::node::Id) -> Option<IVec3> {
     Some(local + root.scope_offset(&context))
 }
 
-/// Ask the graph what is wrong with it, once per change.
-///
-/// Keyed on the graph and not on the rebuild: what the linter reads is the
-/// program, and a caret move rebuilds the scene without changing a thing about
-/// it. `lod` is the other way round — it grades by where the caret stands — and
-/// that is why the two are computed in different places.
+/// Re-lint the graph whenever it changes (not on mere caret moves).
 fn recompute_diagnostics(state: Res<GraphState>, mut diagnostics: ResMut<Diagnostics>) {
     if !state.is_changed() {
         return;
@@ -9522,11 +7258,7 @@ fn recompute_diagnostics(state: Res<GraphState>, mut diagnostics: ResMut<Diagnos
     diagnostics.0 = lint::check(state.root_graph(), &state.function_declarations);
 }
 
-/// The colour a severity is drawn in.
-///
-/// The error red is the one the modal already uses. The warning amber is new
-/// and deliberately outside the type palette — a row that reads as a type would
-/// be a row saying something about the value rather than about the graph.
+/// The colour a severity is drawn in (warning amber is outside the type palette).
 fn severity_color(severity: lint::Severity) -> Color {
     match severity {
         lint::Severity::Error => Color::srgb(0.95, 0.30, 0.30),
@@ -9535,11 +7267,7 @@ fn severity_color(severity: lint::Severity) -> Color {
     }
 }
 
-/// The tallies the heading shows, worst first, leaving out what is not there.
-///
-/// Each carries its own severity so the heading can paint it: the glyph is what
-/// says *which* count this is once the list is folded away and the rows that
-/// would have explained it are gone. Without it a folded heading reads "2, 1".
+/// The tallies the heading shows, worst first, each with its severity for colouring.
 fn diagnostics_tallies(diagnostics: &Diagnostics) -> Vec<(lint::Severity, String)> {
     [
         (lint::Severity::Error, "error"),
@@ -9607,10 +7335,7 @@ fn sync_diagnostics_ui(
         0
     };
     commands.entity(panel_entity).with_children(|panel| {
-        // The heading stands whether or not there is anything under it. A zone
-        // that came and went would take the frame's proportions with it, and
-        // "nothing is wrong" is worth saying once the reader has learnt to look
-        // here for what is.
+        // The heading stands even when there is nothing under it.
         let mut heading = panel.spawn((
             Text::new(if tallies.is_empty() {
                 "No problems found".to_string()
@@ -9626,10 +7351,7 @@ fn sync_diagnostics_ui(
                 Color::srgb(0.75, 0.75, 0.9)
             }),
             Node {
-                // The same 4 px of side padding the rows below carry, so the
-                // lit heading and a lit row stand on the same two edges. It
-                // had none while it was only text: a highlight is a shape, and
-                // a shape that ended at the glyph would read as a misprint.
+                // Same side padding as the rows, so highlights share edges.
                 padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
                 border_radius: BorderRadius::all(Val::Px(3.0)),
                 ..default()
@@ -9637,9 +7359,7 @@ fn sync_diagnostics_ui(
             BackgroundColor(FILL_NONE),
             DiagnosticsEntity,
         ));
-        // Only foldable when there is something to fold. An empty heading that
-        // answered to a click would offer to hide nothing — and so it is also
-        // the one heading that stays dark under the pointer.
+        // Only foldable when there is something to fold.
         if !tallies.is_empty() {
             heading.insert((
                 Button,
@@ -9650,9 +7370,7 @@ fn sync_diagnostics_ui(
                 },
             ));
         }
-        // One span per tally, in its own colour, so the glyph and the count it
-        // belongs to are one statement. A span carries its own font: it
-        // inherits nothing from the root but its place in the line.
+        // One span per tally, in its own colour; a span carries its own font.
         heading.with_children(|line| {
             for (index, (severity, text)) in tallies.iter().enumerate() {
                 if index > 0 {
@@ -9682,12 +7400,8 @@ fn sync_diagnostics_ui(
                 BackgroundColor(FILL_NONE),
                 DiagnosticsEntity,
             ));
-            // Only a row with somewhere to go is a button, and only a button
-            // lights up: a row that highlighted under the pointer and then did
-            // nothing would be promising a jump it has no address for. No
-            // `HoverInk` — the glyph carries its severity and the message its
-            // own ink, and a painter that levelled the two would be saying
-            // less than the row already says.
+            // Only a row with a cell is a button and lights up. No `HoverInk`: the row's inks
+            // carry meaning.
             if let Some(cell) = cell {
                 row.insert((
                     Button,
@@ -9718,9 +7432,7 @@ fn sync_diagnostics_ui(
                         ..default()
                     },
                 ));
-                // No marker on either: `despawn` takes descendants with it, so
-                // the sweep only ever names what hangs directly off the panel.
-                // Marking these too would have it despawn them a second time.
+                // No marker on children: the sweep only names what hangs directly off the panel.
                 row.spawn((
                     Text::new(diagnostic.message.clone()),
                     text_font(font, 13.0),
@@ -9744,12 +7456,8 @@ fn sync_diagnostics_ui(
     });
 }
 
-/// The heading folds the list; a row goes to the cell it is about.
-///
-/// The camera is not moved here. `trigger_camera_focus_on_selection_change`
-/// watches `selected_pos` and tweens on its own, so writing the caret is the
-/// whole of what a row has to do — and the rebuild is asked for because the
-/// caret is a scene entity like any other.
+/// The heading folds the list; a row moves the caret to its cell (the camera follows
+/// via `trigger_camera_focus_on_selection_change`).
 fn handle_diagnostics_click(
     header_q: Query<&Interaction, (Changed<Interaction>, With<DiagnosticsHeader>)>,
     row_q: Query<(&Interaction, &DiagnosticTarget), Changed<Interaction>>,
@@ -9778,23 +7486,8 @@ fn handle_diagnostics_click(
 /// The gap every bottom-anchored surface keeps from the bottom edge.
 const BOTTOM_CHROME_MARGIN: f32 = 12.0;
 
-/// The editing mode, centred on the bottom edge — a control, not a readout.
-///
-/// It spent a while inside a bar along that edge, beside the list of what the
-/// keys mean. The list has moved to a panel on the right that folds away, and
-/// the mode could not go with it: a control that disappears when a readout is
-/// folded is a control the user has to unfold something to reach.
-///
-/// A row spanning the window with its content centred, so what stands in it
-/// can change width without anything being measured. The three segments sit
-/// flush and only the outer two are rounded, on their outer edge, so the row
-/// reads as one widget with three states rather than as three buttons. No rule
-/// between them: one segment is always on, and the fill it carries draws the
-/// seam.
-///
-/// `EditorChrome` goes on the row and stays off the four inside it —
-/// `sync_mode_toggles` is the only writer of their `display`, and two writers
-/// flicker on the frame they disagree.
+/// The editing mode control, centred on the bottom edge: three flush segments reading as
+/// one widget. `EditorChrome` sits on the row; `sync_mode_toggles` writes the segments' `display`.
 fn spawn_mode_display(mut commands: Commands, ui_font: Res<UiFont>) {
     const RADIUS: Val = Val::Px(6.0);
     let segment = |radius: BorderRadius, display: Display| Node {
@@ -9840,10 +7533,7 @@ fn spawn_mode_display(mut commands: Commands, ui_font: Res<UiFont>) {
                     ));
                 });
             }
-            // What stands in the same place while the camera explores, alone
-            // and rounded all round. A bare `Button` for the reason the panels
-            // carry one: it is what `pick_cells`' `over_ui` test sees, so a
-            // click that lands on it doesn't reach the cell behind it.
+            // The read-only stand-in while exploring; `Button` keeps clicks off the grid.
             row.spawn((
                 Button,
                 segment(BorderRadius::all(RADIUS), Display::None),
@@ -9860,50 +7550,27 @@ fn spawn_mode_display(mut commands: Commands, ui_font: Res<UiFont>) {
         });
 }
 
-/// Where the panel's top edge sits: the height of the `Relative:` line
-/// opposite it, which is also clear of the FPS readout standing at y=8.
+/// The panel's top edge, level with the `Relative:` line and clear of the FPS readout.
 const WHICH_KEY_TOP: f32 = 56.0;
 
-/// Wider than the run panel below it, and deliberately so. Two columns of key
-/// and sentence do not fit in that panel's 420: after the key column there
-/// would be fifteen characters left for the sentence, and nothing worth saying
-/// is fifteen characters long. 560 leaves 264 per column.
+/// Wide enough for two columns of key and sentence (264 px each).
 const WHICH_KEY_WIDTH: f32 = 560.0;
 
-/// The air kept between this panel and the run panel below, so the two read as
-/// two surfaces rather than one seam.
+/// Gap between this panel and the run panel below.
 const WHICH_KEY_GAP: f32 = 12.0;
 
-/// One *line* of text: 12px on the default 1.2 line height, plus the air to
-/// the next. Slightly over the 14.4 a line really takes, and deliberately —
-/// every estimate below rounds against itself, so a page holds a little less
-/// than it could rather than a little more than it can.
-///
-/// A row is one of these or two. It was forced to one for a while, with the
-/// overflow clipped, and that is exactly how a sentence a character too long
-/// came to be cut in half: the row would not grow and the text had nowhere to
-/// go. Rows are measured now and left to wrap.
+/// One text line at 12 px (1.2 line height) plus spacing, rounded up so pages under-fill.
 const WHICH_KEY_ROW_HEIGHT: f32 = 17.0;
 
-/// How many lines a sentence takes in the column beside its key.
-///
-/// Counted in characters, while the text engine breaks on words — so this is
-/// an estimate, and it can be one line out on a sentence that breaks early.
-/// That is affordable because nothing depends on it being exact any more: it
-/// decides how much goes on a page, not how much is drawn, and a row that
-/// needs the space takes it.
+/// Estimated number of lines a sentence takes beside its key (character count, not word
+/// breaks; may be one line off).
 fn which_key_lines(says: &str) -> usize {
     let per_line = (WHICH_KEY_SAYS_WIDTH / WHICH_KEY_CHAR_WIDTH) as usize;
     says.chars().count().div_ceil(per_line.max(1)).max(1)
 }
 
-/// Break a column into pages of at most `lines` text lines each.
-///
-/// Whole rows only: a key on one page and its sentence on the next would be
-/// two halves of a statement, and neither half says anything. A row longer
-/// than a whole page therefore gets a page of its own and overruns it, which
-/// is the honest failure — the alternative is cutting it, and that is the bug
-/// this replaced.
+/// Break a column into pages of at most `lines` text lines, whole rows only; a row longer
+/// than a page gets a page of its own and overruns it.
 fn which_key_pages(
     rows: &[(&'static str, &'static str)],
     lines: usize,
@@ -9920,44 +7587,35 @@ fn which_key_pages(
         used += height;
         page.push(*row);
     }
-    // The empty page is the one a column with nothing to say still needs, so
-    // that `tick % pages.len()` has something to divide by.
+    // A column with nothing to say still needs one page for `tick % pages.len()`.
     if !page.is_empty() || pages.is_empty() {
         pages.push(page);
     }
     pages
 }
 
-/// The key column. `Alt+Shift+jk ↑↓` is the longest entry and measures 108px
-/// at 12px in JetBrains Mono — the arrows every vim letter also answers to are
-/// part of the binding and belong beside it.
+/// The key column width; `Alt+Shift+jk ↑↓` measures 108 px at 12 px JetBrains Mono.
 const WHICH_KEY_KEY_WIDTH: f32 = 112.0;
 
-/// One column of the two, derived rather than stated so it cannot disagree
-/// with the panel it is half of.
 const WHICH_KEY_COLUMN_WIDTH: f32 = (WHICH_KEY_WIDTH - 20.0 - 12.0) / 2.0;
 
 /// JetBrains Mono sets every glyph on 0.6em, which at 12px is this.
 const WHICH_KEY_CHAR_WIDTH: f32 = 7.2;
 
-/// What is left for the sentence beside the key, after the gap between them
-/// and the row's own left padding.
+/// What is left for the sentence after the key column, the gap, and the row padding.
 const WHICH_KEY_SAYS_WIDTH: f32 = WHICH_KEY_COLUMN_WIDTH - WHICH_KEY_KEY_WIDTH - 6.0 - 4.0;
 
-/// What the panel spends on itself before the first row: the padding top and
-/// bottom, the header, the gap under it, and each column's own heading.
+/// Panel padding, header, gap and column headings above the first row.
 const WHICH_KEY_CHROME_HEIGHT: f32 = 20.0 + 17.0 + 6.0 + 17.0;
 
 /// How long a page stands before the next one comes.
 const WHICH_KEY_PAGE_SECONDS: f32 = 5.0;
 
-/// Marker for the panel itself — the one node that stands, and the parent the
-/// rest is rebuilt under.
+/// Marker for the panel itself, the parent the rest is rebuilt under.
 #[derive(Component)]
 struct WhichKeyPanel;
 
-/// Sweep marker, on direct children of the panel only. `despawn` takes
-/// descendants, so anything deeper goes with its parent.
+/// Sweep marker, on direct children of the panel only.
 #[derive(Component)]
 struct WhichKeyEntity;
 
@@ -9965,13 +7623,7 @@ struct WhichKeyEntity;
 #[derive(Component)]
 struct WhichKeyHeader;
 
-/// Whether the list is unfolded.
-///
-/// Open to begin with, for the reason the diagnostics list is: what it says is
-/// for the hand that does not know the keys yet, and that hand is not the one
-/// that would go looking for a way to show it. Nothing but a click on the
-/// header writes it — a fold the editor opened and closed behind the user's
-/// back is a fold that cannot be trusted.
+/// Whether the list is unfolded; open initially, written only by a click on the header.
 #[derive(Resource)]
 struct WhichKeyOpen(bool);
 
@@ -9981,22 +7633,12 @@ impl Default for WhichKeyOpen {
     }
 }
 
-/// Which page this moment shows.
-///
-/// Free-running and stateless, so a rebuild does not restart the rhythm — the
-/// same reason `caret_blink_lit` takes its phase from the wall clock rather
-/// than from a timer that would have to be kept somewhere.
+/// Which page this moment shows; derived from the wall clock so rebuilds keep the rhythm.
 fn which_key_page(now: f32) -> usize {
     (now / WHICH_KEY_PAGE_SECONDS) as usize
 }
 
-/// The drawn view, so a rebuild happens when what is on screen would differ
-/// and at no other time.
-///
-/// The rows as drawn rather than the `keymap::Context` they came from, for the
-/// reason `EditorPanelFingerprint` gives. The page numbers are in here too:
-/// the rows either side of a turn are different rows, but the *heading* counts
-/// them, and a heading that went stale would say 1/2 on the second page.
+/// The drawn view (rows and page numbers); a rebuild happens only when it differs.
 #[derive(Default, PartialEq, Eq)]
 struct WhichKeyFingerprint {
     mode: &'static str,
@@ -10008,13 +7650,8 @@ struct WhichKeyFingerprint {
     pages: (usize, usize, usize, usize),
 }
 
-/// The right-hand column's upper half: what the keys mean where the caret is
-/// standing.
-///
-/// It folds like the problems list below it, and takes whatever height is left
-/// between the two — so folding the problems away gives this more to say. That
-/// is the one thing here that is measured rather than stated, and the comment
-/// in `sync_which_key` says what it costs.
+/// The right-hand column's upper half: what the keys mean where the caret stands.
+/// Folds like the problems list and takes whatever height is left above it.
 fn spawn_which_key(mut commands: Commands) {
     commands.spawn((
         Node {
@@ -10032,34 +7669,23 @@ fn spawn_which_key(mut commands: Commands) {
         },
         BackgroundColor(Color::srgba(0.10, 0.10, 0.16, 0.9)),
         BorderColor::all(Color::srgb(0.25, 0.25, 0.4)),
-        // Above the run panel, which is spawned later and would otherwise
-        // cover it. Lifted above the modals while one stands, by
-        // `sync_which_key_frame`.
+        // Above the run panel; lifted above modals by `sync_which_key_frame`.
         GlobalZIndex(WHICH_KEY_Z),
-        // Carried with no handler, so a click on the panel does not fall
-        // through and move the caret to whatever cell is behind it.
+        // No handler; stops clicks from falling through to the grid.
         Button,
         WhichKeyPanel,
-        // Not `EditorChrome`: the chrome steps aside for a modal, and this is
-        // the one piece of it that has something to say about a modal — its
-        // keys. `sync_which_key_frame` writes its `display` instead.
+        // Not `EditorChrome`: it stays visible over modals (`sync_which_key_frame`).
     ));
 }
 
 /// The panel's layer at rest: above the run panel, below the modals' 50.
 const WHICH_KEY_Z: i32 = 10;
 
-/// The panel's layer while a modal stands: above the modal's backdrop, so the
-/// dialog's keys are read in the place every other key is read.
+/// The panel's layer while a modal stands: above the modal's backdrop.
 const WHICH_KEY_OVER_MODAL_Z: i32 = 51;
 
-/// Sole writer of the which-key panel's `display` and `GlobalZIndex`.
-///
-/// It used to wear `EditorChrome` and go with the rest of the chrome whenever
-/// a modal opened, which was right while a modal's keys were not in the table:
-/// the panel had nothing to say about one. Now it has, so a modal lifts it
-/// over the backdrop instead of taking it away. Screenshot mode still takes it
-/// away, for the reason it takes every other piece of the chrome.
+/// Sole writer of the which-key panel's `display` and `GlobalZIndex`: lifted over modals,
+/// hidden in screenshot mode.
 fn sync_which_key_frame(
     eval: Res<EvalState>,
     screenshot: Res<ScreenshotMode>,
@@ -10083,7 +7709,7 @@ fn sync_which_key_frame(
     };
 }
 
-/// The header folds the list. The rows answer to nothing — they are a readout.
+/// The header folds the list; the rows are a readout.
 fn handle_which_key_click(
     header_q: Query<&Interaction, (Changed<Interaction>, With<WhichKeyHeader>)>,
     mut open: ResMut<WhichKeyOpen>,
@@ -10095,24 +7721,13 @@ fn handle_which_key_click(
     }
 }
 
-/// Write what the keys mean here, in as many rows as there is room for.
-///
-/// The height is taken rather than given: the run panel is anchored to the
-/// bottom and sized by its content, so what is free between the two is the
-/// window less that panel, less this panel's own top. `ComputedNode` measures
-/// it, which costs a frame — the panel catches up with a fold of the problems
-/// list one frame after it happens. That is affordable precisely because both
-/// folds are clicks and neither is a caret step.
-///
-/// What will not fit is not clipped but turned: each column pages on its own,
-/// so the mouse column with three entries stands still while the keyboard
-/// column with twelve turns. Paging them together would leave the mouse column
-/// empty on page two, with nothing to say and no reason to be blank.
+/// Write what the keys mean here, in as many rows as fit. The free height is measured via
+/// `ComputedNode`, so it lags a fold of the problems list by a frame.
+/// Each column pages on its own.
 #[allow(clippy::too_many_arguments)]
 fn sync_which_key(
     mut commands: Commands,
-    // One parameter for the two, because a system takes sixteen and this one
-    // had them all already. They are one question anyway: `mode_now`'s.
+    // One parameter for both: the system is at the sixteen-parameter limit.
     (mode, eval): (Res<EditorMode>, Res<EvalState>),
     state: Res<GraphState>,
     pick: Res<PickState>,
@@ -10150,9 +7765,7 @@ fn sync_which_key(
     };
     let place = keymap::place(&context);
 
-    // `ComputedNode` measures in physical pixels; `Window` and `Node` are in
-    // logical ones, so the two only compare through the scale factor. The same
-    // conversion `update_hover_address` makes for the cursor.
+    // `ComputedNode` is in physical pixels; `Window` and `Node` in logical ones.
     let window_height = windows
         .single()
         .map(|window| window.height())
@@ -10161,9 +7774,7 @@ fn sync_which_key(
         .single()
         .map(|computed| computed.size().y * computed.inverse_scale_factor)
         .unwrap_or(0.0);
-    // The notices stand on the run panel's roof, in the space this panel would
-    // otherwise reach down into. Their own gap is not counted: the panel keeps
-    // `WHICH_KEY_GAP` to whatever stands below it, notices or the box.
+    // Notices stand in the space this panel would otherwise reach into.
     let notices_height = notice_q
         .single()
         .map(|computed| computed.size().y * computed.inverse_scale_factor - NOTICE_GAP)
@@ -10175,9 +7786,7 @@ fn sync_which_key(
         - notices_height
         - WHICH_KEY_GAP
         - WHICH_KEY_TOP;
-    // At least one line, whatever the window does. A panel that resolved to
-    // zero would fold itself without being asked, and a negative `free` on a
-    // window dragged very short would otherwise reach the cast below.
+    // At least one line, even on a very short window.
     let lines_per_page = ((free - WHICH_KEY_CHROME_HEIGHT) / WHICH_KEY_ROW_HEIGHT)
         .floor()
         .max(1.0) as usize;
@@ -10213,9 +7822,7 @@ fn sync_which_key(
     if *cache == fingerprint {
         return;
     }
-    // The panel is asked for before the latch is written, so a frame in which
-    // it is somehow not there yet is a frame to try again on rather than the
-    // one frame that was going to draw it.
+    // Ask for the panel before writing the latch, so a missing panel retries next frame.
     let Ok(panel) = panel_q.single() else {
         return;
     };
@@ -10254,8 +7861,7 @@ fn sync_which_key(
             text_font(&font, 13.0),
             TextColor(Color::srgb(0.75, 0.75, 0.9)),
             Node {
-                // The same side padding the rows carry, so the lit header and
-                // a row stand on the same two edges.
+                // Same side padding as the rows, so highlights share edges.
                 padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
                 border_radius: BorderRadius::all(Val::Px(3.0)),
                 ..default()
@@ -10287,9 +7893,7 @@ fn sync_which_key(
                     body.spawn(Node {
                         flex_direction: FlexDirection::Column,
                         row_gap: Val::Px(3.0),
-                        // Equal halves, whatever either one holds: a column
-                        // sized by its longest sentence would move the other
-                        // every time the caret found a different place.
+                        // Equal halves, so one column never moves the other.
                         flex_basis: Val::Px(0.0),
                         flex_grow: 1.0,
                         min_width: Val::Px(0.0),
@@ -10310,14 +7914,10 @@ fn sync_which_key(
                             column
                                 .spawn(Node {
                                     flex_direction: FlexDirection::Row,
-                                    // Top-aligned, not centred: where the
-                                    // sentence takes two lines the key belongs
-                                    // beside the first of them.
+                                    // Top-aligned: the key sits beside a sentence's first line.
                                     align_items: AlignItems::FlexStart,
                                     column_gap: Val::Px(6.0),
-                                    // A floor and not a ceiling. A one-line
-                                    // row stands as tall as the rest; a
-                                    // two-line row takes what it needs.
+                                    // A floor, not a ceiling: two-line rows take what they need.
                                     min_height: Val::Px(WHICH_KEY_ROW_HEIGHT),
                                     padding: UiRect::left(Val::Px(4.0)),
                                     ..default()
@@ -10326,8 +7926,6 @@ fn sync_which_key(
                                     row.spawn((
                                         Text::new(key),
                                         text_font(&font, 12.0),
-                                        // The key column's ink, the same the
-                                        // Controls modal printed bindings in.
                                         TextColor(Color::srgb(0.9, 0.9, 0.7)),
                                         Node {
                                             width: Val::Px(WHICH_KEY_KEY_WIDTH),
@@ -10339,9 +7937,7 @@ fn sync_which_key(
                                         Text::new(says),
                                         text_font(&font, 12.0),
                                         TextColor(INK_DIM),
-                                        // Stated rather than grown into, so
-                                        // the text wraps exactly where
-                                        // `which_key_lines` counted on it to.
+                                        // Fixed width so it wraps where `which_key_lines` expects.
                                         Node {
                                             width: Val::Px(WHICH_KEY_SAYS_WIDTH),
                                             ..default()
@@ -10355,19 +7951,13 @@ fn sync_which_key(
     });
 }
 
-/// Which half of the blink the given moment falls in.
-///
-/// Wall-clock and stated once, because more than one thing blinks and they
-/// have to blink *together*: the INSERT caret and the draft edge do it by
-/// being hidden and shown, and the strand a hop is reaching along does it by
-/// changing colour where it stands. Two clocks would have the editor winking
-/// at itself.
+/// Which half of the blink the given moment falls in; one wall clock for everything
+/// that blinks.
 fn caret_blink_lit(now: f32) -> bool {
     (now / CARET_BLINK_SECONDS) as i64 % 2 == 0
 }
 
-/// Blink the INSERT-mode caret on a fixed wall-clock cycle, so it keeps its
-/// rhythm across scene rebuilds instead of restarting on every caret move.
+/// Blink the INSERT caret on the wall clock, so rebuilds do not restart the rhythm.
 fn blink_caret(time: Res<Time>, mut caret_q: Query<&mut Visibility, With<CaretBlink>>) {
     let desired = if caret_blink_lit(time.elapsed_secs()) {
         Visibility::Inherited
@@ -10382,20 +7972,8 @@ fn blink_caret(time: Res<Time>, mut caret_q: Query<&mut Visibility, With<CaretBl
 }
 
 /// Paint the strand the caret is reaching along, and put every other one back.
-///
-/// The strand itself changes colour rather than a white one being laid over
-/// it. Two ribbons built from the same curve are coplanar, and two coplanar
-/// surfaces have no settled order — the mark would have flickered against the
-/// thing it was marking. What is seen is the same picture either way: the
-/// strand wears the caret's white on the lit half of the blink and its own
-/// type's colour on the other, so the type it carries is never hidden for
-/// longer than a caret is.
-///
-/// Asked afresh every frame of every strand, rather than remembered. That is
-/// what makes it survive a rebuild: the entities are respawned with their own
-/// colours and this simply paints again. It is also why `EdgeStrand` carries
-/// the colour to go back to — there is no "before" to restore, only what the
-/// strand says it is.
+/// Recolours the strand itself (an overlay would z-fight); repainted every frame, so it
+/// survives rebuilds.
 fn paint_edge_hop(
     time: Res<Time>,
     hop: Res<EdgeHop>,
@@ -10404,21 +7982,14 @@ fn paint_edge_hop(
     strands: Query<(&EdgeStrand, &MeshMaterial3d<edge::EdgeMaterial>)>,
 ) {
     let lit = caret_blink_lit(time.elapsed_secs());
-    // The caret's own white, so that what the caret addresses and what it is
-    // reaching along are said in one colour. `DISPLAY_WHITE` overdrives the
-    // tonemapper to a true #FFFFFF; only the RGB is read here, since the
-    // strand cuts fragments away rather than blending them.
+    // The caret's white; only the RGB is read, since the strand cuts rather than blends.
     let white = LinearRgba::rgb(
         render::DISPLAY_WHITE,
         render::DISPLAY_WHITE,
         render::DISPLAY_WHITE,
     );
     for (edge, children) in &edges {
-        // A grip names its two ends without saying which way round the edge
-        // records them, so both orders are asked. Which one answers decides
-        // which of a strand's two row numbers the grip's row is compared
-        // against: the caret stands at one end, and a strand leaves one row
-        // and lands on another.
+        // A grip does not say which way round the edge is stored, so both orders are asked.
         let at_source = hop.held().is_some_and(|(from, to)| {
             from == &edge.source_anchor_id && to == &edge.target_anchor_id
         });
@@ -10444,21 +8015,8 @@ fn paint_edge_hop(
     }
 }
 
-/// The mode control's only writer: which segment is on, which one the mouse
-/// is over, and whether any is offered at all.
-///
-/// Green stays the colour that means INSERT — it only moves from the word into
-/// the segment the word stands in. EVALUATE is the yellow the run's values are
-/// written in (`VALUE_LABEL_COLOR`), so the segment and the labels in the scene
-/// say "this is the run" in one colour. The segment that is already on does
-/// not answer to hover: a click on it does nothing, and a control that lights
-/// up under the cursor promises that it would. Nor does INSERT while a run is
-/// on screen, for the same reason — `handle_mode_toggle` does not answer it.
-///
-/// Nothing about the camera here any more. The free camera does suspend the
-/// guarantees the bound one gives, and this used to say so — but the view
-/// control now names the view outright, and it stands in the same row a hand's
-/// width to the left. Two sentences about one fact read as two facts.
+/// The mode control's only writer: which segment is on, hover, and whether any is offered.
+/// INSERT is green, EVALUATE the run's value yellow; the active segment does not hover.
 fn sync_mode_toggles(
     mode: Res<EditorMode>,
     eval: Res<EvalState>,
@@ -10477,12 +8035,9 @@ fn sync_mode_toggles(
     orbit: Res<camera::OrbitCamera>,
     (alarm, time): (Res<DiagnosticsAlarm>, Res<Time>),
 ) {
-    // Exploring takes the mode away — the graph is read-only, so there is no
-    // mode to be in — and says so in the control's place.
+    // Exploring replaces the mode control.
     let explore = exploring(&orbit);
-    // A refused start blinks the EVALUATE it asked for, on the list's beat
-    // and in the list's red (`DiagnosticsAlarm`). It wins over hover: the
-    // cursor may well be resting on the segment that was just pressed.
+    // A refused start blinks EVALUATE in the alarm's red; wins over hover.
     let alarmed = alarm_lit(alarm.since, time.elapsed_secs());
     let segments = if explore {
         Display::None
@@ -10509,8 +8064,7 @@ fn sync_mode_toggles(
                     Color::srgba(0.28, 0.28, 0.36, 0.95),
                     Color::srgb(0.85, 0.85, 0.9),
                 ),
-                // Brighter than NORMAL: INSERT is the state that changes the
-                // graph, so it should be the one that catches the eye.
+                // Brighter than NORMAL: INSERT changes the graph.
                 EditorMode::Insert => (
                     Color::srgba(0.16, 0.34, 0.22, 0.95),
                     Color::srgb(0.35, 0.85, 0.55),
@@ -10545,29 +8099,14 @@ fn cell_text(v: IVec3) -> String {
     format!("({},{},{})", v.x, v.y, v.z)
 }
 
-/// The way to the caret, written as the chain of offsets it is.
-///
-/// Each segment names the frame its numbers are measured in, and the numbers
-/// are the step from that frame's origin to the next one — the last segment
-/// steps to the caret itself. So the segments sum to the absolute address, and
-/// that is the property worth having: the line can be checked by adding it up.
-///
-/// A nesting level becomes *two* segments, because the way into a branch goes
-/// past a node that `scope.path` does not mention. The path holds only the
-/// Pattern, so its frame is entered as `Match(…)` — the step from the Match
-/// node to the branch's origin — after the enclosing frame has stepped to the
-/// Match node itself. `Root(a) > Match(b) > Branch(c)` therefore reads: `a` to
-/// the Match, `b` on into the branch, `c` to the caret.
-///
-/// A step that is not shaped like that — a path element that is no Pattern, a
-/// Match with no layout position — is written as one segment carrying the
-/// whole offset instead of two. The sum still holds; only the detail is lost.
+/// The way to the caret as a chain of offsets that sum to the absolute address.
+/// A nesting level is two segments: `Match(…)` steps from the Match node into its branch.
+/// Unexpected shapes collapse to one segment carrying the whole offset.
 fn relative_path_text(state: &GraphState, scope: &CaretScope) -> String {
     let root = state.root_graph();
     let mut parts: Vec<String> = Vec::new();
     for i in 0..scope.path.len() {
-        // Frames alternate: the outermost is the root scope, every one after
-        // it is the branch the previous step led into.
+        // The outermost frame is the root scope; every one after it is a branch.
         let frame = if i == 0 { "Root" } else { "Branch" };
         let parent = root.resolve_context(&scope.path[..i]);
         let into_branch =
@@ -10595,10 +8134,7 @@ fn relative_path_text(state: &GraphState, scope: &CaretScope) -> String {
     parts.join(" > ")
 }
 
-/// Write both lines from one walk of the path.
-///
-/// Only on a change: a `Text` written every frame is a `Text` changed every
-/// frame, and the layout is recomputed for it.
+/// Write both address lines from one walk of the path; only on change.
 fn update_address_lines(
     pick: Res<PickState>,
     state: Res<GraphState>,
@@ -10607,8 +8143,7 @@ fn update_address_lines(
     let scope = state.scope_of_caret(&pick);
     for (mut text, line) in line_q.iter_mut() {
         let next = match line {
-            // A caret inside no scope volume at all has no path to write —
-            // its absolute address is still a fact, and stays below.
+            // A caret inside no scope has no relative path.
             AddressLine::Relative => match &scope {
                 Some(scope) => format!("Relative: {}", relative_path_text(&state, scope)),
                 None => "Relative: —".to_string(),
@@ -10621,21 +8156,9 @@ fn update_address_lines(
     }
 }
 
-/// What the pointer is on, as an ordered list of cells rather than a single hit.
-///
-/// The ray is walked cell by cell through the volumes that were drawn, and the
-/// list it yields is the whole answer: the frontmost cell something stands on
-/// is what the pointer means, and the wheel steps back along the same list into
-/// whatever is behind it — empty cells included, which is the one thing a
-/// raycast against the meshes could never offer, there being nothing there to
-/// hit.
-///
-/// `PickIndex` is what makes "drawn" and "addressable" the same statement; this
-/// only reads it. Note it is written at the tail of the rebuild chain and read
-/// at the head of this one, so on the frame after a rebuild the pointer answers
-/// against the previous layout. That is exactly what the old node query did —
-/// its transforms were a deferred flush behind too — and one frame of it is not
-/// worth a reorder.
+/// What the pointer is on, as the ordered list of cells along the ray through drawn
+/// volumes, empty cells included; the wheel steps back along it.
+/// Reads `PickIndex`, so the frame after a rebuild answers against the previous layout.
 fn pick_cells(
     camera_q: Query<(&Camera, &GlobalTransform), With<camera::OrbitCameraTag>>,
     windows: Query<&Window>,
@@ -10651,11 +8174,7 @@ fn pick_cells(
     mut last_cursor: Local<Option<Vec2>>,
     mut wheel_acc: Local<f32>,
 ) {
-    // Always drained, whether or not it will be spent — the same reason
-    // `camera::orbit_input` drains unconditionally, so a queue does not hand
-    // over a stale gesture later. Scaled the way the camera scales it: a
-    // trackpad sends `Pixel` in swarms, and one step per event would fly
-    // through thirty cells on a flick.
+    // Always drained so no stale gesture is handed over later; scaled like the camera does.
     let mut scrolled = 0.0;
     for ev in wheel.read() {
         scrolled += match ev.unit {
@@ -10663,10 +8182,7 @@ fn pick_cells(
             bevy::input::mouse::MouseScrollUnit::Pixel => ev.y * 0.01,
         };
     }
-    // The wheel is the camera's under Ctrl, and in `Explore` outright — there
-    // it zooms with no modifier, so stepping the pick would be two answers to
-    // one turn. Dropping the accumulator rather than keeping it means a zoom
-    // does not leave a step behind to be taken later.
+    // The wheel belongs to the camera under Ctrl and in `Explore`; drop the accumulator.
     let camera_has_wheel = exploring(&orbit)
         || keys.pressed(KeyCode::ControlLeft)
         || keys.pressed(KeyCode::ControlRight);
@@ -10676,8 +8192,7 @@ fn pick_cells(
         *wheel_acc += scrolled;
     }
 
-    // A modal owns the screen, and what was hovered or half-pressed under it is
-    // not what the user will be looking at when it closes.
+    // A modal owns the screen.
     if modal_is_open(&eval) {
         pick.forget_candidates();
         pick.press_cursor = None;
@@ -10695,16 +8210,12 @@ fn pick_cells(
         return;
     };
 
-    // Cursor sitting over any UI element (button, dropdown, input, checkbox, or
-    // the editor panel background) suppresses hover and click-to-select. The
-    // one gate for it: the anchor pass used to keep a second copy.
+    // Over any UI element: no hover, no click-to-select.
     let over_ui = ui_interactions
         .iter()
         .any(|i| matches!(*i, Interaction::Hovered | Interaction::Pressed));
 
-    // Moving the mouse is a new question, so the wheel's answer to the old one
-    // is dropped. Half a pixel, so a cursor that has not actually moved does
-    // not undo a step through floating-point noise.
+    // Moving the mouse resets the wheel step (half a pixel ignores float noise).
     if last_cursor.is_none_or(|last| last.distance(cursor) > 0.5) {
         pick.wheel_offset = 0;
         *wheel_acc = 0.0;
@@ -10729,8 +8240,7 @@ fn pick_cells(
             .unwrap_or_default();
         pick.default_index = candidates.iter().position(|c| c.kind.is_hit());
         pick.candidates = candidates;
-        // After the list, not before: what the offset may be depends on how
-        // long the list turned out.
+        // After the list: the offset's range depends on its length.
         pick.clamp_wheel();
     }
 
@@ -10748,17 +8258,8 @@ fn pick_cells(
         pick.press_cursor = None;
         pick.press_over_ui = false;
         if is_click && !press_over_ui && !over_ui {
-            // The cell that was pointed at, and not the origin cell of whatever
-            // stands on it. A click used to lift a node hit back to the node's
-            // own address, which put the caret somewhere the user had not
-            // clicked whenever a node spanned more than one cell. A cell names
-            // at most one property — that is what `role_at` says — so the cell
-            // under the pointer is the whole of what a click can mean.
-            //
-            // No clamp: every candidate is inside a volume that was drawn, so
-            // it is inside the root volume already.
-            // Read out before the write: an `if let` holds its scrutinee's
-            // borrow across the whole block, and `active` borrows `pick`.
+            // The cell that was pointed at, not the origin of the node on it. No clamp: every
+            // candidate is inside a drawn volume. Read out first, since `active` borrows `pick`.
             let clicked = pick.active().map(|candidate| candidate.cell);
             if let Some(cell) = clicked {
                 if pick.selected_pos != cell {
@@ -10770,15 +8271,14 @@ fn pick_cells(
     }
 }
 
-/// The ordered candidate list for one ray: the walk for order and for the empty
-/// cells, the plane tests for which of them a tile addresses.
+/// The ordered candidate list for one ray: the walk orders it and adds empty cells, the
+/// plane tests say which cells a tile addresses.
 fn ray_candidates(ray: &bevy::math::Ray3d, index: &PickIndex) -> Vec<PickCandidate> {
     let Some(bounds) = index.bounds() else {
         return Vec::new();
     };
     let origin = render::world_to_layout(ray.origin);
-    // A direction converted the same way as a point: `LAYOUT_SCALE` is a sign
-    // flip on two axes and nothing else, so ray parameters carry over exactly.
+    // `LAYOUT_SCALE` only flips signs, so ray parameters carry over exactly.
     let direction = render::world_to_layout(*ray.direction);
 
     let Some((enter, exit)) = ray_box_span(
@@ -10793,26 +8293,18 @@ fn ray_candidates(ray: &bevy::math::Ray3d, index: &PickIndex) -> Vec<PickCandida
         return Vec::new();
     }
 
-    // Which cells a tile addresses is a question about the cell, not about when
-    // the ray got there. Gathered as a set first, and deliberately not carried
-    // as a flag on the ordered stream: a ray looking down at a floor enters
-    // that last row from above and crosses the floor plane on its way *out*, so
-    // the walk reaches the cell first and the plane hit second. Letting the
-    // earlier of the two decide would have that tile read as empty space.
+    // Gathered as a set: looking down, the walk reaches a floor cell before the plane hit.
     let surfaces: std::collections::HashSet<IVec3> = index
         .volumes
         .iter()
         .flat_map(|volume| ray_surface_hits(origin, direction, volume))
         .collect();
 
-    // The walk alone orders the list, which is all it was ever needed for: a
-    // plane crossing inside the bounds is a point on the ray, so the cell it
-    // falls in is a cell the walk goes through anyway.
+    // The walk alone orders the list.
     let mut seen = std::collections::HashSet::<IVec3>::new();
     let mut out = Vec::new();
     for (_, cell) in ray_cell_walk(origin, direction, enter.max(0.0), exit) {
-        // A cell inside a branch is inside its parent too, so a nested volume
-        // can hand the same address over twice.
+        // Nested volumes can yield the same cell twice.
         if !seen.insert(cell) {
             continue;
         }
@@ -10822,9 +8314,7 @@ fn ray_candidates(ray: &bevy::math::Ray3d, index: &PickIndex) -> Vec<PickCandida
         let kind = match index.occupants.get(&cell) {
             Some(kind) => kind.clone(),
             None if surfaces.contains(&cell) => PickKind::Surface,
-            // An empty cell is only worth offering where a volume was drawn
-            // around it. Outside every one of them there is no cell, only
-            // space.
+            // An empty cell counts only inside a drawn volume.
             None if index.is_drawn(cell) => PickKind::Empty,
             None => continue,
         };
@@ -10833,12 +8323,7 @@ fn ray_candidates(ray: &bevy::math::Ray3d, index: &PickIndex) -> Vec<PickCandida
     out
 }
 
-/// Lift the node the caret stands on out of the picture.
-///
-/// Selection only. What the *pointer* is on is said by the grey caret standing
-/// on that cell and by nothing else — one mark for one question, where there
-/// used to be a node glow, a shader wash on the floor, and nothing at all for
-/// the two walls and the far face.
+/// Lift the node the caret stands on out of the picture (selection only, not hover).
 fn highlight_selected(
     pick: Res<PickState>,
     state: Res<GraphState>,
@@ -10874,14 +8359,8 @@ fn update_grid_material(
     grid_q: Query<(&ScopeGridEntity, &MeshMaterial3d<grid::GridMaterial>)>,
     mut materials: ResMut<Assets<grid::GridMaterial>>,
 ) {
-    // The same rule the spawn pass bakes in, so the two cannot disagree; this
-    // only keeps it in step between rebuilds. The border says where something
-    // *is* rather than what the program does, so in screenshot mode — nothing
-    // on screen to point at — it marks nothing.
-    //
-    // Scope surfaces only: a Match's volume carries no `ScopeGridEntity`, so its
-    // outline is the one the spawn baked in — and every caret move and every
-    // switch in or out of screenshot mode rebuilds the scene anyway.
+    // Same rule as the spawn pass, kept in step between rebuilds; nothing is marked in
+    // screenshot mode. Scope surfaces only.
     let marking = !screenshot.active();
     let caret_path = state.scope_of_caret(&pick).map(|s| s.path);
     let standing_in = graded_caret_path(&state, &pick);
@@ -10912,9 +8391,7 @@ fn update_cursor(
     };
     commands
         .entity(entity)
-        // The same line the grey caret is drawn on, so the icon and the
-        // outline cannot say different things: a pointer where something was
-        // drawn, and nothing where the ray is only passing through.
+        // Same rule as the grey caret: a pointer icon only where something was drawn.
         .insert(
             if pick
                 .active()
@@ -10943,13 +8420,8 @@ fn text_input_focus(
 ) {
     let clicked_outside = mouse.just_pressed(MouseButton::Left);
     let evaluating = is_evaluating(&eval);
-    // By the layout's reckoning, not the key's position — see
-    // `handle_editor_keys`.
-    //
-    // Enter counts as well as Escape: both mean "done here", and a field that
-    // keeps focus keeps `keyboard_captured` true, which would leave the graph
-    // deaf to `hjkl` until something was clicked. In a modal Enter does not
-    // unfocus — it answers the modal, and that is `handle_modal_keys`'.
+    // Enter unfocuses as well as Escape, so the graph regains `hjkl`; in a modal Enter
+    // answers the modal instead.
     let finished = key_events
         .read()
         .filter(|ev| ev.state == bevy::input::ButtonState::Pressed)
@@ -10978,7 +8450,6 @@ fn text_input_focus(
             input.focused = false;
         }
 
-        // Visual feedback
         *border = BorderColor::all(if input.focused {
             Color::srgb(0.133, 0.827, 0.933) // cyan when focused
         } else {
@@ -10987,25 +8458,9 @@ fn text_input_focus(
     }
 }
 
-/// Keeps the prompt standing on the property the caret addresses: entering
-/// INSERT on a cell that already holds something opens on what it holds, so
-/// changing a value starts from the value instead of from nothing.
-///
-/// And where the caret has moved *off* a node that was still owing its one
-/// mandatory property, it unmakes that node — the mouse's half of what Escape
-/// does for the keyboard. The two jobs are one system because they are one
-/// question asked once: what does the caret address now, and what did it
-/// address before.
-///
-/// Re-seeds when the mode or the target changes and at no other time. A
-/// keystroke changes neither, so typing is safe from it; a mouse click can move
-/// the caret under INSERT, which is exactly the case a one-shot seed at the `i`
-/// keypress would miss — and the only way to walk away from an unfinished node,
-/// since INSERT takes the arrow keys away.
-///
-/// It stands where the Input name field's focus projection used to. That field
-/// is gone — every property is typed into the one prompt now — so what has to
-/// be projected from the mode is no longer a focus but the text itself.
+/// Keep the prompt standing on the property the caret addresses (opening on its value),
+/// and unmake an unfinished node the caret moved off. Re-seeds only when the mode or
+/// the target changes, so typing is safe.
 fn sync_prompt_seed(
     mode: Res<EditorMode>,
     mut state: ResMut<GraphState>,
@@ -11023,54 +8478,25 @@ fn sync_prompt_seed(
         return;
     }
 
-    // A node is only unfinished while the caret is still standing on it, and
-    // leaving it is the same act as cancelling it: an insert that was walked
-    // away from leaves no placeholder behind, exactly as an Escape leaves
-    // none. Only the caret differs — Escape puts it back where the insert
-    // started, while a click is itself a statement about where it should be,
-    // so it stays where it was put.
-    //
-    // A click is the only way to get here, since INSERT takes the arrow keys
-    // away. That is why this is not the same rule said twice: Escape is what
-    // the keyboard has, this is what the mouse has, and they agree.
-    //
-    // "Still standing on it" asks after the node and not after its property
-    // cell: a pending node may have cells that name nothing — an anchor, a gap
-    // — and stepping onto one of those is not walking away from anything.
+    // Walking away from an unfinished node (only possible by click in INSERT) cancels it,
+    // like Escape but leaving the caret where it was put. Any cell of the node counts as on it.
     let pending_here = match &pending.0 {
         Some(edit) => addressed_cell(&state, &pick).is_some_and(|(id, _)| id == edit.node),
         None => false,
     };
-    // Not while the graph is read-only. This is the one mutation in the whole
-    // editor that no input asks for — it follows a caret move, and the caret
-    // still moves in `Explore`. The switch itself resolves a placeholder
-    // standing at the time (`leave_insert_mode`), so what this guard covers is
-    // one arriving afterwards: none, by construction, and this is what keeps
-    // it so.
+    // Not while read-only: this is the one mutation no input asks for directly.
     if !pending_here && !exploring(&orbit) {
         if let Some(edit) = pending.0.take() {
             if remove_node(&mut state, &edit.node) {
                 rebuild.0 = true;
-                // Removing a node re-settles the layout, so what the caret
-                // addresses has to be asked again before the prompt opens on
-                // it.
+                // Removal re-settles the layout, so ask again.
                 target = insert_target(&state, &pick);
             }
         }
     }
     *last = Some((*mode, target.clone()));
 
-    // A draft the caret was aiming ends here, for the reason a half-built node
-    // does: the cell it was about is not the cell the caret stands on any more.
-    // Only the caret's own — a draft the pointer is aiming belongs to the
-    // button still held down, and the caret move that got here may well be the
-    // click that started it.
-    //
-    // "Not the cell it was about" is the whole of the change: the caret travels
-    // with the aim now, so its own steps have to be told apart from a step
-    // somebody else took. `draft_holds_caret` is that telling apart, and it is
-    // also what keeps the arm below from re-seeding a draft from the anchor the
-    // caret has merely arrived at.
+    // A caret draft ends when the caret moves somewhere the draft did not put it.
     let holds_caret = draft_holds_caret(&state, &pick, &draft);
     if !holds_caret
         && matches!(&draft.active, Some(aimed) if !matches!(aimed.aim, DraftAim::Pointer))
@@ -11081,33 +8507,22 @@ fn sync_prompt_seed(
 
     match (*mode, &target) {
         (EditorMode::Insert, InsertTarget::Edit(id, edit)) => {
-            // A node that was built a keystroke ago has nothing to open on, and
-            // this needs no special case to know it: the property it is being
-            // asked for is exactly the one it does not carry, and
-            // `property_text` spells an absent property as the empty string.
+            // A freshly built node opens on the empty string.
             prompt.set_text(property_text(&state, id, edit));
             reselect(&mut prompt, &state, &pick);
         }
-        // An anchor opens a draft rather than a prompt. Opened here and nowhere
-        // else, because this is the one place that knows the caret has arrived
-        // somewhere new. The guard is what tells the two kinds of arrival
-        // apart: the caret walking to the far end of the aim it is already
-        // holding is not an arrival at a new anchor, however much the addressed
-        // cell has changed.
+        // An anchor opens a draft, unless the caret is just following the aim it holds.
         (EditorMode::Insert, InsertTarget::Connect(anchor)) if !holds_caret => {
             prompt.clear();
             let grading = caret_grading(&state, &pick, &clipping);
             draft.active = open_caret_draft(&state, &grading, anchor, pick.selected_pos);
-            // Onto the far end straight away, so the first nav key moves the
-            // aim by one and not by two — and so the rule is the plain one it
-            // reads as: while an edge is being aimed, the caret is its far end.
+            // Put the caret on the far end right away: while aiming, the caret is the far end.
             if let Some(aimed) = draft.active.as_ref() {
                 follow_draft_target(&state, &mut pick, aimed);
             }
             rebuild.0 = true;
         }
-        // A create prompt has nothing to open on, and NORMAL has no prompt at
-        // all — both start from empty.
+        // Create prompts and NORMAL start empty.
         _ => prompt.clear(),
     }
 }
@@ -11117,12 +8532,8 @@ fn text_input_keyboard(
     mut text_q: Query<&mut Text, With<TextInputDisplay>>,
     mut key_events: MessageReader<KeyboardInput>,
 ) {
-    // Read once, outside the loop over the fields. Two reasons, and the first
-    // is a bug the inner `read()` used to hide: with nothing focused the
-    // reader was never touched, so the batch stood until the next frame — and
-    // the key that *gave* a field its focus then got typed into it. The second
-    // is that the first focused field used to drain the batch, starving any
-    // other.
+    // Read once outside the field loop, so the key that gave focus is not typed into the
+    // field and one field cannot starve another.
     let pressed: Vec<&KeyboardInput> = key_events
         .read()
         .filter(|ev| ev.state == bevy::input::ButtonState::Pressed)
@@ -11187,10 +8598,8 @@ fn text_input_keyboard(
             }
         }
 
-        // Outside the focus test on purpose: a field that just lost focus has
-        // to lose its cursor bar with it, and only this writes the text.
-        // Guarded on inequality, because writing it unconditionally would
-        // dirty every text node in the UI every frame.
+        // Outside the focus test so a field that lost focus loses its cursor bar; guarded to
+        // avoid dirtying every text node each frame.
         if let Ok(mut text) = text_q.get_mut(children[0]) {
             let (before, after) = input.value.split_at(input.cursor);
             let wanted = if input.focused {
@@ -11205,12 +8614,8 @@ fn text_input_keyboard(
     }
 }
 
-/// Detect a change in `PickState::selected_pos` and start a camera
-/// auto-focus tween toward the new position.
-///
-/// The first observation (fresh `Local`) only records where the caret stands.
-/// There is nothing to travel to: `setup_scene` has already put the camera on
-/// that cell, so startup is a view that is right rather than one that arrives.
+/// Start a camera focus tween when `PickState::selected_pos` changes. The first
+/// observation only records it; `setup_scene` already aimed the camera.
 fn trigger_camera_focus_on_selection_change(
     pick: Res<PickState>,
     orbit: Res<camera::OrbitCamera>,
@@ -11220,45 +8625,25 @@ fn trigger_camera_focus_on_selection_change(
     let current = pick.selected_pos;
     if *last_selection != Some(current) {
         if last_selection.is_some() {
-            // The caret is already a global address, so it converts to world
-            // space directly.
             tween.focus_on(&orbit, render::cell_center_world(current));
         }
         *last_selection = Some(current);
     }
 }
 
-/// True while something other than the graph owns the keyboard: a modal's text
-/// field, or a modal. Mode switching and the INSERT-mode inserts stay out of
-/// the way then — otherwise `i` would both type an `i` and change the mode.
-///
-/// A running evaluation is no longer in here. It used to be, and the keyboard
-/// went dead for as long as a run was on screen; a run is a mode now,
-/// EVALUATE, and what it lets through is the table's to say (`keymap`), the
-/// way it is for NORMAL and INSERT.
-///
-/// The editor itself never appears here any more: its one text field was the
-/// Input's name, and that is typed into the prompt now, which is deliberately
-/// not a `TextInput` precisely so it does not capture.
+/// True while a modal or its text field owns the keyboard; the graph's keys stay out of
+/// the way then.
 fn keyboard_captured(text_inputs: &Query<&TextInput>, eval: &EvalState) -> bool {
     modal_is_open(eval) || text_inputs.iter().any(|input| input.focused)
 }
 
-/// Whether `Alt` is down, and with it whether the six navigation keys read the
-/// wiring instead of walking the grid.
-///
-/// Asked by the three systems that divide the keyboard between them and by the
-/// bar that says which of them owns it. It was written out four times before,
-/// which is three places for the left key to be remembered and the right one
-/// forgotten.
+/// Whether either `Alt` is down, turning the six navigation keys into wiring hops.
 fn alt_held(keys: &ButtonInput<KeyCode>) -> bool {
     keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight)
 }
 
-/// Apply an insert that makes room and let the caret ride it, so it keeps
-/// addressing whatever it pointed at. An insert the layout refuses — it would
-/// have to cut a node in half — leaves the graph untouched, which is what the
-/// `None` stands for.
+/// Apply a room-making insert and let the caret ride it; `None` if the layout refuses
+/// (it would cut a node in half).
 fn apply_room_insert(
     state: &mut GraphState,
     pick: &mut PickState,
@@ -11282,45 +8667,9 @@ fn apply_room_insert(
     true
 }
 
-/// Everything the keyboard means to the editor itself, in one pass over the
-/// batch: the mode switch, the room-makers, the draft being aimed, and the
-/// prompt.
-///
-/// It no longer decides *which* key means any of that. `keymap::resolve` does,
-/// out of the one table the bar along the bottom edge reads to say what the
-/// keys mean here — so the arms below are reachable only through an `Action`,
-/// and an `Action` comes only from a row that the same predicate put on
-/// screen. What the editor claims and what it does are one statement now. They
-/// were two, and they had already drifted — the list of the controls was hand
-/// written and stood behind a button nobody pressed twice.
-///
-/// So what is left here is what each action *does*, which is graph work and
-/// belongs nowhere else. Where a row is alive — that the room-makers want an
-/// empty create prompt, that `Return` goes to the list the moment a row stands
-/// lit, that an anchor's INSERT is the six directions and nothing else — is
-/// `keymap`'s, written once beside the line that says it on screen.
-///
-/// Mode switch and prompt have to be **one** system: the key that enters
-/// INSERT is consumed at the very point that flips the mode, so it cannot also
-/// be typed into the prompt. Two systems could only approximate that by
-/// throwing away a whole frame's batch, losing the first real keystroke
-/// whenever a hitch queues it together with the `i`.
-///
-/// Keys are read from `logical_key`, the key the layout produced, not from
-/// `KeyCode`, which names the physical position. A CapsLock remapped to Escape
-/// still reports the CapsLock position, so a `KeyCode::Escape` binding would
-/// never fire for it — and a command letter like `i` would sit wherever QWERTY
-/// puts it, whatever the user actually types. Only Shift and Ctrl, which no
-/// message carries, still come from `ButtonInput`, and they travel to the
-/// table as `keymap::Mods`.
-///
-/// While something else owns the keyboard the batch is walked but ignored,
-/// rather than left standing: a message survives two updates, so keys struck
-/// under the guard would otherwise fire once it lifts — and a field's text
-/// would land in the prompt. There are no exceptions left: the editor's own
-/// text field is gone, so whatever owns the keyboard is a modal, which is not
-/// a mode to leave. A run is not among them any more — it is EVALUATE, and the
-/// table answers for it like for any other mode.
+/// The editor's own keys in one pass (mode switch, room-makers, draft aiming, prompt), so
+/// the `i` that enters INSERT is not also typed. Keys come from `logical_key`
+/// (layout-aware); while something else owns the keyboard the batch is drained.
 fn handle_editor_keys(
     mut key_events: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -11341,12 +8690,7 @@ fn handle_editor_keys(
         shift: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
         ctrl: keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight),
     };
-    // `Alt` belongs to `handle_edge_hop_keys` while it is down, and what it
-    // does there is read the wiring — never change the mode and never touch
-    // the graph. So the letters are walked and dropped, the way they are under
-    // `captured`. Without it `Alt` and a letter would mean two things at once
-    // on a layout that reports a different character under the modifier, and
-    // the one it means here does not include entering INSERT.
+    // While `Alt` is down the keys belong to `handle_edge_hop_keys`.
     let aiming = alt_held(&keys);
 
     for ev in key_events.read() {
@@ -11354,25 +8698,10 @@ fn handle_editor_keys(
             continue;
         }
         if captured || aiming {
-            // Nothing in the editor takes the keyboard any more — every
-            // property is typed into the prompt, which deliberately is not a
-            // text field — so what is left owning it is a modal, which does
-            // not belong to the editor at all. The batch is walked rather than
-            // left standing, because a message survives two updates and would
-            // otherwise fire once the guard lifts.
-            //
-            // `Alt` is the second owner and the only one inside the editor: it
-            // is reading the wiring, and this pass would answer the same keys
-            // with a mode change or a deletion.
+            // A modal or `Alt` owns the keyboard; drain the batch.
             continue;
         }
-        // Asked afresh for every message, and that is not an economy to make.
-        // Half of what decides a key's meaning is written by the key before
-        // it: `"` makes the next `Space` a character inside a string, the
-        // first letter typed takes `Return` away from the room-makers and
-        // gives it to the list, and `i` changes the mode for everything
-        // behind it in the same batch. A context hoisted out of this loop
-        // would answer every key in a burst with the state the burst began in.
+        // Context per message: a key changes what the next one means (`"`, a first letter, `i`).
         let context = keymap::context(
             mode_now(*mode, &eval),
             modal_kind(&eval.phase),
@@ -11386,9 +8715,7 @@ fn handle_editor_keys(
         let Some((action, binding)) = keymap::resolve(&context, &ev.logical_key, mods) else {
             continue;
         };
-        // A held key repeats. Which rows may ride the repeats is the table's
-        // to say — typing does, making room does not — but only the message
-        // knows whether this is one.
+        // Whether a row may repeat is the table's; only the message knows it is a repeat.
         if binding.once && ev.repeat {
             continue;
         }
@@ -11403,17 +8730,11 @@ fn handle_editor_keys(
                     &mut mode,
                     &mut rebuild,
                 ) {
-                    // A placeholder went with it: the rest of the batch was
-                    // struck against a graph that no longer holds what those
-                    // keys were about.
+                    // A placeholder went with it; the rest of the batch is stale.
                     break;
                 }
             }
-            // The panel's rows and the caret are one address seen from two
-            // sides, so walking one walks the other. Both modes, because the
-            // panel stands in both; in INSERT what was typed and not committed
-            // falls away with the move, the same as on `Escape`, and
-            // `sync_prompt_seed` opens the row it arrives on.
+            // The panel's rows and the caret are one address, so walking one walks the other.
             keymap::Action::PanelStep => {
                 let Some(subject) = panel_subject(&state, &pick) else {
                     continue;
@@ -11425,52 +8746,32 @@ fn handle_editor_keys(
                 let wanted = state.root_graph().clamp_to_volume(cell);
                 if wanted != pick.selected_pos {
                     pick.selected_pos = wanted;
-                    // The caret is a scene entity, so where it stands is drawn
-                    // rather than moved.
+                    // The caret is a scene entity.
                     rebuild.0 = true;
-                    // The rest of the batch was struck against the cell the
-                    // caret was standing on.
+                    // The rest of the batch was meant for the old cell.
                     break;
                 }
             }
-            // No `break`, and the table says so by leaving this row off
-            // `once`: the mode is flipped and the batch goes on, so the very
-            // next message is resolved against the INSERT this just made. Two
-            // systems, or a break here, would throw the rest of the batch away
-            // and lose the first real keystroke whenever a hitch queued it
-            // together with the `i`.
+            // No `break`: the rest of the batch resolves against the new INSERT.
             keymap::Action::EnterInsert => {
                 prompt.clear();
                 *mode = EditorMode::Insert;
                 rebuild.0 = true;
             }
-            // Deleting is the one edit NORMAL makes itself. In INSERT the same
-            // key is the prompt's forward delete, an arm below.
+            // NORMAL's only edit; in INSERT the same key is the prompt's forward delete.
             keymap::Action::DeleteNode => {
                 if delete_node_at_caret(&mut state, &pick) {
                     rebuild.0 = true;
-                    // The rest of the batch was struck against a graph that no
-                    // longer holds what those keys were about.
+                    // The rest of the batch is stale.
                     break;
                 }
             }
-            // Whether anything was made or not, the anchor has had its answer
-            // and there is no second property behind it to go on to — the same
-            // conclusion `commit_outcome` reaches when a node has nothing left
-            // to say.
+            // Whether or not an edge was made, the anchor has had its answer.
             keymap::Action::CommitDraft => {
                 if let Some(info) = draft.active.take() {
                     commit_draft(&mut state, &info);
-                    // Back to the anchor the edge began at. The caret went out
-                    // to the far end to aim, and what was just wired is where
-                    // the next thing is done — not wherever the aim happened
-                    // to come to rest.
-                    //
-                    // The *anchor*, not the cell it stood on: a new edge can
-                    // grow the anchor it lands on, and the re-settle that
-                    // follows may have pushed the source along. The remembered
-                    // cell is only the fallback for an anchor the commit took
-                    // out of the layout, which nothing currently does.
+                    // Back to the anchor the edge began at, not its old cell (the re-settle may
+                    // have moved it); the remembered cell is only a fallback.
                     if let DraftAim::Caret { caret_before } = info.aim {
                         let home = state
                             .root_graph()
@@ -11483,10 +8784,7 @@ fn handle_editor_keys(
                 rebuild.0 = true;
                 break;
             }
-            // Which way is `caret_delta`'s, as it is for the caret itself: an
-            // anchor cell's INSERT is the six directions meaning the wiring
-            // instead of the grid, and two tables would let the two disagree
-            // about which way is up.
+            // Direction from `caret_delta`, shared with the caret.
             keymap::Action::AimDraft => {
                 let Some(direction) =
                     nav_letter(&ev.logical_key).and_then(|dir| caret_delta(dir, mods.shift))
@@ -11503,9 +8801,7 @@ fn handle_editor_keys(
                     &info.source_anchor_id,
                     info.source_is_output,
                 );
-                // From the far end, or from the anchor itself while the draft
-                // is aimed at nothing — which is only the case when there was
-                // nothing to aim at.
+                // From the far end, or from the anchor while aimed at nothing.
                 let Some(from) = info
                     .target_anchor_id
                     .as_ref()
@@ -11516,19 +8812,15 @@ fn handle_editor_keys(
                 };
                 if let Some(next) = step_draft_target(&candidates, from, direction) {
                     info.target_anchor_id = Some(next);
-                    // The caret goes with it: the far end is what the key
-                    // moved, and the caret is what says where the far end is.
+                    // The caret follows the far end.
                     follow_draft_target(&state, &mut pick, info);
                     rebuild.0 = true;
-                    // The rest of the batch was struck against a different aim.
+                    // The rest of the batch was meant for a different aim.
                     break;
                 }
             }
-            // One action for two keys: a character, and the space bar wherever
-            // the table has decided it is a character rather than a room-maker
-            // — on a property cell, and inside a quote that has not closed.
-            // `Key::Space` is its own variant, so the character arm never sees
-            // one and a string could otherwise not hold a space at all.
+            // A character, or a space where the table decided it is one (property cell,
+            // open quote).
             keymap::Action::PromptWrite => {
                 let written = match &ev.logical_key {
                     bevy::input::keyboard::Key::Space => " ",
@@ -11538,9 +8830,7 @@ fn handle_editor_keys(
                 prompt.insert_str(written);
                 reselect(&mut prompt, &state, &pick);
             }
-            // Deleting back to an empty text drops the highlight with it,
-            // which on a create prompt is the other way out of the list:
-            // `Return` goes back to opening a column.
+            // Emptying the text drops the highlight, giving `Return` back to the room-makers.
             keymap::Action::PromptBackspace => {
                 if let Some(prev) = prompt.prev_boundary() {
                     prompt.text.remove(prev);
@@ -11556,9 +8846,7 @@ fn handle_editor_keys(
                     reselect(&mut prompt, &state, &pick);
                 }
             }
-            // The list claims Up and Down; Left and Right are the text's,
-            // which is what makes the prompt usable when it opens on a value
-            // that is already there.
+            // The list claims Up/Down; Left/Right move in the text.
             keymap::Action::PromptLeft => {
                 if let Some(prev) = prompt.prev_boundary() {
                     prompt.cursor = prev;
@@ -11575,11 +8863,7 @@ fn handle_editor_keys(
                 let candidates = prompt_candidates(&state, &pick, &prompt.text);
                 prompt.selected = step_selection(&candidates, prompt.selected, delta);
             }
-            // The room-makers belong to the prompt that builds: where the
-            // prompt edits a property of a node that already stands there,
-            // making room is not an answer to anything. Which cells they are
-            // allowed in is the table's, and it is the only place that says so
-            // now.
+            // The room-makers; where they are allowed is the table's.
             keymap::Action::OpenCell => {
                 if apply_room_insert(
                     &mut state,
@@ -11606,11 +8890,8 @@ fn handle_editor_keys(
                 if apply_room_insert(
                     &mut state,
                     &mut pick,
-                    // Inside a Match a row belongs to the arm stack: it opens
-                    // between two arms and the scope keeps its height, because
-                    // the space is the Match's own and grows its footprint
-                    // rather than the volume. Outside one, the row is the
-                    // scope's and every node behind it steps back.
+                    // Inside a Match the row opens in the arm stack and grows the Match's
+                    // footprint; outside, it is the scope's row.
                     |graph, scope| match graph.match_containing(scope.local) {
                         Some(match_id) => graph.plus_arm_row(&match_id, scope.local.y),
                         None => graph.plus_empty_slab(layout::Axis::Y, scope.local.y),
@@ -11621,14 +8902,7 @@ fn handle_editor_keys(
                 }
                 break;
             }
-            // Only where a row stands lit, which is what `committable` says
-            // and what the bar shows. A prompt nothing answers has not been
-            // answered yet, and there is no second meaning for the key to fall
-            // back on the way the create prompt has its column.
-            //
-            // What the commit leaves behind — whether INSERT goes on and
-            // whether a node is owed a property — is `commit_outcome`'s,
-            // because the mouse path has to reach the same conclusion.
+            // Only where a row is lit; `commit_outcome` decides what follows.
             keymap::Action::CommitRow => {
                 let candidates = prompt_candidates(&state, &pick, &prompt.text);
                 if let Some(choice) = clamped_selection(&candidates, prompt.selected)
@@ -11650,30 +8924,15 @@ fn handle_editor_keys(
                 }
                 break;
             }
-            // NORMAL's own six keys, and the `Alt` layer's. They resolve here
-            // because the table is one table, and they are answered by
-            // `handle_arrow_keys` and `handle_edge_hop_keys` — which read the
-            // same messages on cursors of their own. Falling through rather
-            // than breaking: nothing was touched, so the rest of the batch is
-            // still about the graph it was struck against.
+            // Answered by `handle_arrow_keys` and `handle_edge_hop_keys`; fall through.
             keymap::Action::CaretStep | keymap::Action::ShoveNode | keymap::Action::Hop => {}
-            // EVALUATE's keys, and the two in NORMAL that lead into it. They
-            // are `handle_eval_keys`', which holds the run and runs after this;
-            // this system holds the editing, and borrowing the run here as well
-            // would give it more parameters than a system may take.
-            //
-            // The steps fall through, for the reason the row above does:
-            // nothing of the graph or the mode was touched. The three that
-            // change the mode break, because the rest of the batch was struck
-            // against the mode they leave — an `i` behind an `e` must not open
-            // INSERT under the run the `e` is about to begin.
+            // Answered by `handle_eval_keys` (this system is at the parameter limit). Steps fall
+            // through; mode changes break.
             keymap::Action::StepNext | keymap::Action::StepBack | keymap::Action::StepToStart => {}
             keymap::Action::EnterEvaluate
             | keymap::Action::RunToEnd
             | keymap::Action::LeaveEvaluate => break,
-            // A dialog's keys, which `handle_modal_keys` answers. Unreachable
-            // from here twice over: `captured` skips the batch while a dialog
-            // stands, and without one no dialog row is alive to resolve to.
+            // Answered by `handle_modal_keys`; unreachable here.
             keymap::Action::FieldStep
             | keymap::Action::SubmitValues
             | keymap::Action::CloseModal
@@ -11684,20 +8943,8 @@ fn handle_editor_keys(
     }
 }
 
-/// EVALUATE's keys, and the two that lead into it from NORMAL — the run's half
-/// of the table, answered on a cursor of its own the way `handle_arrow_keys`
-/// answers the caret's.
-///
-/// Every arm calls what the matching button calls, so a key and the control
-/// beside it cannot come to mean two different things: `begin_evaluation` for
-/// `e` and `▶`, `request_run_to_end` for `Shift+e`, `Ctrl+Shift+l` and `▶▌`,
-/// and the step functions for `◀`, `▶` and `■`.
-///
-/// The context is asked afresh per message, as `handle_editor_keys` asks it:
-/// the `e` at the head of a burst turns the rest of it into EVALUATE's keys.
-///
-/// One thing the keys do that the buttons do not: a start the graph's errors
-/// refuse sets the list blinking (`DiagnosticsAlarm` says why only here).
+/// EVALUATE's keys and the two that lead into it from NORMAL; each arm calls what the
+/// matching button calls. A refused start also sets the list blinking.
 #[allow(clippy::too_many_arguments)]
 fn handle_eval_keys(
     mut key_events: MessageReader<KeyboardInput>,
@@ -11724,9 +8971,7 @@ fn handle_eval_keys(
         if ev.state != bevy::input::ButtonState::Pressed {
             continue;
         }
-        // Inside the loop, unlike `handle_editor_keys`' guard: a step that
-        // fails opens the error modal, and the keys behind it in the batch
-        // belong to that modal from then on.
+        // Inside the loop: a failing step opens the error modal, which owns the rest of the batch.
         if keyboard_captured(&text_inputs, &eval) {
             continue;
         }
@@ -11761,24 +9006,13 @@ fn handle_eval_keys(
             keymap::Action::StepBack => step_back(&mut eval),
             keymap::Action::StepToStart => step_to_start(&mut eval),
             keymap::Action::LeaveEvaluate => leave_evaluation(&mut eval),
-            // Everything else is the editor's, the caret's or the wiring's.
             _ => {}
         }
     }
 }
 
-/// A run started from INSERT leaves INSERT first — the same leaving `Escape`
-/// does, so a half-built node goes and an edge being aimed is let go.
-///
-/// Reactive rather than written into each way of starting a run, because there
-/// are five of them — `e`, `Shift+e`, `▶`, `▶▌` and the control's EVALUATE
-/// half — and the buttons are pressable in INSERT. It is what keeps
-/// `EditorMode`'s promise that the resource holds NORMAL while a run is on
-/// screen, which is the mode the run hands back.
-///
-/// The values modal counts as on the way: the graph has to stand still while
-/// its Inputs are being answered for, not change under the modal the moment
-/// it closes.
+/// A run started from INSERT leaves INSERT first, as `Escape` would, so `EditorMode`
+/// holds NORMAL during a run. The values modal counts as on the way.
 #[allow(clippy::too_many_arguments)]
 fn yield_insert_to_run(
     eval: Res<EvalState>,
@@ -11809,18 +9043,8 @@ fn yield_insert_to_run(
     );
 }
 
-/// What a keyboard draft opens on, and what it may reach.
-///
-/// An input that already carries an edge opens on that edge's own source, so
-/// the first thing a nav key does is re-point something that is already there
-/// rather than propose something new. That is what makes INSERT on an anchor
-/// one act and not two: creating an edge and changing one are the same act seen
-/// at two different anchors, and the key that starts them is the same key.
-///
-/// An anchor with nothing on it opens on the nearest thing it could reach.
-/// Nearest by address, because the caret navigates by address — measuring in
-/// pixels here would make the proposal depend on where the camera happens to be
-/// standing, and the keyboard is the hand that does not look.
+/// What a keyboard draft opens on: an input's existing source if allowed, else the nearest
+/// candidate by address.
 fn open_caret_draft(
     state: &GraphState,
     grading: &lod::Lod,
@@ -11832,11 +9056,7 @@ fn open_caret_draft(
     let source_is_output = matches!(layout_anchor.anchor, model::anchor::EAnchor::Output);
     let source_cells = root.anchor_cells_of(anchor)?;
     let candidates = draft_candidates(state, grading, anchor, source_is_output);
-    // The edge already arriving here, if this anchor is where one arrives. Only
-    // offered as the opening proposal when it is something the rule would offer
-    // anyway — an edge wired before a node moved may now cross a boundary that
-    // is no longer allowed, and opening on it would propose a wiring that
-    // `commit_draft` then refuses.
+    // The existing edge, only if the rule still allows it (a move may have made it invalid).
     let standing = infer::source_anchor_for_input(&root.graph, anchor)
         .filter(|from| candidates.iter().any(|(id, _)| id == from));
     let target = standing.or_else(|| {
@@ -11855,25 +9075,8 @@ fn open_caret_draft(
     })
 }
 
-/// Put the caret on the draft's far end.
-///
-/// The caret marks what is being aimed at, so where the edge would land is read
-/// the way every other address in the editor is read — and so the camera goes
-/// there, which is the only way to aim at something standing outside the
-/// screen. It is also what makes the return to the source on commit mean
-/// anything: the caret has somewhere to come back from.
-///
-/// It stays where it is when the far end stands somewhere the caret may not —
-/// the same volume test caret navigation goes through, asked of the program
-/// and not of one scope.
-///
-/// A Tunnel's input reads as such an end and is not one. It hangs outside the
-/// scope it belongs to, at node-local `(0, 0, -1)`, which is what keeps it out
-/// of every shape — but the cell it hangs on is a cell of the scope around it
-/// and as much part of the program's volume as any other, so the caret follows
-/// the aim onto it like anywhere else. The same standing is what lets INSERT
-/// open a draft there rather than offer to build a node
-/// (`LayoutGraph::tunnel_input_at`).
+/// Put the caret on the draft's far end (so the camera follows), unless it lies outside
+/// the program's volume. A Tunnel's input cell counts as inside.
 fn follow_draft_target(state: &GraphState, pick: &mut PickState, draft: &EdgeDraft) {
     let Some(cell) = draft
         .target_anchor_id
@@ -11887,18 +9090,8 @@ fn follow_draft_target(state: &GraphState, pick: &mut PickState, draft: &EdgeDra
     }
 }
 
-/// Whether the caret is standing somewhere the draft put it.
-///
-/// The question `sync_prompt_seed` has to ask before it tears a caret draft
-/// down. A caret move used to be reason enough — the caret leaving a cell is
-/// what unmakes what was open on it — but the caret now travels *with* the
-/// draft, so its own steps would end it on the first one.
-///
-/// Either end counts. The far end is where the caret usually stands, and the
-/// anchor the draft began at is where it stands when the far end has no
-/// address to offer — or when there was nothing to aim at in the first place.
-/// Anywhere else is a move the draft did not make, which is a click somewhere
-/// else, which is the statement the teardown is for.
+/// Whether the caret stands on either end of the draft; anything else means the user
+/// moved it, which tears the draft down.
 fn draft_holds_caret(state: &GraphState, pick: &PickState, draft: &DraftState) -> bool {
     let Some(aimed) = draft.active.as_ref() else {
         return false;
@@ -11916,28 +9109,8 @@ fn draft_holds_caret(state: &GraphState, pick: &PickState, draft: &DraftState) -
         .is_some_and(|cells| cells.contains(&pick.selected_pos))
 }
 
-/// The next anchor in a direction: the nearest one whose way lies that way.
-///
-/// "That way" is a 90° cone about the axis, and a right angle is exactly what
-/// makes six keys reach everything. Each candidate is handed to the direction
-/// its offset leans furthest along — the axis whose component is the largest —
-/// so the six cones tile the whole of the space with no gap and nothing left
-/// out. A cone of any other angle would either overlap into ambiguity or leave
-/// the diagonals unreachable, and a diagonal is where half the graph is.
-///
-/// A candidate exactly on a boundary belongs to both cones it lies between,
-/// deliberately: it is equally that way and this way, and which key gets there
-/// first is then a question of distance rather than of a tie-break nobody
-/// could see.
-///
-/// Measured from the **current target**, not from the source. The far end is
-/// what moves, so a step is a step taken by it; measured from the anchor the
-/// draft began at, every direction would answer with the same nearest
-/// candidate over and over.
-///
-/// Integers throughout, so a tie is a tie in fact and not in floating point.
-/// There is no wrap — nothing that way is no move, which is the same answer the
-/// caret gives when it is walked against a face of its volume.
+/// The nearest anchor from the current target whose offset leans furthest along
+/// `direction` (90° cones that tile space; boundary cases belong to both). No wrap.
 fn step_draft_target(
     candidates: &[(model::anchor::Id, IVec3)],
     from: IVec3,
@@ -11947,37 +9120,23 @@ fn step_draft_target(
         .iter()
         .filter_map(|(id, cell)| {
             let delta = *cell - from;
-            // `direction` is a unit axis, so this is the offset's component
-            // along it — positive when the candidate lies the way the key
-            // points, and equal to that component's magnitude.
+            // The offset's component along the unit axis.
             let along = delta.dot(direction);
             if along <= 0 || along < delta.abs().max_element() {
                 return None;
             }
-            // Nearest outright, and the more aligned of two equally near ones.
-            // Both are wanted: a step should land on what is closest, and where
-            // two are as close the one straighter ahead is the one the key was
-            // pointing at.
+            // Nearest first, then the most aligned.
             let sideways = (delta - direction * along).length_squared();
             Some((delta.length_squared(), sideways, id))
         })
-        // `min_by_key` keeps the first of equal minima and `draft_candidates`
-        // hands the list over in address order, so two candidates as near and
-        // as straight ahead as each other resolve the same way every time
-        // rather than swapping places between frames.
+        // `min_by_key` keeps the first minimum and candidates come in address order, so ties
+        // are stable.
         .min_by_key(|(distance, sideways, _)| (*distance, *sideways))
         .map(|(_, _, id)| id.clone())
 }
 
-/// Direction of each key in layout coordinates, named by its vim letter — the
-/// arrows carry the same four names. Layout `+Y` renders downward and `+Z` runs
-/// Input-to-Output, so both are inverted relative to the pre-flip bindings — the
-/// keys still move the caret the same way on screen.
-///
-/// Out here rather than inside `handle_arrow_keys` because a draft edge is
-/// aimed with the same six directions. Which way is up must be one answer: two
-/// tables would let the caret and the draft disagree about it, and the user
-/// would be holding two keyboards.
+/// Direction of each key in layout coordinates, by vim letter (`+Y` renders downward, `+Z`
+/// runs Input to Output). Shared by the caret and draft aiming.
 fn caret_delta(dir: char, shift: bool) -> Option<IVec3> {
     match (dir, shift) {
         ('k', false) => Some(IVec3::new(-1, 0, 0)),
@@ -11990,13 +9149,8 @@ fn caret_delta(dir: char, shift: bool) -> Option<IVec3> {
     }
 }
 
-/// The vim letter a key stands for, whichever of its two names was struck.
-///
-/// `hjkl` is read from the character the layout produced rather than from the
-/// key's position, so the binding follows the letter on a Dvorak or a Neo
-/// keyboard instead of following QWERTY's geometry. The arrows fold onto the
-/// same four, which is what makes them the same four directions under two
-/// names rather than two sets of bindings.
+/// The vim letter a key stands for; `hjkl` by produced character (layout-aware), arrows
+/// folded onto the same four.
 fn nav_letter(key: &bevy::input::keyboard::Key) -> Option<char> {
     match key {
         bevy::input::keyboard::Key::ArrowUp => Some('k'),
@@ -12005,8 +9159,7 @@ fn nav_letter(key: &bevy::input::keyboard::Key) -> Option<char> {
         bevy::input::keyboard::Key::ArrowRight => Some('l'),
         bevy::input::keyboard::Key::Character(s) => {
             let mut chars = s.chars();
-            // Shift reports the uppercase character; the shifted meaning comes
-            // from the modifier, as it does for the arrows.
+            // Shift reports uppercase; the shifted meaning comes from the modifier.
             let c = chars.next()?.to_ascii_lowercase();
             (chars.next().is_none() && matches!(c, 'h' | 'j' | 'k' | 'l')).then_some(c)
         }
@@ -12014,14 +9167,8 @@ fn nav_letter(key: &bevy::input::keyboard::Key) -> Option<char> {
     }
 }
 
-/// Let go of an armed shove on every key that is not one of the six under
-/// `Ctrl` (see `ArmedShove`).
-///
-/// Those six are `handle_arrow_keys`' to answer, since only it knows whether
-/// the key is the same shove again. `Ctrl` and `Shift` on their own are not a
-/// keystroke in this sense: they are how the second press is made, and `Shift`
-/// is part of a shove along Y. `Alt` is, because it hands the six keys to the
-/// wiring.
+/// Let go of an armed shove on any key except the six under `Ctrl` (those are
+/// `handle_arrow_keys`') and bare `Ctrl`/`Shift`.
 fn disarm_shove(
     keys: Res<ButtonInput<KeyCode>>,
     mut key_events: MessageReader<KeyboardInput>,
@@ -12044,19 +9191,8 @@ fn disarm_shove(
     }
 }
 
-/// Caret navigation in NORMAL: the arrow keys and the vim letters `hjkl`,
-/// which are the same four directions under two names.
-///
-/// Whether the six keys may act here is `keymap::resolve`'s, as it is for
-/// every other system that reads the keyboard — so a direction the bar does
-/// not list is a direction the caret does not take, and `Ctrl` shoving a node
-/// rather than moving the caret is one row in the table rather than an `if`
-/// buried here.
-///
-/// *Which way* each key points stays `caret_delta`'s, and deliberately: the
-/// caret and a draft edge are aimed with the same six directions, and two
-/// tables would let them disagree about which way is up. The table says a key
-/// may move something; `caret_delta` says where to.
+/// Caret navigation in NORMAL: arrow keys and `hjkl`. Whether a key may act is
+/// `keymap::resolve`'s; which way it points is `caret_delta`'s.
 #[allow(clippy::too_many_arguments)]
 fn handle_arrow_keys(
     keys: Res<ButtonInput<KeyCode>>,
@@ -12072,28 +9208,14 @@ fn handle_arrow_keys(
     orbit: Res<camera::OrbitCamera>,
     mut notices: ResMut<Notices>,
 ) {
-    // INSERT mode freezes the caret: the keys belong to NORMAL and EVALUATE,
-    // and moving a node (Ctrl+key) is a NORMAL operation — the table refuses
-    // it in EVALUATE, where `Ctrl` steps the run. The letters are dropped
-    // along with the guard, so a key struck under it doesn't fire once it
-    // lifts.
-    //
-    // `keyboard_captured` covers the arrows here, not just the letters. It
-    // used to gate only `hjkl`, and the arrows — which come from `ButtonInput`
-    // rather than from the message — walked straight past it: typing in a
-    // field, Left and Right moved the text cursor *and* the caret, and the
-    // travelling caret pulled the panel out from under the typist.
+    // INSERT freezes the caret; a captured keyboard also blocks the arrows (they come from
+    // `ButtonInput`, not the message). Letters are drained so they don't fire later.
     if *mode == EditorMode::Insert || keyboard_captured(&text_inputs, &eval) {
         key_events.clear();
         return;
     }
-    // `Alt` takes the same six keys and means the wiring instead of the grid —
-    // `handle_edge_hop_keys` has them, and a step of one cell taken alongside
-    // a hop of a whole edge would be the caret answering two keys at once.
-    //
-    // No `clear()` on the way out, unlike the guard above: the messages are
-    // the other system's to read, and each `MessageReader` walks the stream on
-    // a cursor of its own.
+    // `Alt` gives the six keys to `handle_edge_hop_keys`. No `clear()`: each reader has its
+    // own cursor.
     if alt_held(&keys) {
         return;
     }
@@ -12102,9 +9224,7 @@ fn handle_arrow_keys(
         ctrl: keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight),
     };
 
-    // `hjkl` rides alongside the arrows, through the one fold `nav_letter`
-    // performs for the draft as well. Repeats are dropped so a held key steps
-    // once, the way `just_pressed` bounds the arrows.
+    // `hjkl` alongside the arrows via `nav_letter`; repeats dropped so a held key steps once.
     let letter = key_events
         .read()
         .filter(|ev| ev.state == bevy::input::ButtonState::Pressed && !ev.repeat)
@@ -12114,10 +9234,7 @@ fn handle_arrow_keys(
         })
         .map(|ev| ev.logical_key.clone());
 
-    // The arrows come from `ButtonInput`, which carries no key to hand the
-    // table — so the one the press stands for is named here. The table is
-    // asked about a key either way, because a binding that held for the letter
-    // and not for the arrow beside it would be two bindings wearing one row.
+    // Arrows carry no key for the table, so name the one the press stands for.
     let arrow = if keys.just_pressed(KeyCode::ArrowUp) {
         Some(bevy::input::keyboard::Key::ArrowUp)
     } else if keys.just_pressed(KeyCode::ArrowDown) {
@@ -12133,8 +9250,7 @@ fn handle_arrow_keys(
     let Some(struck) = arrow.or(letter) else {
         return;
     };
-    // `Alt` is off by the guard above, so the context is NORMAL's or
-    // EVALUATE's.
+    // `Alt` is off here, so the context is NORMAL's or EVALUATE's.
     let context = keymap::context(
         mode_now(*mode, &eval),
         modal_kind(&eval.phase),
@@ -12148,22 +9264,19 @@ fn handle_arrow_keys(
     let shoving = match keymap::resolve(&context, &struck, mods) {
         Some((keymap::Action::ShoveNode, _)) => true,
         Some((keymap::Action::CaretStep, _)) => false,
-        // Every other action in the table belongs to another system, and a key
-        // no row claims moves nothing.
+        // Other actions belong to other systems.
         _ => return,
     };
-    // A shove that was armed is answered by this key, whatever it does: the
-    // same shove forces it, anything else lets go of it.
+    // An armed shove is answered by this key: the same shove forces it, anything else
+    // lets go.
     let armed = pick.armed_shove.take();
     let Some(delta) = nav_letter(&struck).and_then(|dir| caret_delta(dir, mods.shift)) else {
         return;
     };
 
     if shoving {
-        // Move the node under the current selection (if any) and keep
-        // the selection anchored to it — the effective position may differ
-        // from `selected + delta` when the move jumped over a match.
-        // The node lives in whichever scope the caret addresses.
+        // Move the node under the caret and keep the caret on it; the effective position may
+        // differ from `selected + delta` when the move jumped over a match.
         let Some(scope) = state.scope_of_caret(&pick) else {
             return;
         };
@@ -12176,10 +9289,7 @@ fn handle_arrow_keys(
             let force = armed.as_ref() == Some(&shove);
             let (new_layout, effective_local, blocked) =
                 scope_graph.move_node_delta(node_id, delta, layout::Widening::Refused);
-            // A face of the volume took the shove away before any settle could.
-            // A shove is one step on one axis, so what came back is the layout
-            // as it stood: there is nothing to write and nothing to settle,
-            // only the reason to show.
+            // A volume face refused the shove before any settle; just show the reason.
             if let Some(reason) = blocked {
                 debug!("shove refused: blocked={reason:?}, forced={force}");
                 notices.push(blocked_notice(reason));
@@ -12190,17 +9300,8 @@ fn handle_arrow_keys(
             if let Some(target) = state.root_graph_mut().resolve_context_mut(&scope.path) {
                 *target = new_layout;
             }
-            // A move may not widen the scope, so a settle that could only finish
-            // by widening it puts the move back instead — `resettle_bounded` has
-            // the two ways that happens. Nor may it turn an edge backwards in Z,
-            // and that is put back the same way. Nothing else changes then: not
-            // the caret, not the scene, because nothing about the graph changed.
-            //
-            // Except that the last of the three is armed: the same key once
-            // more forces the shove, pushing the consumers back. Not after a
-            // forced one, which only fails where there is no room for them,
-            // and a second press would fail the same way — so that is what
-            // a notice says of it, as it says of the other two.
+            // A move may neither widen the scope nor turn an edge backwards; either puts it back.
+            // A Z-order refusal is armed so the same key forces it (unless already forced).
             match state.resettle_bounded(before, force) {
                 Ok(()) => {}
                 Err(Refusal::Flow) if !force => {
@@ -12216,16 +9317,12 @@ fn handle_arrow_keys(
                     return;
                 }
             }
-            // `move_node_delta` may report a different cell than
-            // `local + delta` when the move jumped a match footprint.
+            // May differ from `local + delta` when the move jumped a match footprint.
             pick.selected_pos = effective_local + scope_origin;
             rebuild.0 = true;
         }
     } else {
-        // Plain move: navigate the selection between grid crossings. The
-        // caret stays inside the graph volume — its faces are where the grid
-        // ends, and only an explicit action may push them outward — so a move
-        // against a face is simply no move at all.
+        // Plain move; a move against a volume face is no move.
         let target = state
             .root_graph()
             .clamp_to_volume(pick.selected_pos + delta);
@@ -12236,18 +9333,8 @@ fn handle_arrow_keys(
     }
 }
 
-/// The anchor the caret stands on and which of its rows, if it stands on one.
-///
-/// The row and not the anchor alone, because an anchor is a column — one cell
-/// per leaf of the type it carries (`layout::anchor_cells`) — so which cell
-/// the caret is on is which *type* it is on. Everything `Alt` does reads that:
-/// a hop lands on the row at the far end that admits this one.
-///
-/// Found by matching the caret's cell against the anchor's own list rather
-/// than by reading `CellRole`'s `leaf`. The two agree everywhere the second
-/// answers, and only the first answers for a Tunnel's input — which claims no
-/// cell of any shape and is resolved through `LayoutGraph::tunnel_input_at`
-/// instead.
+/// The anchor the caret stands on and which of its rows (one cell per leaf type).
+/// Matched against the anchor's cell list so a Tunnel's input is found too.
 fn anchor_row_at_caret(state: &GraphState, pick: &PickState) -> Option<(model::anchor::Id, usize)> {
     let anchor = anchor_at_caret(state, pick)?;
     let cells = state.root_graph().anchor_cells_of(&anchor)?;
@@ -12260,17 +9347,8 @@ fn anchor_row_at_caret(state: &GraphState, pick: &PickState) -> Option<(model::a
     ))
 }
 
-/// The rows an anchor draws, each paired with the row index it owns.
-///
-/// The renderer's own answer — `spawn_edge_strands` asks it of both ends of
-/// every edge — so that a hop lands where the strand it followed does. The
-/// fallback matters as much as the question: an input that constrains nothing,
-/// an Output's or a Match's or a TypeCast's, declares no type at all, and its
-/// rows are the rows of whatever is wired into it.
-///
-/// Nothing is narrowed by a run, because `Alt` is not offered during one. What
-/// a run leaves on an anchor is a row it took; the rows here are the rows the
-/// graph as written has.
+/// The rows an anchor draws, with the row index each owns (the renderer's answer, so a
+/// hop lands where its strand does). Never narrowed: `Alt` is not offered during a run.
 fn anchor_rows(
     flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
@@ -12285,8 +9363,7 @@ fn anchor_rows(
         .unwrap_or_default()
 }
 
-/// The leaf type one row of an anchor carries — the type a hop from that row
-/// follows.
+/// The leaf type one row of an anchor carries.
 fn row_leaf(
     flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
@@ -12302,19 +9379,8 @@ fn row_leaf(
         .map(|(_, leaf)| leaf)
 }
 
-/// Which row of `anchor` admits `leaf`, if any does.
-///
-/// The rule the ribbons are drawn by, read out of `spawn_edge_strands` so the
-/// caret and the strand cannot answer differently. Asked as subsumption rather
-/// than by kind because a row may be a literal: a `1` belongs on the `1` row
-/// of a `1|2` anchor and not merely on some Integer row.
-///
-/// `None` is what the ribbon draws as a gap: no row accepts the strand, so it
-/// stops short of the anchor and lands nowhere. The caret has to land somewhere
-/// all the same, and its callers take the first row then — a jump follows the
-/// caret's type where the far end has it; where it has not, the jump still
-/// happens, because refusing to move would leave the key doing nothing at
-/// exactly the moment the wiring is worth looking at.
+/// Which row of `anchor` admits `leaf` by subsumption, the rule the ribbons use.
+/// `None` where the ribbon draws a gap; callers then fall back to the first row.
 fn admitting_row(
     flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
@@ -12330,13 +9396,7 @@ fn admitting_row(
         .map(|(index, _)| index)
 }
 
-/// The same rule read backwards: which row of `from` is the one whose strand
-/// lands on row `row` of `to`.
-///
-/// Hopping against the flow — from an input back to whatever feeds it — needs
-/// the inverse of `admitting_row`, and takes it by asking the forward question
-/// of every row rather than by stating a second rule. There is one rule about
-/// which row meets which, and it is written down once.
+/// The inverse of `admitting_row`: which row of `from` lands on row `row` of `to`.
 fn row_landing_on(
     flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
@@ -12353,11 +9413,7 @@ fn row_landing_on(
         .map_or(0, |(index, _)| index)
 }
 
-/// Whether the scope an anchor stands in is one the grading has closed over.
-///
-/// A hop into a volume that is not drawn would put the caret where nothing can
-/// be looked at. The same question `draft_candidates` asks of every anchor it
-/// offers, asked here of one.
+/// Whether the anchor's scope is closed over by the grading.
 fn anchor_is_hidden(
     root: &layout::LayoutGraph,
     grading: &lod::Lod,
@@ -12368,21 +9424,8 @@ fn anchor_is_hidden(
         .is_none_or(|context| grading.hidden(&context))
 }
 
-/// Every anchor an edge reaches from `anchor`, with the cell it is addressed
-/// by, in address order.
-///
-/// One list whichever end the caret is standing at, but the two ends ask the
-/// table two different questions. An output may feed as many consumers as it
-/// likes, so its side is a walk of every entry whose source is this anchor, and
-/// the list is then the choice `Alt` offers. An input carries at most one
-/// incoming edge — the table is keyed by the arriving end, so there is nowhere
-/// for a second — and its side is a single lookup with nothing to choose.
-///
-/// Sorted for the reason `draft_candidates` is sorted, and the output side is
-/// why: it walks a hash map, and a choice that reshuffled on a tie would have
-/// the editor pointing at a different edge from one frame to the next while
-/// nothing moved. The anchor id closes the order for good, since the ends the
-/// walk yields are distinct keys.
+/// Every anchor an edge reaches from `anchor`, with its cell, in address order.
+/// An output may feed many consumers; an input has at most one incoming edge.
 fn hop_candidates(
     state: &GraphState,
     grading: &lod::Lod,
@@ -12411,13 +9454,7 @@ fn hop_candidates(
     out
 }
 
-/// Every anchor the caret could be put on, with the cell it is addressed by.
-///
-/// `draft_candidates` without the question of whether an edge may join them:
-/// moving to an anchor proposes nothing, so every anchor that is drawn is one
-/// the caret may stand on. What it is for is the caret that is standing on no
-/// anchor at all, where `Alt` has no wiring to follow and reaches for the
-/// nearest anchor that way instead.
+/// Every drawn anchor the caret could be put on, with its cell; used by `Alt` off-anchor.
 fn reachable_anchors(state: &GraphState, grading: &lod::Lod) -> Vec<(model::anchor::Id, IVec3)> {
     let root = state.root_graph();
     let mut out: Vec<(model::anchor::Id, IVec3)> = Vec::new();
@@ -12444,13 +9481,8 @@ fn reachable_anchors(state: &GraphState, grading: &lod::Lod) -> Vec<(model::anch
     out
 }
 
-/// Put the caret on one row of an anchor.
-///
-/// It stays where it is when that cell lies outside the volume the caret may
-/// walk — the same test every other caret move goes through, and the same
-/// answer: a move against a face is no move at all. A row the anchor does not
-/// have falls back to its first, which is the type rule giving up rather than
-/// the hop.
+/// Put the caret on one row of an anchor (first row if missing); no move outside the
+/// caret's volume.
 fn land_caret_on(
     state: &GraphState,
     pick: &mut PickState,
@@ -12473,12 +9505,8 @@ fn land_caret_on(
     }
 }
 
-/// The candidate a fresh grip opens on.
-///
-/// The first whose far end carries the caret's own type, and the first
-/// outright where none does. "First" is the address order `hop_candidates`
-/// hands the list over in, so the edge `Alt` points at the moment it is
-/// pressed is the same edge every time.
+/// The candidate a fresh grip opens on: the first whose far end carries the caret's type,
+/// else the first.
 fn default_hop_target(
     flat_graph: &model::expr_graph::ExprGraph,
     function_declarations: &std::collections::HashMap<
@@ -12501,12 +9529,8 @@ fn default_hop_target(
         .map(|(id, _)| id.clone())
 }
 
-/// The candidate one step on from `current`, wrapping round the end.
-///
-/// What is left when the cone `step_draft_target` casts finds nothing that
-/// way. Two consumers standing at the same X and the same Y differ only in
-/// depth, and no key aims at depth while `Alt` is held — `h` and `l` are the
-/// hop itself. Without a wrap they would be a choice that cannot be made.
+/// The candidate one step on from `current`, wrapping; for consumers that differ only
+/// in depth.
 fn wrap_hop_target(
     candidates: &[(model::anchor::Id, IVec3)],
     current: Option<&model::anchor::Id>,
@@ -12527,33 +9551,10 @@ fn wrap_hop_target(
     candidates.get(next).map(|(id, _)| id.clone())
 }
 
-/// Walking the wiring: `Alt` and the six nav keys move the caret along the
-/// edges the graph holds, rather than across the cells it occupies.
-///
-/// Held alone, `Alt` says which edge the next key would take — the strand it
-/// would run along wears the caret's white on the blink (`paint_edge_hop`).
-/// That is the whole of what holding it does: nothing is proposed, nothing is
-/// committed, and letting go leaves the graph exactly as it was.
-///
-/// The directions are the ones every other part of the editor uses, out of the
-/// one table (`caret_delta`, `nav_letter`), but what they mean here is the
-/// wiring and not the grid:
-///
-/// * `h`/`l` hop. Against the flow, `h` leaves an input for whatever feeds it
-///   and leaves an output for its own node's input; along the flow, `l` is the
-///   mirror of that. So the two keys read the same way they always did — back
-///   toward the Inputs, on toward the Output — while the step they take is a
-///   whole edge or a whole node instead of a cell.
-/// * `k`/`j` at an input step between the inputs of one call, which stand in a
-///   row along +X: exactly the axis those two keys already move on.
-/// * `k`/`j` at an output, with or without `Shift`, change *which* edge is
-///   pointed at. An output may feed many consumers and an input is fed by at
-///   most one, so the choice exists at exactly one of the two ends and the two
-///   meanings never meet.
-///
-/// A caret standing on no anchor has no wiring to follow, and there `Alt`
-/// reaches for the nearest anchor the key points at — the same 90° cone
-/// `step_draft_target` casts for a draft, over every anchor that is drawn.
+/// Walking the wiring: `Alt` + the nav keys move the caret along edges rather than cells.
+/// Held alone, `Alt` highlights the edge the next key would take; nothing is changed.
+/// `h`/`l` hop against/along the flow, `k`/`j` step between a call's inputs or pick
+/// among an output's edges. Off any anchor, `Alt` reaches for the nearest one.
 #[allow(clippy::too_many_arguments)]
 fn handle_edge_hop_keys(
     keys: Res<ButtonInput<KeyCode>>,
@@ -12570,11 +9571,7 @@ fn handle_edge_hop_keys(
     draft: Res<DraftState>,
     orbit: Res<camera::OrbitCamera>,
 ) {
-    // The gates the caret's own keys go through, and the key itself. INSERT
-    // owns the keyboard, a modal or a focused field owns the letters — and the
-    // grip goes with any of them, so nothing is left lit on a picture the user
-    // has moved on from. A run is not a gate any more: following an edge
-    // changes nothing, and following the data is what a run is looked at for.
+    // INSERT, a modal or a focused field each release the grip.
     let held = alt_held(&keys);
     if !held || *mode != EditorMode::Normal || keyboard_captured(&text_inputs, &eval) {
         if hop.from.is_some() {
@@ -12585,14 +9582,8 @@ fn handle_edge_hop_keys(
     }
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
 
-    // Read before anything is worked out, so the messages are drained on every
-    // frame the guard above let through — a message survives two updates, and
-    // one left standing would fire against a graph that has moved on.
-    //
-    // Repeats dropped so a held key steps once, the way `just_pressed` bounds
-    // the arrows — and the arrows alongside the letters, since `Alt` plus a
-    // letter reports a different character on some layouts while an arrow is
-    // an arrow everywhere.
+    // Drained every frame the guard lets through. Repeats dropped; arrows too, since `Alt`
+    // plus a letter may report a different character.
     let letter = key_events
         .read()
         .filter(|ev| ev.state == bevy::input::ButtonState::Pressed && !ev.repeat)
@@ -12612,14 +9603,8 @@ fn handle_edge_hop_keys(
     } else {
         None
     };
-    // The table decides whether the keyboard is the wiring's right now, and no
-    // more than that: which of the six a hop then follows, and to where, is
-    // worked out below from the anchor and its rows, and cannot be said in a
-    // row of a table. So every `Alt` row answers every direction, and what
-    // this gate really refuses is a key no row claims at all.
-    //
-    // `None` is also the ordinary case — `Alt` held with nothing struck — and
-    // the reach below reads it as the request for a preview that it is.
+    // The table only decides whether the keyboard is the wiring's; the hop is worked out
+    // below. `None` (no key struck) is a preview request.
     let direction = arrow.or(letter).and_then(|struck| {
         let context = keymap::context(
             mode_now(*mode, &eval),
@@ -12641,19 +9626,13 @@ fn handle_edge_hop_keys(
     });
 
     let here = anchor_row_at_caret(&state, &pick);
-    // Which anchor is being reached from is the caret's answer and nothing
-    // else's, so the grip is re-taken the moment the caret comes to rest
-    // somewhere else — including after a hop of its own. Only `to` is allowed
-    // to be something the user chose, which is why it is the one field a step
-    // between candidates writes.
+    // The grip is re-taken whenever the caret comes to rest elsewhere; only `to` is a choice.
     let (anchor, row) = match &here {
         Some((anchor, row)) => (Some(anchor.clone()), *row),
         None => (None, 0),
     };
     let regrip = hop.from != anchor || hop.row != row;
-    // A frame in which the caret has not moved and no key was struck has
-    // nothing to decide. The grip already says what is lit, and it says it
-    // until one of those two things happens.
+    // Nothing moved and no key struck: the grip stands.
     if !regrip && direction.is_none() {
         return;
     }
@@ -12690,9 +9669,7 @@ fn handle_edge_hop_keys(
         return;
     };
 
-    // Nothing under the caret to follow: reach for the nearest anchor the key
-    // points at. All six directions here, because there is no flow to be along
-    // or against — only a graph to get back into.
+    // Not on an anchor: reach for the nearest one the key points at.
     let Some((anchor, row)) = here else {
         let Some(delta) = caret_delta(direction, shift) else {
             return;
@@ -12711,11 +9688,8 @@ fn handle_edge_hop_keys(
     let leaf = row_leaf(&flat_graph, function_declarations, &anchor, row);
 
     match direction {
-        // Along the wiring. Which of the two a key means depends on which end
-        // of a node the caret is at: from an output, going on means crossing
-        // an edge and going back means the node's own input; from an input it
-        // is the other way round. `Shift` names the Y axis everywhere else and
-        // names nothing here, so it is refused rather than ignored.
+        // `h`/`l` along the wiring; their meaning depends on which end of the node the caret is
+        // at. `Shift` is refused.
         'h' | 'l' if !shift => {
             let onward = direction == 'l';
             if onward == is_output {
@@ -12732,16 +9706,12 @@ fn handle_edge_hop_keys(
                     )
                     .unwrap_or(0)
                 } else {
-                    // Back along the strand: which row of the producer is the
-                    // one that lands here.
+                    // Back along the strand: the producer row that lands here.
                     row_landing_on(&flat_graph, function_declarations, &target, &anchor, row)
                 };
                 land_caret_on(&state, &mut pick, &mut rebuild, &target, landing);
             } else {
-                // Through the node, to its anchor at the other end. A call has
-                // several inputs and only one output, so only the way in has a
-                // choice to make — and it is made by type, the way every other
-                // choice under `Alt` is.
+                // Through the node to its anchor at the other end; the input is chosen by type.
                 let Some(node_id) = flat_graph.anchor_to_node.get(&anchor) else {
                     return;
                 };
@@ -12782,9 +9752,7 @@ fn handle_edge_hop_keys(
         // Across the wiring, at whichever end has something to go across.
         'k' | 'j' => {
             if is_output {
-                // Which edge of the several leaving here is pointed at. The
-                // caret does not move: what changes is the promise about where
-                // it would go, and the strand wearing white says so.
+                // Which of the edges leaving here is pointed at; the caret does not move.
                 let candidates = hop_candidates(&state, &grading, &anchor, true);
                 if candidates.len() < 2 {
                     return;
@@ -12802,8 +9770,7 @@ fn handle_edge_hop_keys(
                     hop.to = stepped;
                 }
             } else if !shift {
-                // Between the inputs of one call, which stand in a row along
-                // +X in the order the function declares its parameters.
+                // Between the inputs of one call, along +X in parameter order.
                 let Some(node_id) = flat_graph.anchor_to_node.get(&anchor) else {
                     return;
                 };
@@ -12837,26 +9804,8 @@ fn handle_edge_hop_keys(
     }
 }
 
-/// Mark the anchor the pointer is on, for `drag_start_system` to open a draft
-/// from.
-///
-/// Read straight off the cell pick, where it used to be a separate search for
-/// the nearest anchor within 25 screen pixels. The grey caret is what forced
-/// the change: while nothing marked the hovered anchor, a press drafting from
-/// an anchor one cell over was a disagreement nobody could see. Now the outline
-/// stands on a cell, and a press has to mean that cell or the editor is
-/// breaking a promise it just made on screen.
-///
-/// Exactness costs less reach here than it sounds. An anchor owns whole cells —
-/// `anchor_cells_of` answers with a column, one cell per type row — and
-/// `MIN_CELL_PIXELS` bounds how small a cell gets in the bound camera. Where a
-/// cell really is too small to aim at, the wheel is the way in, and it is a
-/// better way than whichever anchor happened to project nearest.
-///
-/// Two patches go with the old method. The `over_ui` guard is gone because the
-/// picker holds that gate now, in one place; and so is the behind-the-camera
-/// dot test, which existed only because an orthographic projection still
-/// projects a point standing behind the viewer. A ray walk has no such case.
+/// Mark the anchor the pointer is on, read straight off the cell pick, for
+/// `drag_start_system` to open a draft from.
 fn anchor_hover_system(
     mut commands: Commands,
     pick: Res<PickState>,
@@ -12878,54 +9827,10 @@ fn anchor_hover_system(
     }
 }
 
-/// Whether an edge may be offered between these two anchors at all — every
-/// refusal the editor has, asked in one place.
-///
-/// Six questions and they are not interchangeable. The first three are about
-/// this pair: an anchor is not its own counterpart, a producer only meets a
-/// consumer, and the two ends must belong to two nodes. The last three are about
-/// the program's shape and speak of producer → consumer — so the pair is turned
-/// into that direction before they are asked. `connection_allowed` is the
-/// fourth. Left the other way round, a draft begun at a Tunnel's input and
-/// aimed at an Input would read as a connection *out* of a branch and be
-/// refused.
-///
-/// The fifth is the cycle: an edge whose producer already needs its consumer
-/// (`ExprGraph::closes_cycle`). `LayoutGraph::plus_edge` refuses it at the door
-/// whatever is asked here; it is asked here as well so that it is never
-/// *offered* — a refusal the user sees as an anchor that does not light up,
-/// rather than as a press that does nothing. `flat` is the root's flattened
-/// graph, handed in rather than built here because the pointer asks this of
-/// every anchor on screen, every frame, and the flattening is the same for all
-/// of them.
-///
-/// The sixth is the Z order, for the same reason and with the same door behind
-/// it: an edge whose consumer does not stand behind its producer
-/// (`LayoutGraph::edge_runs_forward`) would draw an evaluation order the
-/// program does not have. Not offering it is the whole of the feedback for
-/// now — the user moves the consumer back, and the anchor lights up.
-///
-/// The third is the one that is easy to leave out, because the kinds it catches
-/// are the ones that have both an input and an output: a TypeCast, a Match, a
-/// FunctionCall. Wiring such a node's output back onto its own input is a cycle
-/// of length one — `infer::anchor_type_guarded` meets it as `Pending` and no
-/// run ever gets a value out of it — but it is refused for the plainer reason
-/// that it is never what was meant. The two anchors of a node are its two ends;
-/// they are where a value arrives and where it leaves, not two places to join
-/// to each other. A Tunnel is caught by the scope rule anyway, since its input
-/// may only be fed from one scope out.
-///
-/// A pair that is **already joined** is deliberately not refused here. That
-/// question belongs to the commit, which is where `anchors_already_connected`
-/// says what it is for — whether there is anything to do. Asked here it would
-/// take the standing edge out of the candidate list, and then an input opened
-/// on the edge it already carries could be stepped away from but never stepped
-/// back to. What the picture does about it is `spawn_graph_nodes`'s: the draft
-/// stands in for the edge it duplicates rather than being drawn on top of it.
-///
-/// One function because both hands use it: the pointer asks it of every anchor
-/// on screen, the caret of every anchor in the program, and the commit asks it
-/// again — a rebuild can sit between the aim and the press.
+/// Whether an edge may be offered between these two anchors: not itself, output meets
+/// input, two different nodes, scope rule (`connection_allowed`), no cycle, consumer
+/// behind producer in Z. Already-joined pairs are allowed (the commit treats them as a
+/// no-op). `flat` is the root's flattened graph.
 fn connection_offered(
     root: &layout::LayoutGraph,
     flat: &model::expr_graph::ExprGraph,
@@ -12939,8 +9844,7 @@ fn connection_offered(
     }
     let node_of = |anchor: &model::anchor::Id| root.try_layout_anchor(anchor).map(|a| a.node_id);
     let (Some(source_node), Some(target_node)) = (node_of(source), node_of(target)) else {
-        // An anchor no layout holds is an anchor nothing can be drawn to, which
-        // `connection_allowed` would answer the same way a step later.
+        // An anchor no layout holds cannot be drawn to.
         return false;
     };
     if source_node == target_node {
@@ -12956,14 +9860,7 @@ fn connection_offered(
         && root.edge_runs_forward(from, to)
 }
 
-/// Every anchor a draft from `source` may reach, with the cell each stands on.
-///
-/// Walked from the model rather than from the spawned entities, because the
-/// caret aims at addresses and an address is a fact about the layout, not about
-/// what happens to be on screen. What *is* taken from the screen is the bound:
-/// a scope the level of detail has closed over draws none of its anchors
-/// (`spawn_graph_nodes` skips it whole), and an anchor that is not drawn is not
-/// something to aim at — a draft would land on it invisibly.
+/// Every drawn anchor a draft from `source` may reach, with the cell each stands on.
 fn draft_candidates(
     state: &GraphState,
     grading: &lod::Lod,
@@ -12996,21 +9893,12 @@ fn draft_candidates(
             out.push((anchor_id, cell));
         }
     }
-    // Ordered by address so the nearest-candidate answers below are the same
-    // from one frame to the next: `walk_all` reads out of hash maps, and a
-    // proposal that reshuffled on a tie would flicker between two anchors
-    // while nothing moved.
+    // Ordered by address so ties resolve the same way every frame.
     out.sort_by(|(a_id, a), (b_id, b)| (a.x, a.y, a.z, a_id).cmp(&(b.x, b.y, b.z, b_id)));
     out
 }
 
-/// The grading the scene was last drawn with, so the candidate walk and the
-/// spawn pass agree about which scopes exist.
-///
-/// Both read it from the caret and the clipping flag, and they have to read the
-/// same answer — an anchor the walk offers but the pass does not draw would be
-/// a target that cannot be seen. The label pass asks the same, for the same
-/// reason, so this is the one place a `Lod` is built.
+/// The grading the scene was last drawn with; the one place a `Lod` is built.
 fn caret_grading(state: &GraphState, pick: &PickState, clipping: &lod::Clipping) -> lod::Lod {
     lod::Lod::new(
         graded_caret_path(state, pick),
@@ -13019,18 +9907,8 @@ fn caret_grading(state: &GraphState, pick: &PickState, clipping: &lod::Clipping)
     )
 }
 
-/// The volume the grading measures from: the caret's scope, and inside it the
-/// Match whose envelope the caret stands in, if it stands in one.
-///
-/// A Match is drawn as a volume and counted as a wall (`lod::Lod`), so stepping
-/// into its envelope — onto its input band, a pattern, the rows between two
-/// arms — is stepping into a volume, and the picture has to say so then and
-/// not only one wall later, on entering an arm. The scope path alone could not:
-/// the cells of an envelope that no arm holds are the scope's own, so it names
-/// the scope around the Match there.
-///
-/// Only the grading reads this. What the caret *addresses* is still the scope's
-/// cell (`GraphState::scope_of_caret`), and so are its grid lines and outline.
+/// The volume the grading measures from: the caret's scope, extended by the Match whose
+/// envelope the caret stands in. Only the grading reads this.
 fn graded_caret_path(state: &GraphState, pick: &PickState) -> Option<Vec<model::node::Id>> {
     let scope = state.scope_of_caret(pick)?;
     let mut path = scope.path;
@@ -13044,8 +9922,7 @@ fn graded_caret_path(state: &GraphState, pick: &PickState) -> Option<Vec<model::
     Some(path)
 }
 
-/// Make the edge the draft stands for. Returns whether the graph changed, so
-/// the caller knows whether to flag a rebuild. See `connect_anchors`.
+/// Make the edge the draft stands for. Returns whether the graph changed.
 fn commit_draft(state: &mut GraphState, draft: &EdgeDraft) -> bool {
     let Some(target_id) = draft.target_anchor_id.clone() else {
         return false;
@@ -13058,21 +9935,8 @@ fn commit_draft(state: &mut GraphState, draft: &EdgeDraft) -> bool {
     )
 }
 
-/// Join `source` to `target`, the two ends in either order. Returns whether the
-/// graph changed.
-///
-/// The one door, for the pointer, the caret and the examples alike — and the
-/// door is what makes the stored direction true. Edges are always recorded
-/// output → input: `edge::EdgeCurve::from_endpoints` derives its tangents from
-/// that direction and the renderer stacks the leaves by source and target. The
-/// edge table is keyed by the arriving end but cannot check which end that is,
-/// both being an `anchor::Id`, so the orientation below is the whole of what
-/// keeps it.
-///
-/// Every condition is asked again here even though nothing is offered that
-/// would fail them. A rebuild can land between the aim and the press, and a
-/// self-edge collapses the curve into a loop at one anchor — an invariant worth
-/// nailing down at the door rather than trusting the way in.
+/// Join `source` to `target`, in either order; returns whether the graph changed.
+/// The one place that orients edges output → input, and re-checks every condition.
 fn connect_anchors(
     state: &mut GraphState,
     source: &model::anchor::Id,
@@ -13093,24 +9957,17 @@ fn connect_anchors(
     ) {
         return false;
     }
-    // Turned into the direction edges are stored before anything is asked about
-    // it. `connection_offered` above has already refused a pair of two outputs
-    // or two inputs, so exactly one of these two is the producer.
+    // Orient as stored; exactly one of the two is the producer.
     let (from, to) = if source_is_output {
         (source.clone(), target_id)
     } else {
         (target_id, source.clone())
     };
-    // Nothing to do, and saying so is the point: an input opened on the edge it
-    // already carries proposes that edge back, and confirming it must leave the
-    // graph exactly as it was. Dropping the edge and putting the identical one
-    // back would re-settle the layout and flicker the whole scene in exchange
-    // for nothing.
+    // Already joined: a no-op, so nothing re-settles.
     if anchors_already_connected(state.root_graph(), &from, &to) {
         return false;
     }
-    // Asked again by the door itself, which is the one that holds: the check
-    // above only keeps the refusal from being offered.
+    // `plus_edge` enforces the rules itself.
     let Some(updated) = state.root_graph().plus_edge(from, to) else {
         return false;
     };
@@ -13120,13 +9977,8 @@ fn connect_anchors(
     true
 }
 
-/// Whether the cursor's ray passes through one of the cells the draft began on.
-///
-/// A slab test in layout space rather than a radius in pixels, because the
-/// question is about a cell and a cell is a thing in the world. Everything goes
-/// through `render::world_to_layout` for the reason `pick_cells` gives: only
-/// that conversion knows `LAYOUT_SCALE` negates Y and Z, and doing the division
-/// by hand here would mirror the test against the picture.
+/// Whether the ray passes through one of the cells the draft began on (slab test in
+/// layout space).
 fn ray_meets_cells(ray: &bevy::math::Ray3d, cells: &[IVec3]) -> bool {
     cells.iter().any(|cell| ray_meets_cell(ray, *cell))
 }
@@ -13143,27 +9995,14 @@ fn ray_meets_cell(ray: &bevy::math::Ray3d, cell: IVec3) -> bool {
     .is_some_and(|(near, far)| far >= near.max(0.0))
 }
 
-/// How many cells one ray may be walked through before the walk gives up.
-///
-/// Not a budget — a graph that deep is not a thing — but a backstop. A
-/// direction that degenerates under the projection would otherwise step
-/// forever, and a hung frame is a worse answer than a short list.
+/// Backstop against a degenerate direction stepping forever.
 const MAX_WALK_STEPS: usize = 512;
 
-/// Every cell the ray crosses between `t0` and `t1`, front to back, each with
-/// the parameter it is entered at. Layout space throughout, where a cell is the
-/// unit box standing at its own address.
-///
-/// Amanatides–Woo, and not a raycast against the meshes, for a reason that is
-/// about the feature and not about speed: the cells that matter most here are
-/// the ones nothing was drawn in. An empty cell has no triangle to be hit, and
-/// it is exactly what the wheel steps through. That the walk is also cheaper —
-/// a step per cell crossed rather than a test per object in the scene — is a
-/// convenience on top.
+/// Every cell the ray crosses between `t0` and `t1`, front to back, with its entry
+/// parameter (Amanatides–Woo in layout space; empty cells included).
 fn ray_cell_walk(origin: Vec3, direction: Vec3, t0: f32, t1: f32) -> Vec<(f32, IVec3)> {
     let mut out = Vec::new();
-    // Nudged past the face, or the first `floor` lands on whichever side of the
-    // boundary the rounding happens to fall.
+    // Nudge past the face so the first `floor` is unambiguous.
     let entry = origin + direction * (t0 + 1e-4);
     let mut cell = entry.floor().as_ivec3();
 
@@ -13210,31 +10049,19 @@ fn ray_cell_walk(origin: Vec3, direction: Vec3, t0: f32, t1: f32) -> Vec<(f32, I
     out
 }
 
-/// Where the ray meets the bounding planes a volume actually draws, as the cell
-/// each tile addresses.
-///
-/// Analytic, and not read off the face the walk enters a cell by. The two agree
-/// where the ray *enters* a cell through the surface, and part where it leaves
-/// through one — looking down on a floor from above, the ray crosses it on its
-/// way out of the last row, which the walk has long since entered from
-/// somewhere else. Asking the plane directly has no such case, and the planes
-/// are drawn double-sided (`cull_mode = None`), so meeting one from either
-/// side is a hit either way.
-///
-/// The four formulas mirror `spawn_volume_surfaces` exactly: each plane is a
-/// face of a boundary cell, and the cell it addresses is the one standing on
-/// it.
+/// Where the ray meets the bounding planes a volume draws, as the cell each tile addresses.
+/// Analytic rather than from the walk, which reaches a floor cell before its plane;
+/// mirrors `spawn_volume_surfaces`.
 fn ray_surface_hits(origin: Vec3, direction: Vec3, volume: &PickVolume) -> Vec<IVec3> {
     let mut out = Vec::new();
-    // The volume spans [min, max+1] as a solid; a tile's two free coordinates
-    // have to land inside that.
+    // The volume spans [min, max+1]; a tile's free coordinates must land inside.
     let lo = volume.min.as_vec3();
     let hi = volume.max.as_vec3() + Vec3::ONE;
     // A hit exactly on the far edge floors to one past the last cell.
     let clamp_cell = |v: f32, min: i32, max: i32| (v.floor() as i32).clamp(min, max);
 
-    // (axis the plane is pinned on, its coordinate, the cell coordinate on that
-    // axis) — floor, back wall, near Z face, far Z face.
+    // (pinned axis, its coordinate, the cell coordinate on that axis): floor, back wall,
+    // near Z face, far Z face.
     let planes = [
         (1usize, (volume.max.y + 1) as f32, volume.max.y),
         (0usize, volume.min.x as f32, volume.min.x),
@@ -13271,13 +10098,8 @@ fn ray_surface_hits(origin: Vec3, direction: Vec3, volume: &PickVolume) -> Vec<I
     out
 }
 
-/// The span of ray parameters over which the ray is inside the box, in layout
-/// space. `None` where it never is.
-///
-/// Both ends may come back negative. Clamping to the half-line in front of the
-/// origin is left to the caller because the two callers want different things:
-/// a draft asks whether a cell is on the ray at all, and the walk asks where to
-/// start stepping.
+/// The ray-parameter span inside the box, in layout space; `None` if it never is.
+/// Both ends may be negative; callers clamp.
 fn ray_box_span(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<(f32, f32)> {
     let mut near = f32::NEG_INFINITY;
     let mut far = f32::INFINITY;
@@ -13285,8 +10107,7 @@ fn ray_box_span(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<(
         let o = origin[axis];
         let d = direction[axis];
         if d.abs() < 1e-6 {
-            // Parallel to this pair of faces: either always between them or
-            // never, and no `t` to be had either way.
+            // Parallel to this pair of faces: always between them or never.
             if o < min[axis] || o > max[axis] {
                 return None;
             }
@@ -13303,20 +10124,8 @@ fn ray_box_span(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<(
     Some((near, far))
 }
 
-/// A press on an anchor opens a draft there.
-///
-/// It overrules a draft the caret was aiming, and takes the editor out of
-/// INSERT with it. Pointing at something is a statement about where the work
-/// is, and two drafts at once would be two answers to one question — the same
-/// reason `sync_prompt_seed` unmakes a node the caret walked away from.
-///
-/// No `PendingNode` can be caught up in that: a cell that opens a draft is an
-/// anchor of a node that already stands, and an unfinished node keeps the caret
-/// on the property cell it owes, never on an anchor.
-///
-/// A modal is guarded against as well as a run. `anchor_hover_system` only
-/// knows about `Button`s, and a modal's backdrop is not one — without this an
-/// anchor projecting behind an open dialog would start a drag through it.
+/// A press on an anchor opens a draft there, overruling a caret draft and leaving INSERT.
+/// Guarded against modals too, whose backdrop is not a `Button`.
 fn drag_start_system(
     mouse: Res<ButtonInput<MouseButton>>,
     hovered: Query<&EAnchor, With<AnchorHovered>>,
@@ -13337,10 +10146,7 @@ fn drag_start_system(
         return;
     };
     let anchor_id = anchor.id();
-    // No cells, no draft. Every anchor the layout knows has them — including a
-    // Tunnel's input, which is given the address it is drawn at — so this is
-    // the anchor of a node that is not laid out at all, and nothing can be
-    // aimed from there.
+    // Only an anchor of a node not laid out at all has no cells.
     let Some(source_cells) = state.root_graph().anchor_cells_of(&anchor_id) else {
         return;
     };
@@ -13357,15 +10163,7 @@ fn drag_start_system(
     rebuild.0 = true;
 }
 
-/// Aim the pointer's draft: at every moment it stands on the nearest anchor it
-/// could reach, and nothing hangs off the cursor.
-///
-/// Nearest *on screen*, because the pointer is a thing on the screen — the
-/// cursor names a direction into the scene and not a depth, so a distance in
-/// the world would have the draft jumping to whatever happened to lie along the
-/// ray. Without a radius, for the same reason the line no longer follows the
-/// cursor: the draft is always proposing something, and the one case where it
-/// proposes nothing is that there is nothing to propose.
+/// Aim the pointer's draft at the nearest reachable anchor on screen, with no radius.
 fn drag_update_system(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform)>,
@@ -13401,11 +10199,8 @@ fn drag_update_system(
         return;
     };
 
-    // Nothing is proposed while the cursor is still over the anchor the draft
-    // began on. That is one rule doing two jobs: snapping starts when the
-    // pointer leaves the cell, and a release back inside it aims at nothing and
-    // therefore makes nothing. Asked fresh each frame rather than latched, so
-    // coming back is as much a way out as never having left.
+    // Nothing is proposed while the ray still meets the source cells, so a release there
+    // makes nothing.
     if ray_meets_cells(&ray, &info.source_cells) {
         if info.target_anchor_id.take().is_some() {
             rebuild.0 = true;
@@ -13430,9 +10225,7 @@ fn drag_update_system(
         if !offered.contains(&anchor_id) {
             continue;
         }
-        // Same reason as in `update_world_labels`: under the orthographic
-        // projection a point behind the camera still projects, so it would
-        // otherwise become a target.
+        // Under the orthographic projection a point behind the camera still projects.
         if cam_tf
             .forward()
             .dot(global_tf.translation() - cam_tf.translation())
@@ -13450,27 +10243,15 @@ fn drag_update_system(
     }
 
     let target = closest.map(|(id, _)| id);
-    // Only a change is a rebuild. The cursor moves every frame and the anchor
-    // it is nearest to does not, and redrawing the scene for a proposal that
-    // has not moved would cost the frame the draft was meant to make legible.
+    // Rebuild only when the target changes.
     if target != info.target_anchor_id {
         info.target_anchor_id = target;
         rebuild.0 = true;
     }
 }
 
-/// True if this edge already stands.
-///
-/// Not what keeps a pair from being doubled — the edge table holds one source
-/// per input, so a second edge onto one is not a thing that can exist. What
-/// this answers is whether there is anything *to do*: re-drafting a connection
-/// that already stands would drop it and put the identical one back, and a
-/// rebuild for that is a flicker in exchange for nothing.
-///
-/// Takes the pair already turned into the direction edges are stored, so one
-/// lookup settles it. The caller has that direction to hand — `commit_draft`
-/// works it out from `source_is_output` — and asking the other way round would
-/// be asking after an edge that cannot have been recorded.
+/// True if this edge (already in stored direction) already stands; reconnecting it
+/// would be a no-op.
 fn anchors_already_connected(
     layout_graph: &layout::LayoutGraph,
     from: &model::anchor::Id,
@@ -13479,28 +10260,8 @@ fn anchors_already_connected(
     layout_graph.graph.incoming_edge.get(to) == Some(from)
 }
 
-/// Whether an edge may join these two anchors at all.
-///
-/// A value enters a sub-graph through a Tunnel or it does not enter. Within
-/// one scope everything is as it was — that is the ordinary case and this says
-/// nothing about it — but the moment the two ends sit in different scopes,
-/// exactly one shape is admitted: an output of the immediately enclosing graph
-/// reaching the **input** of a Tunnel one level in.
-///
-/// Everything else that crosses a boundary is refused, and the refusals are
-/// the point rather than a side effect:
-///
-/// - onto an ordinary node of a branch, which is the hole this closes: a value
-///   could be wired straight onto whatever wanted it, and nothing in the
-///   branch recorded that it came from outside.
-/// - out of a branch into the enclosing graph. A branch's result leaves
-///   through its `Output` and the owning Match's output; an edge doing it too
-///   would be a second way out that no arm accounts for.
-/// - from inside a branch into that branch's own Tunnel — a value entering
-///   from where it already is.
-/// - past a level. A Tunnel is reachable from its parent, not from its
-///   grandparent: a value that skipped a scope would cross that scope's
-///   volume without appearing anywhere in it.
+/// Whether an edge may join these two anchors. Within one scope anything goes; across
+/// scopes only an output of the immediately enclosing graph into a Tunnel's input.
 fn connection_allowed(
     root: &layout::LayoutGraph,
     source: &model::anchor::Id,
@@ -13517,10 +10278,7 @@ fn connection_allowed(
         return false;
     };
 
-    // Asked of the target first, because it is the target that decides which
-    // of the two rules applies. A Tunnel's *input* is the only anchor in the
-    // program with its own — its output faces the branch like any other
-    // producer and is wired to from inside, as normal.
+    // The target decides which rule applies; only a Tunnel's input has its own.
     let target_is_tunnel_input = matches!(
         root.find_node_graph(&target_node_id)
             .and_then(|g| g.graph.nodes.get(&target_node_id)),
@@ -13528,28 +10286,17 @@ fn connection_allowed(
     );
 
     if target_is_tunnel_input {
-        // Fed from exactly one scope out, and from nowhere else — not from
-        // further out, which would skip a scope, and not from the branch it
-        // opens into, which would be a value entering from where it already
-        // is. Note this is the *only* way in, so the same-scope case below
-        // must not be allowed to answer for it first.
+        // Exactly one scope out. This is the only way in, so it must answer before the
+        // same-scope case.
         return target_path.len() == source_path.len() + 1
             && target_path[..source_path.len()] == source_path[..];
     }
 
-    // Everything else stays where it is. This is the ordinary case and the
-    // whole of the old behaviour; what has changed is that it is now the
-    // *only* other case.
     source_path == target_path
 }
 
-/// End the pointer's draft: the release makes the edge, and the right button
-/// takes the draft away.
-///
-/// A release inside the cell the draft began on makes nothing, and needs no
-/// test of its own to make nothing. Nothing is aimed at while the cursor is
-/// there — `drag_update_system` sees to that — so the draft simply has no
-/// target to commit. One rule, stated once, doing both jobs.
+/// End the pointer's draft: release commits, right button cancels. A release on the
+/// source cells has no target and makes nothing.
 fn drag_end_system(
     mouse: Res<ButtonInput<MouseButton>>,
     mut draft: ResMut<DraftState>,
@@ -13578,9 +10325,7 @@ fn drag_end_system(
     let Some(info) = draft.active.take() else {
         return;
     };
-    // The draft is gone either way, so the scene has to be drawn without it.
-    // A draft aimed at nothing — which is what letting go on the anchor it
-    // began at means — simply takes nothing with it.
+    // The draft is gone either way.
     rebuild.0 = true;
     commit_draft(&mut state, &info);
 }
@@ -13634,9 +10379,7 @@ fn main() {
             (
                 load_ui_font,
                 setup_scene,
-                // Both fill `PersistentAssets`, and both stand before the
-                // first spawn pass so it is filled in before anything can wipe
-                // the registries.
+                // Both fill `PersistentAssets` before the first spawn pass.
                 spawn_hover_caret,
                 spawn_guides,
                 spawn_graph_nodes,
@@ -13648,8 +10391,7 @@ fn main() {
                 spawn_hover_address,
                 spawn_mode_display,
                 spawn_which_key,
-                // Last: it reads the window's physical size, and the camera
-                // above is what puts the OIT settings there to be read.
+                // Last: reads the OIT settings the camera above puts there.
                 log_oit_budget,
             )
                 .chain(),
@@ -13659,31 +10401,19 @@ fn main() {
             (
                 (
                     (
-                        // First, because the mode it ends is the reason the
-                        // caret is missing: leaving has to be seen before
-                        // `rebuild_scene` at the end of this chain, or the
-                        // caret comes back a frame late.
+                        // First, so `rebuild_scene` restores the caret in the same frame.
                         end_screenshot_mode,
                         handle_mode_toggle,
                         handle_insert_prompt_click,
                         handle_new_button,
                         handle_examples_button,
                         sync_chrome_buttons,
-                        // With the other click handlers, not with the modal
-                        // ones: they rewrite the graph, and this is the chain
-                        // that ends in `rebuild_scene`, so the fresh graph is
-                        // on screen in the frame it was asked for.
+                        // In this chain so the fresh graph shows in the same frame.
                         handle_confirm_new_button,
                         handle_example_option,
                         sync_editor_chrome,
                         pick_cells,
-                        // Both read what `pick_cells` has just decided, and
-                        // both have to be *in* the chain to do it. A plain
-                        // tuple carries no ordering, so out here they were free
-                        // to run first and answer with last frame's pick. That
-                        // went unnoticed while the answer was an emissive
-                        // boost; a caret outline one frame behind the mouse is
-                        // a lag anyone can see.
+                        // Must run after `pick_cells` in the chain, or the hover lags a frame.
                         update_hover_caret,
                         update_guides,
                         update_hover_address,
@@ -13691,25 +10421,12 @@ fn main() {
                     )
                         .chain()
                         // A click resolves before the keys of the same frame.
-                        // `handle_mode_toggle` sets the mode and `pick_cells`
-                        // moves the caret, and the keyboard chain projects both
-                        // onto the prompt's text at its end — ambiguous, that
-                        // projection could run on the state the click was about
-                        // to change.
                         .before(handle_editor_keys),
                     highlight_selected,
                     update_grid_material,
-                    // Mode and caret before keys before the projection of the
-                    // two back onto the prompt's text. The last link has to be
-                    // last: it re-seeds the prompt when the addressed property
-                    // changes, and running it before the keys would wipe what
-                    // was typed in the same frame the caret was moved.
-                    // `handle_eval_keys` right behind the editor's keys: the
-                    // two read one batch on two cursors, and the editor's
-                    // stops at a key that changes the mode, which only holds
-                    // if the run's half reads the batch after it. Then the
-                    // INSERT a run was started from is left, before the seed
-                    // projects the mode onto the prompt.
+                    // Mode and caret, then keys (editor's, then the run's on the same batch),
+                    // then leaving INSERT for a run, then re-seeding the prompt last so it
+                    // doesn't wipe this frame's typing.
                     (
                         handle_editor_keys,
                         handle_eval_keys,
@@ -13720,8 +10437,7 @@ fn main() {
                         sync_prompt_seed,
                     )
                         .chain(),
-                    // Before the grid's own six keys, and the reason those
-                    // six stand down while `Alt` is held: one key, one move.
+                    // Before the grid's own keys, which stand down while `Alt` is held.
                     handle_edge_hop_keys,
                     disarm_shove,
                     handle_arrow_keys,
@@ -13732,11 +10448,7 @@ fn main() {
                     drag_start_system,
                     drag_update_system,
                     drag_end_system,
-                    // Between the press and the teardown, so a step is
-                    // redrawn in the frame it moved in rather than the one
-                    // after. `apply_run_to_end` ends the chain that every way
-                    // into and out of `Running` goes through, which is why
-                    // naming it alone is enough.
+                    // After `apply_run_to_end`, which ends every path into and out of `Running`.
                     sync_eval_rebuild.after(apply_run_to_end),
                     clear_scene,
                     ApplyDeferred,
@@ -13752,40 +10464,23 @@ fn main() {
                 update_world_labels,
                 update_fps_display,
                 update_address_lines,
-                // Unordered on purpose. `Interaction` is written in
-                // `PreUpdate`, so whatever this paints was decided before any
-                // of the syncs around it ran, and a control respawned during
-                // `Update` takes its colour the next time the focus pass sees
-                // it — one frame, and the same one a click already costs.
+                // Unordered: `Interaction` is written in `PreUpdate`; at worst a frame late.
                 paint_hover,
                 sync_mode_toggles,
                 blink_caret,
-                // Unordered for the caret's reason: a resource and the wall
-                // clock decide it, and a refusal set this frame lights next.
+                // Unordered: driven by a resource and the wall clock.
                 paint_diagnostics_alarm,
-                // Unordered for the same reason: what it shows is a resource
-                // and the wall clock, and a notice pushed this frame shows next.
+                // Unordered: driven by a resource and the wall clock.
                 sync_notices,
-                // On the same clock as the caret's own blink, and unordered
-                // beside it for the same reason `paint_hover` is: what it
-                // paints is decided by a resource and by the wall clock, not
-                // by anything else in this set.
+                // Unordered: driven by a resource and the wall clock.
                 paint_edge_hop,
-                // Unordered against the key systems on purpose: the bar only
-                // reads, and reading a frame late costs a frame of a readout —
-                // the same trade `paint_hover` above makes for itself. Ordering
-                // it against `handle_editor_keys` would tie it to a chain it
-                // shares nothing else with.
-                // Chained: the click may fold the panel, and the sync that
-                // draws it has to see the fold in the same frame it was asked
-                // for — the same argument the diagnostics pair below makes.
+                // The bar only reads, so it is unordered against the key systems; click and
+                // sync are chained so a fold shows in the same frame.
                 (handle_which_key_click, sync_which_key).chain(),
-                // Unordered for `paint_hover`'s reason: each reads a resource
-                // and writes a look, and a frame late is a frame of a look.
+                // Unordered: reads a resource and writes a look.
                 sync_which_key_frame,
                 sync_example_lit,
-                // Chained: the click may fold the list, and the sync that draws
-                // it has to see the fold in the same frame it was asked for.
+                // Chained so a fold shows in the same frame.
                 (
                     recompute_diagnostics,
                     handle_diagnostics_click,
@@ -13798,12 +10493,10 @@ fn main() {
             Update,
             (
                 handle_evaluate_button,
-                // Chained: the click folds or unfolds the list, and the sync
-                // that draws it has to see the fold in the same frame.
+                // Chained so a fold shows in the same frame.
                 (handle_view_menu_click, sync_view_menu).chain(),
                 (handle_camera_menu_click, sync_camera_menu).chain(),
-                // Chained for the same reason: a handler runs before the sync
-                // that reads what it wrote.
+                // Chained: the handler runs before the sync that reads it.
                 (handle_clipping_checkbox, sync_clipping_checkbox).chain(),
                 (handle_guides_checkbox, sync_guides_checkbox).chain(),
                 (handle_input_captions_checkbox, sync_input_captions_checkbox).chain(),
@@ -13824,10 +10517,7 @@ fn main() {
         .add_systems(
             Update,
             sync_editor_panel
-                // The panel draws what was typed this frame, so it has to run
-                // after the keys landed and after the seed that follows them —
-                // otherwise the prompt shows the previous frame's text every
-                // other frame.
+                // After the keys and the seed, or the prompt shows last frame's text.
                 .after(sync_prompt_seed),
         )
         .run();

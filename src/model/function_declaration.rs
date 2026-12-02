@@ -11,29 +11,11 @@ pub struct FunctionDeclaration {
 #[derive(Clone)]
 pub struct FunctionParameterDeclaration {
     pub name: String,
-    /// The type this parameter accepts, or `None` when it accepts any value.
-    ///
-    /// `None` is the *absence of a constraint*, not the `None` type: `=` and
-    /// `!=` compare two values of any kinds, and the language has no top type
-    /// to say that with — `EType` must not grow one. The checker already reads
-    /// a missing anchor type as "unconstrained", so an unconstrained parameter
-    /// needs no further handling there.
+    /// `None` means unconstrained (any value), not the `None` type.
     pub r#type: Option<crate::infer::EType>,
 }
 
-/// The defined function set, normative source: thesis appendix
-/// `app:defined-functions`.
-///
-/// Written as a table rather than as literal structs: twenty-two declarations
-/// spelled out field by field run to several hundred lines in which the one
-/// thing that matters — the signature — is the hardest part to read.
-///
-/// A declaration's id is its row index, so ids stay stable as long as rows are
-/// appended rather than inserted.
-///
-/// The partial functions carry their failure in the output type (`Integer |
-/// None`) instead of failing: the sad path is a value that travels along an
-/// edge, which is what makes the caller match it out.
+/// The defined function set; a declaration's id is its row index, so only append rows.
 pub fn catalogue() -> std::collections::HashMap<FunctionDeclarationId, FunctionDeclaration> {
     let integer = || crate::infer::EType::Int(None);
     let boolean = || crate::infer::EType::Bool(None);
@@ -42,7 +24,6 @@ pub fn catalogue() -> std::collections::HashMap<FunctionDeclarationId, FunctionD
     let text = || crate::infer::EType::SumType(vec![character(), string()]);
     let or_none =
         |t: crate::infer::EType| crate::infer::EType::SumType(vec![t, crate::infer::EType::None]);
-    // Unconstrained: see `FunctionParameterDeclaration::type`.
     let any = || None;
     let int2 = |a: &'static str, b: &'static str| vec![(a, Some(integer())), (b, Some(integer()))];
 
@@ -58,16 +39,14 @@ pub fn catalogue() -> std::collections::HashMap<FunctionDeclarationId, FunctionD
         ("/", int2("dividend", "divisor"), or_none(integer())),
         ("mod", int2("dividend", "divisor"), or_none(integer())),
         ("neg", vec![("number", Some(integer()))], integer()),
-        // Comparison. `=` and `!=` are total over every pair of values, so
-        // they constrain neither parameter.
+        // Comparison; `=` and `!=` accept any values.
         ("=", vec![("left", any()), ("right", any())], boolean()),
         ("!=", vec![("left", any()), ("right", any())], boolean()),
         ("<", int2("left", "right"), boolean()),
         (">", int2("left", "right"), boolean()),
         ("<=", int2("left", "right"), boolean()),
         (">=", int2("left", "right"), boolean()),
-        // Logic. Neither `&&` nor `||` short-circuits: a function call asks
-        // for every argument, so both operands are evaluated.
+        // Logic; no short-circuit, every argument is evaluated.
         (
             "&&",
             vec![("left", Some(boolean())), ("right", Some(boolean()))],
