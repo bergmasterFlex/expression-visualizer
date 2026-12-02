@@ -2,7 +2,7 @@
 name = "expression-visualizer"
 version = "0.1.0"
 edition = "2021"
-description = "3D term-graph editor with evaluation-order layout, built with Bevy + WebGPU (OIT)"
+description = "SemGrid: 3D expression-graph editor on semantic axes, built with Bevy + WebGPU (OIT)"
 
 [dependencies]
 bevy = { version = "0.18", features = ["webgpu"] }
