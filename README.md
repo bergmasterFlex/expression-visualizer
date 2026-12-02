@@ -102,7 +102,7 @@ be pushed two ways.
 The mouse is a shortcut to a position, never a mechanism of its own — everything above is reachable
 from the keyboard.
 
-The camera has two modes, switched with the camera button: **bound mode** (the default) follows the
+The camera has two modes, switched in the **Camera** menu: **bound mode** (the default) follows the
 caret, and **explore mode** hands the mouse to the camera and leaves the graph read-only — the caret
 can still walk and a run can still be started, but nothing can be built, wired or shoved.
 
