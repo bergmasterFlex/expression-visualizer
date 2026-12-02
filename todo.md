@@ -1690,7 +1690,12 @@ mit einer Meldung, nicht mit einem neutral aussehenden Wert. Eine `0` lässt
   zieht die Thesis-Session nach der Aufnahme nach.
 
 
-## 28. Der Kameramodus heißt in der Oberfläche `Edit`, in der Arbeit `bound mode`
+## 28. ~~Der Kameramodus heißt in der Oberfläche `Edit`, in der Arbeit `bound mode`~~ — erledigt im Prototyp
+
+**Erledigt am 2026-12-02** (`89b21a6`). Das Menü zeigt `Camera: Bound` /
+`Camera: Explore`, die Variante heißt `CameraEntry::Bound`, der Doc-Kommentar
+von `CameraEntry` ist mitgezogen. Sonst nennt keine Stelle im Repo den
+Kameramodus `Edit`.
 
 **Angelegt am 2026-12-02** auf Entscheidung des Autors (Thesis-Session). Die
 Arbeit bleibt bei `bound mode`, der Prototyp zieht nach.
