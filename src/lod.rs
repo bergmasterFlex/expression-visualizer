@@ -281,6 +281,15 @@ impl Lod {
 /// mode it was built with, so it still writes depth and the depth cue still
 /// sees it. Only a graded one is pushed into the blended path, and only those
 /// spend an OIT slot.
+///
+/// Back faces are culled once it blends, whatever the material asked for. An
+/// anchor's segment is a cuboid flat in X drawn double-sided, so it is two
+/// faces lying exactly on top of each other: opaque, the second is simply
+/// hidden by the first, but blended, both reach the OIT buffer and the segment
+/// is laid over itself — `0.5` reads as `0.75`, and the anchor stands out
+/// brighter than the single-surfaced ribbons running into it at the very same
+/// grading. Culled, one face survives from either side, and a closed body
+/// shows its near side only, the way it does when it is opaque.
 pub fn faded(material: StandardMaterial, opacity: f32) -> StandardMaterial {
     if opacity >= 1.0 {
         return material;
@@ -289,6 +298,7 @@ pub fn faded(material: StandardMaterial, opacity: f32) -> StandardMaterial {
     let alpha = material.base_color.alpha() * opacity;
     material.base_color = material.base_color.with_alpha(alpha);
     material.alpha_mode = AlphaMode::Blend;
+    material.cull_mode = Some(bevy::render::render_resource::Face::Back);
     material
 }
 
