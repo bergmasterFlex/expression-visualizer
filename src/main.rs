@@ -2142,8 +2142,9 @@ fn spawn_graph_nodes(
     for walked in state.layout_graph.walk_all() {
         // Nothing of a scope the grading has closed over or taken to nothing —
         // not the node, not its anchors, not its labels. Its anchors therefore
-        // never reach `anchor_world_positions`, and every edge and link that
-        // would have met one falls away on the lookup that expects it there.
+        // never reach `anchor_world_positions`; an edge or a branch's link that
+        // would have met one fades out toward it instead (`strand_end`), and
+        // nothing else reaches across a wall to look.
         let scope = scope_of_walk(&state, &walked.context);
         if grading.hidden(scope) {
             continue;
@@ -2388,38 +2389,53 @@ fn spawn_graph_nodes(
             continue;
         }
 
-        let Some(&from_world) = anchor_world_positions.get(src_id) else {
-            continue;
-        };
-        let Some(&to_world) = anchor_world_positions.get(tgt_id) else {
-            continue;
-        };
         // Each end at its own anchor's grading, faded between them along the
         // ribbon. An edge reaching out of a scope goes into a Tunnel one wall
         // away, so the two may stand a step apart — and a single value for the
         // whole strand would have left it a step off the anchor at one end or
         // the other, whichever it picked.
-        let opacity = edge::StrandOpacity {
-            start: anchor_opacity.get(src_id).copied().unwrap_or(1.0),
-            end: anchor_opacity.get(tgt_id).copied().unwrap_or(1.0),
+        //
+        // An end the grading did not place is still an end (`strand_end`): the
+        // strand fades out toward it rather than vanishing whole while the
+        // anchor at its other end stands in plain sight.
+        let Some((from_world, start)) =
+            strand_end(&state, &anchor_world_positions, &anchor_opacity, src_id)
+        else {
+            continue;
         };
+        let Some((to_world, end)) =
+            strand_end(&state, &anchor_world_positions, &anchor_opacity, tgt_id)
+        else {
+            continue;
+        };
+        let opacity = edge::StrandOpacity { start, end };
+        if opacity.invisible() {
+            continue;
+        }
 
         // Spawned before the strands and whatever the inferer has to say: an
         // edge the user wired exists either way, and the entity that stands for
         // it should not depend on that.
-        let edge_root = commands
-            .spawn((
+        //
+        // Only an edge whose two anchors both stand carries `Edge`. One fading
+        // out into a scope that is not drawn is something to see and not to
+        // take hold of — the anchor it would be gripped by is not there — so
+        // it hangs off a bare root instead.
+        let edge_root = match (anchor_entities.get(src_id), anchor_entities.get(tgt_id)) {
+            (Some(&from_anchor), Some(&to_anchor)) => commands.spawn((
                 Edge {
-                    from_anchor: *anchor_entities.get(src_id).unwrap(),
-                    to_anchor: *anchor_entities.get(tgt_id).unwrap(),
+                    from_anchor,
+                    to_anchor,
                     source_anchor_id: src_id.clone(),
                     target_anchor_id: tgt_id.clone(),
                 },
                 Transform::IDENTITY,
                 Visibility::Inherited,
                 SceneEntity,
-            ))
-            .id();
+            )),
+            _ => commands.spawn((Transform::IDENTITY, Visibility::Inherited, SceneEntity)),
+        }
+        .id();
         spawn_edge_strands(
             &mut commands,
             &mut meshes,
@@ -8013,6 +8029,33 @@ fn spawn_link_ribbon(
     ));
 }
 
+/// Where a strand meets `anchor`, and what survives of the strand there.
+///
+/// A placed anchor answers with the point it was drawn at and the grading it
+/// was drawn with. One the grading did not place — its node stands in a scope
+/// closed over or taken to nothing — answers from the layout instead, at the
+/// centre of its first cell (which is where a placed one stands too), and with
+/// nothing surviving. A strand into it then fades out on the way rather than
+/// being dropped whole, which is what left anchors standing at full strength
+/// with nothing running out of them. Where it runs into a sealed box, the box
+/// is opaque and hides the rest.
+///
+/// `None` only for an anchor the layout does not know at all.
+fn strand_end(
+    state: &GraphState,
+    positions: &std::collections::HashMap<model::anchor::Id, Vec3>,
+    opacities: &std::collections::HashMap<model::anchor::Id, f32>,
+    anchor: &model::anchor::Id,
+) -> Option<(Vec3, f32)> {
+    if let Some(&placed) = positions.get(anchor) {
+        return Some((placed, opacities.get(anchor).copied().unwrap_or(1.0)));
+    }
+    state
+        .root_graph()
+        .anchor_cell(anchor)
+        .map(|cell| (render::cell_center_world(cell), 0.0))
+}
+
 /// Everything an edge is made of, from the two anchors it joins.
 ///
 /// Shared by the edges the graph holds and by the one the editor is still
@@ -8509,15 +8552,22 @@ fn spawn_match_links(
             else {
                 continue;
             };
-            let Some(&output_pos) = anchor_world_positions.get(output_input) else {
-                continue;
-            };
             // Leaves at the branch Output's own grading and arrives at the
             // Match's, so neither anchor has the strand standing a step off it.
+            // An arm the grading did not draw is still left from, fading out
+            // toward it, for the reason `strand_end` gives.
+            let Some((output_pos, start)) =
+                strand_end(state, anchor_world_positions, anchor_opacity, output_input)
+            else {
+                continue;
+            };
             let opacity = edge::StrandOpacity {
-                start: anchor_opacity.get(output_input).copied().unwrap_or(1.0),
+                start,
                 end: opacity.end,
             };
+            if opacity.invisible() {
+                continue;
+            }
             let output_value = infer::incoming_anchor_literal(flat_graph, output_input, known);
             let output_rows = infer::incoming_anchor_type(flat_graph, output_input, decls)
                 .map(|t| render::drawn_rows(&t, known.at_input(flat_graph, output_input)))
