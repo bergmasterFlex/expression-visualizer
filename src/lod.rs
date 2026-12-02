@@ -63,14 +63,28 @@ pub const CONTENT_RAMP: [f32; 5] = [1.0, 1.0, 0.75, 0.5, 0.25];
 /// pointed into.
 pub const SURFACE_RAMP: [f32; 5] = [1.0, 1.0, 0.5, 0.25, 0.1];
 
-/// How solid a volume's shell stands, by how many walls deep inside the caret's
-/// own it sits.
+/// How much of a volume's contents is covered, by how many walls deep inside
+/// the caret's own it sits — by every shell standing in front of them at once,
+/// its own and those of the volumes around it.
 ///
 /// The mirror of `CONTENT_RAMP` and deliberately the same shape: on a straight
 /// descent the two meet, so the step where the contents reach nothing is the
 /// step where the box closes over them. One replaces the other rather than both
 /// vanishing at once.
+///
+/// Cumulative, and that is the whole difference from a per-box alpha. Every
+/// volume on the way in draws a shell of its own, and a ray to something four
+/// walls in passes through all of them; with each box painted at this table's
+/// own entry, those layers multiplied, and the contents behind them were gone
+/// a step before the box closed. `Lod::shell` hands each box only its share of
+/// the step, and `Lod::content` only the remainder the shells leave.
 pub const SHELL_RAMP: [f32; 6] = [0.0, 0.0, 0.25, 0.5, 0.75, 1.0];
+
+/// The most a scope standing behind a shell is painted with: whole to the eye,
+/// but still blended. An opaque body writes depth, and the depth cue would draw
+/// its rim and crease straight through the shell in front of it — crisp lines
+/// in a volume the picture is saying cannot quite be seen into.
+pub const BEHIND_SHELL: f32 = 0.99;
 
 /// The depth at which a volume is nothing but its box. Past it there is no
 /// point building anything at all, box included — it would stand inside a
@@ -185,9 +199,28 @@ impl Lod {
 
     /// The factor every mesh, ribbon and label belonging to this scope is
     /// painted with.
+    ///
+    /// What shows of the scope is `CONTENT_RAMP` at its distance — and inward,
+    /// the shells in front of it already take `SHELL_RAMP` of that away. So
+    /// this is only the remainder: what the contents themselves have to give up
+    /// for the two together to land on the ramp. On a straight descent that is
+    /// nothing at all — the shells do the whole fade, and the contents stay
+    /// whole behind them until the box closes. Sideways into a sibling branch,
+    /// where the ramp has gone further than the shells, the contents fade the
+    /// rest of the way themselves.
     pub fn content(&self, context: &[crate::model::node::Id]) -> f32 {
         match self.split(context) {
-            Some((out, into)) => CONTENT_RAMP.get(out + into).copied().unwrap_or(0.0),
+            Some((out, into)) => {
+                let shown = CONTENT_RAMP.get(out + into).copied().unwrap_or(0.0);
+                let covered = SHELL_RAMP.get(into).copied().unwrap_or(1.0);
+                if covered <= 0.0 {
+                    shown
+                } else if covered >= 1.0 {
+                    0.0
+                } else {
+                    (shown / (1.0 - covered)).min(BEHIND_SHELL)
+                }
+            }
             None => 1.0,
         }
     }
@@ -204,9 +237,26 @@ impl Lod {
     /// The alpha of the box drawn around this scope. `0.0` for the caret's own
     /// volume and the one just inside it, `1.0` where the box is all that is
     /// left of it.
+    ///
+    /// Only this box's share of `SHELL_RAMP`: the boxes around it already
+    /// cover the step before, so this one covers just enough of what they let
+    /// through for the stack to reach this step — `1 - (1 - S[d]) / (1 -
+    /// S[d-1])`. With `[0, 0, .25, .5, .75, 1]` that is `.25`, `.33`, `.5` and
+    /// then `1`, which still closes the box on the same step.
     pub fn shell(&self, context: &[crate::model::node::Id]) -> f32 {
         match self.split(context) {
-            Some((_, into)) => SHELL_RAMP.get(into).copied().unwrap_or(1.0),
+            Some((_, into)) => {
+                let covered = SHELL_RAMP.get(into).copied().unwrap_or(1.0);
+                let before = match into.checked_sub(1) {
+                    Some(outer) => SHELL_RAMP.get(outer).copied().unwrap_or(1.0),
+                    None => 0.0,
+                };
+                if before >= 1.0 {
+                    1.0
+                } else {
+                    1.0 - (1.0 - covered) / (1.0 - before)
+                }
+            }
             None => 0.0,
         }
     }
