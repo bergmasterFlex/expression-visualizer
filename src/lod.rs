@@ -63,37 +63,23 @@ pub const CONTENT_RAMP: [f32; 5] = [1.0, 1.0, 0.75, 0.5, 0.25];
 /// pointed into.
 pub const SURFACE_RAMP: [f32; 5] = [1.0, 1.0, 0.5, 0.25, 0.1];
 
-/// How much of a volume's contents is covered, by how many walls deep inside
-/// the caret's own it sits — by every shell standing in front of them at once,
-/// its own and those of the volumes around it.
-///
-/// The mirror of `CONTENT_RAMP` and deliberately the same shape: on a straight
-/// descent the two meet, so the step where the contents reach nothing is the
-/// step where the box closes over them. One replaces the other rather than both
-/// vanishing at once.
-///
-/// Cumulative, and that is the whole difference from a per-box alpha. Every
-/// volume on the way in draws a shell of its own, and a ray to something four
-/// walls in passes through all of them; with each box painted at this table's
-/// own entry, those layers multiplied, and the contents behind them were gone
-/// a step before the box closed. `Lod::shell` hands each box only its share of
-/// the step, and `Lod::content` only the remainder the shells leave.
-pub const SHELL_RAMP: [f32; 6] = [0.0, 0.0, 0.25, 0.5, 0.75, 1.0];
-
 /// The most a scope standing behind a shell is painted with: whole to the eye,
 /// but still blended. An opaque body writes depth, and the depth cue would draw
 /// its rim and crease straight through the shell in front of it — crisp lines
 /// in a volume the picture is saying cannot quite be seen into.
 pub const BEHIND_SHELL: f32 = 0.99;
 
-/// The depth at which a volume is nothing but its box. Past it there is no
-/// point building anything at all, box included — it would stand inside a
-/// closed one.
-pub const SOLID_DEPTH: usize = SHELL_RAMP.len() - 1;
+/// The number of walls at which a volume entered from outside is nothing but
+/// its box: the first step past the end of `CONTENT_RAMP`. Counted as
+/// `out + into`, the same count the ramp is read at, so the box closes on
+/// exactly the step its contents reach nothing — wherever the caret stands,
+/// not only on a straight descent from it. Past it there is no point building
+/// anything at all, box included — it would stand inside a closed one.
+pub const SOLID_DEPTH: usize = CONTENT_RAMP.len();
 
-/// The grey a volume's shell is drawn in, by how many walls deep inside the
-/// caret's own it sits — indexed like `SHELL_RAMP`, and neutral on purpose:
-/// a tint would read as a type.
+/// The grey a volume's shell is drawn in, by the number of walls between it
+/// and the caret's volume — `out + into`, up to `SOLID_DEPTH` — and neutral on
+/// purpose: a tint would read as a type.
 ///
 /// It climbs as the shell does. With one grey for every depth, the shells of a
 /// straight descent stacked into one undifferentiated haze, and nothing said
@@ -200,25 +186,29 @@ impl Lod {
     /// The factor every mesh, ribbon and label belonging to this scope is
     /// painted with.
     ///
-    /// What shows of the scope is `CONTENT_RAMP` at its distance — and inward,
-    /// the shells in front of it already take `SHELL_RAMP` of that away. So
-    /// this is only the remainder: what the contents themselves have to give up
-    /// for the two together to land on the ramp. On a straight descent that is
-    /// nothing at all — the shells do the whole fade, and the contents stay
-    /// whole behind them until the box closes. Sideways into a sibling branch,
-    /// where the ramp has gone further than the shells, the contents fade the
-    /// rest of the way themselves.
+    /// What shows of a scope is `CONTENT_RAMP` at `out + into`, and the two
+    /// halves of that count are paid differently. The `out` part is the fade
+    /// of the whole ring the scope stands in — the common ancestor's own
+    /// grading — and the contents carry it themselves. The `into` part is paid
+    /// by the shells in front of them (`shell`), which cover exactly what the
+    /// ramp takes off between the ancestor and here. So the contents never
+    /// fade further than their ring: they stay at it behind the boxes until
+    /// the last box closes, which is the step the ramp reaches nothing.
+    ///
+    /// Before, the contents took the whole ramp on their own *and* stood
+    /// behind the shells, so inward they were gone a step or more before the
+    /// box that was meant to replace them had closed.
     pub fn content(&self, context: &[crate::model::node::Id]) -> f32 {
         match self.split(context) {
             Some((out, into)) => {
-                let shown = CONTENT_RAMP.get(out + into).copied().unwrap_or(0.0);
-                let covered = SHELL_RAMP.get(into).copied().unwrap_or(1.0);
-                if covered <= 0.0 {
-                    shown
-                } else if covered >= 1.0 {
+                let ring = shown(out);
+                let here = shown(out + into);
+                if here <= 0.0 {
                     0.0
+                } else if here < ring {
+                    ring.min(BEHIND_SHELL)
                 } else {
-                    (shown / (1.0 - covered)).min(BEHIND_SHELL)
+                    ring
                 }
             }
             None => 1.0,
@@ -238,27 +228,21 @@ impl Lod {
     /// volume and the one just inside it, `1.0` where the box is all that is
     /// left of it.
     ///
-    /// Only this box's share of `SHELL_RAMP`: the boxes around it already
-    /// cover the step before, so this one covers just enough of what they let
-    /// through for the stack to reach this step — `1 - (1 - S[d]) / (1 -
-    /// S[d-1])`. With `[0, 0, .25, .5, .75, 1]` that is `.25`, `.33`, `.5` and
-    /// then `1`, which still closes the box on the same step.
+    /// Each box covers only its own share of the ramp. The boxes around it
+    /// already took the ramp from the ring down to the step before, so this
+    /// one takes what is lost between that step and its own, of what they let
+    /// through: `1 - R[n] / R[n-1]` at `n = out + into`. With
+    /// `[1, 1, .75, .5, .25]` that is `0`, `.25`, `.33`, `.5`, and `1` once the
+    /// ramp runs out — the step the contents reach nothing. Stacked, the boxes
+    /// in front of a scope cover exactly `1 - R[n] / R[out]`, which is all the
+    /// contents (`content`) leave to them.
+    ///
+    /// And the box belongs to its ring like everything else there, so it fades
+    /// with it: a closed box in a ring that is three-quarters gone is a
+    /// quarter-strength box, not an opaque one standing in a haze.
     pub fn shell(&self, context: &[crate::model::node::Id]) -> f32 {
-        match self.split(context) {
-            Some((_, into)) => {
-                let covered = SHELL_RAMP.get(into).copied().unwrap_or(1.0);
-                let before = match into.checked_sub(1) {
-                    Some(outer) => SHELL_RAMP.get(outer).copied().unwrap_or(1.0),
-                    None => 0.0,
-                };
-                if before >= 1.0 {
-                    1.0
-                } else {
-                    1.0 - (1.0 - covered) / (1.0 - before)
-                }
-            }
-            None => 0.0,
-        }
+        self.split(context)
+            .map_or(0.0, |(out, into)| shell_step(out, into) * shown(out))
     }
 
     /// The colour of the box drawn around this scope, alpha included.
@@ -266,8 +250,8 @@ impl Lod {
     /// all, and the shallowest grey stands in.
     pub fn shell_color(&self, context: &[crate::model::node::Id]) -> Srgba {
         let grey = match self.split(context) {
-            Some((_, into)) => SHELL_GREY
-                .get(into)
+            Some((out, into)) => SHELL_GREY
+                .get(out + into)
                 .copied()
                 .unwrap_or(SHELL_GREY[SOLID_DEPTH]),
             None => SHELL_GREY[0],
@@ -290,38 +274,56 @@ impl Lod {
     /// True when the box around this scope is closed. Nothing inside it is
     /// built — not because it would be invisible, but because a closed box is
     /// the statement, and a label floating over it would contradict it.
+    ///
+    /// Asked of the walls, not of the alpha: in a ring that has faded, a
+    /// closed box is a faint one (`shell`), and still closed.
     pub fn sealed(&self, context: &[crate::model::node::Id]) -> bool {
-        self.shell(context) >= 1.0
+        self.split(context)
+            .is_some_and(|(out, into)| into > 0 && out + into == SOLID_DEPTH)
     }
 
     /// True when the scope is not reached at all: neither its contents nor its
     /// own box are built, and neither is anything below it.
     ///
-    /// Two ways to get there. Inside a box that is already closed there is
-    /// nothing to see and nothing to draw — that is the bound on how deep the
-    /// walk goes at all. And a branch the ramp has taken to nothing with no box
-    /// standing in for it is simply gone; where a box *does* stand, the scope
-    /// stays reached, because the box is the whole point of it having gone.
+    /// That is everything inside a box that is already closed — there is
+    /// nothing to see and nothing to draw, and it is the bound on how deep the
+    /// walk goes at all. A scope entered from outside always gets its box on
+    /// the step its contents reach nothing (`sealed`), so nothing inward is
+    /// ever simply gone without one standing in for it.
     ///
     /// The caret's own ancestors are exempt — `into == 0` is the line the caret
     /// hangs from, and dropping one would drop the caret with it. Their contents
     /// still go by `content`, which may well be nothing.
     pub fn dropped(&self, context: &[crate::model::node::Id]) -> bool {
-        match self.split(context) {
-            Some((_, into)) if into > SOLID_DEPTH => true,
-            Some((out, into)) => {
-                into > 0
-                    && CONTENT_RAMP.get(out + into).is_none()
-                    && SHELL_RAMP.get(into).copied().unwrap_or(1.0) <= 0.0
-            }
-            None => false,
-        }
+        self.split(context)
+            .is_some_and(|(out, into)| into > 0 && out + into > SOLID_DEPTH)
     }
 
     /// True when nothing of this scope's own contents is drawn — dropped,
     /// sealed, or faded to nothing.
     pub fn hidden(&self, context: &[crate::model::node::Id]) -> bool {
         self.dropped(context) || self.sealed(context) || self.content(context) <= 0.0
+    }
+}
+
+/// `CONTENT_RAMP` at `walls`, and nothing past its end.
+fn shown(walls: usize) -> f32 {
+    CONTENT_RAMP.get(walls).copied().unwrap_or(0.0)
+}
+
+/// The share of what still shows that one box covers — see `Lod::shell`.
+/// Nothing for the caret's own line (`into == 0`), which no box stands on;
+/// everything inside a box already closed.
+fn shell_step(out: usize, into: usize) -> f32 {
+    if into == 0 {
+        return 0.0;
+    }
+    let walls = out + into;
+    let before = shown(walls - 1);
+    if before <= 0.0 {
+        1.0
+    } else {
+        1.0 - shown(walls) / before
     }
 }
 
