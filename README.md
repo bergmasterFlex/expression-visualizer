@@ -4,14 +4,13 @@ A 3D editor for expression graphs: nodes are placed on a grid whose axes carry m
 evaluation order, conjunction, disjunction — and edges show the types travelling along them.
 Built with **Rust** and **Bevy**, compiled to **native** or **WebAssembly** with **WebGPU**.
 
-This is the prototype of the language and notation described in the bachelor thesis
-*A 3D Visual Editor for Expression Graphs* (Johannes Kepler University Linz). The thesis
-specifies the design; this repository implements it, and this README carries the reference
-material the thesis points at rather than printing: the key and mouse assignment, and the
-catalogue of predefined functions.
+This is the prototype of **SemGrid**, the language and notation described in the bachelor thesis
+*SemGrid: Interactive Expressions on Semantic Axes in a 3D Grid, with Caret-Based Editing*
+(Johannes Kepler University Linz). The thesis specifies the design; this repository implements
+it, and this README carries the reference material the thesis points at rather than printing:
+the key and mouse assignment, the catalogue of predefined functions, and the casting rules.
 
-> **Language name.** The thesis calls the language **MyExprLang** throughout. That is an explicit
-> placeholder, not a name proposal.
+A running instance is at <https://thesis.berghuber.co.at>.
 
 ## Features
 
@@ -45,6 +44,7 @@ which shoves a node there, moves the run along instead.
 | `j` `k` `↑` `↓` | NORMAL, EVALUATE | step to the next column |
 | `Shift`+`j`/`k` `↑` `↓` | NORMAL, EVALUATE | step to the next row |
 | `Ctrl`+`hjkl` `←→↑↓` | NORMAL, on a node | shove the node the caret is on |
+| `Ctrl`+the same again | NORMAL, a shove just refused | force the shove — its consumers go back with it |
 | `Tab`, `Shift`+`Tab` | NORMAL, INSERT | walk the panel's rows, caret too |
 
 ### Following edges
@@ -94,6 +94,7 @@ be pushed two ways.
 | `Backspace` | while typing | rub out behind the cursor |
 | `Delete` | while typing | rub out ahead of it |
 | `Space` | inside a string literal | a space, inside the string it is in |
+| `Space` | on a value cell | a space — there is no room to make |
 | `Escape` | while typing | leave INSERT, drop what was typed |
 
 ### Mouse
@@ -101,15 +102,20 @@ be pushed two ways.
 The mouse is a shortcut to a position, never a mechanism of its own — everything above is reachable
 from the keyboard.
 
+The camera has two modes, switched with the camera button: **bound mode** (the default) follows the
+caret, and **explore mode** hands the mouse to the camera and leaves the graph read-only — the caret
+can still walk and a run can still be started, but nothing can be built, wired or shoved.
+
 | Input | When | What it does |
 |---|---|---|
 | Click | pointing at the scene | put the caret there |
-| Drag from an anchor | pointing at an anchor, not in EVALUATE | draw an edge to the nearest |
+| Drag from an anchor | bound mode, not in EVALUATE | draw an edge to the nearest |
 | Release | while dragging an edge | draw it where it points |
 | Right click | while dragging an edge | cancel the edge being drawn |
-| Wheel | pointing at the scene | step the pick deeper behind |
-| Drag | free camera | orbit — right pans, wheel zooms |
-| `Ctrl`+drag | any | orbit — right pans, wheel zooms |
+| `Escape` | while dragging an edge | let the edge go |
+| Wheel | bound mode | step the pick deeper behind |
+| Drag | explore mode | orbit — right pans, wheel zooms |
+| `Ctrl`+drag | bound mode, dialogs too | orbit — right pans, wheel zooms |
 | Click | in a dialog | press the button, field or row |
 
 ### Evaluation
@@ -153,7 +159,7 @@ The function set is **closed**: a program calls one of the functions below and c
 own. Every signature is fixed, and a call takes the parameter types of the function it names.
 
 `T` and `U` are metavariables *of this catalogue*, not types of the language: they mark a parameter
-on which the function prescribes no type, exactly as the node kinds `TypeCast`, `Match` and `Sink`
+on which the function prescribes no type, exactly as the node kinds `TypeCast`, `Match` and `Output`
 prescribe none on their input. The language has no type variables and no top type.
 
 ### Arithmetic
@@ -162,12 +168,15 @@ prescribe none on their input. The language has no type variables and no top typ
 |---|---|
 | `+(Integer, Integer) -> Integer` | |
 | `-(Integer, Integer) -> Integer` | |
-| `-(Integer) -> Integer` | negation |
 | `*(Integer, Integer) -> Integer` | |
 | `/(Integer, Integer) -> Integer \| None` | `none` on division by zero |
 | `mod(Integer, Integer) -> Integer \| None` | `none` on division by zero |
+| `neg(Integer) -> Integer` | negation |
 
-There are no floating-point numbers. Division yields a whole number.
+There are no floating-point numbers. Division yields a whole number, truncated towards zero, and
+`mod` takes the sign of its first operand, so `-7 / 2` is `-3` and `-7 mod 2` is `-1`. Negation has
+a name of its own rather than a unary `-`, because overloading sits badly with a language that has
+no abstraction mechanisms.
 
 ### Comparison
 
@@ -207,7 +216,7 @@ in **which nodes run**, and stepping a run displays exactly that.
 | `len(String) -> Integer` | |
 | `charAt(String, Integer) -> Char \| None` | `none` on index out of range |
 | `concat(Char\|String, Char\|String) -> String` | |
-| `substr(String, Integer, Integer) -> String \| None` | `none` on index out of range |
+| `substr(String, Integer, Integer) -> String \| None` | start and length; `none` on index out of range |
 
 `charAt` is the reason `String` is **not** a product type: its length is not part of the type, so
 the projection can fail. A product type's projections cannot.
@@ -220,16 +229,11 @@ the projection can fail. A product type's projections cannot.
 | `max(Integer, Integer) -> Integer` | |
 | `abs(Integer) -> Integer` | |
 
-### Known gaps in this catalogue
+### Notes on this catalogue
 
-Named rather than left to be discovered:
-
-- **`-` is defined both binary and unary.** That is overloading, which sits badly with a language
-  that has no abstraction mechanisms. `neg(Integer)` would be the cleaner form.
-- **`/` and `mod` are underspecified.** Truncation towards zero or rounding down? What sign does
-  `mod` give for negative operands?
-- **`substr`'s second `Integer` is ambiguous** — length or end index.
 - **`!=` is derivable** from `=` and `!` and is offered anyway, for readability.
+- **Integers are 32-bit and wrap** on overflow in the prototype; the language leaves the
+  representable range to the implementation.
 
 ## Type Casting
 
@@ -295,7 +299,8 @@ Total from `Bool`. **Partial** from `Integer`, `Char` and `String`: every value 
 Every other well-formed integer string within the representable range maps the same way; everything
 else yields `none`, which is what makes the rule partial. Accepted is **decimal only**, with no
 leading or trailing whitespace, no leading zeros and no exponent notation such as `10e2`. The
-representable range is left to the implementation.
+representable range is left to the implementation; the prototype's is that of a 32-bit signed
+integer.
 
 ### To `Char`
 
