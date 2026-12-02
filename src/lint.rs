@@ -196,8 +196,8 @@ fn check_node(
                         node: Some(id.clone()),
                         message: format!(
                             "Tunnel lets through {} but {} arrives",
-                            declared.to_string(),
-                            arriving.to_string()
+                            declared,
+                            arriving
                         ),
                     });
                 }
@@ -231,8 +231,8 @@ fn check_node(
                             "{}: \"{}\" takes {} but {} arrives",
                             name,
                             parameter.name,
-                            expected.to_string(),
-                            arriving.to_string()
+                            expected,
+                            arriving
                         ),
                     });
                 }
@@ -279,8 +279,8 @@ fn check_cast(
             message: format!(
                 "{}: nothing arriving as {} can become {}",
                 name,
-                arriving.to_string(),
-                target.to_string()
+                arriving,
+                target
             ),
         });
     }
@@ -324,7 +324,7 @@ fn check_match(
             out.push(Diagnostic {
                 severity: Severity::Error,
                 node: Some(id.clone()),
-                message: format!("Non-exhaustive Match: {} not covered", row.to_string()),
+                message: format!("Non-exhaustive Match: {} not covered", row),
             });
         }
 
@@ -345,8 +345,8 @@ fn check_match(
                     node: Some(arms[index].0.clone()),
                     message: format!(
                         "Arm {} is never reached: an arm above it already takes every {}",
-                        arms[index].1.to_string(),
-                        row.to_string()
+                        arms[index].1,
+                        row
                     ),
                 });
             }
