@@ -1947,9 +1947,10 @@ fn setup_scene(
             0.0,
         ),
         Transform::from_xyz(0.0, 5.0, 12.0).looking_at(Vec3::ZERO, Vec3::Y),
-        // `layer_count` is sixteen, twice Bevy's eight — on trial: at eight, a
-        // ray four walls in already crossed more blended surfaces than there
-        // were slots, and the strands were what fell out. Neither is a
+        // `layer_count` is twelve, half again Bevy's eight — on trial: at
+        // eight, a ray four walls in already crossed more blended surfaces
+        // than there were slots, and the strands were what fell out; sixteen
+        // cured that but cost too much frame time. Neither end is a
         // comfortable number. The layer buffer is one `vec2<u32>` per pixel per layer
         // across the whole viewport, bound whole, so it is spent against
         // `max_storage_buffer_binding_size` — 127 MiB of it at 1920x1080.
@@ -1978,7 +1979,7 @@ fn setup_scene(
         // the fragments that could not have shown up, and nothing else.
         OrderIndependentTransparencySettings {
             alpha_threshold: 1.0 / 255.0,
-            layer_count: 16,
+            layer_count: 12,
             ..default()
         },
         Msaa::Off,
