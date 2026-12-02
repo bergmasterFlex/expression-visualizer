@@ -3012,32 +3012,32 @@ impl ViewEntry {
 
 /// Who steers the camera.
 ///
-/// Two purposes rather than two settings: `Edit` keeps the camera on the caret
+/// Two purposes rather than two settings: `Bound` keeps the camera on the caret
 /// and the graph in reach, `Explore` hands the camera to the mouse and takes
 /// the graph away. The second half of that is not a side effect — a graph that
 /// changed under a freely flying camera would be a change nobody saw happen.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CameraEntry {
     /// The camera follows the caret. Editing is what this mode is for.
-    Edit,
+    Bound,
     /// Orbit, pan and zoom by hand — and with the mouse busy steering, the
     /// graph is read-only.
     Explore,
 }
 
 impl CameraEntry {
-    const ALL: [CameraEntry; 2] = [CameraEntry::Edit, CameraEntry::Explore];
+    const ALL: [CameraEntry; 2] = [CameraEntry::Bound, CameraEntry::Explore];
 
     fn label(self) -> &'static str {
         match self {
-            CameraEntry::Edit => "Edit",
+            CameraEntry::Bound => "Bound",
             CameraEntry::Explore => "Explore",
         }
     }
 
     fn mode(self) -> camera::CameraMode {
         match self {
-            CameraEntry::Edit => camera::CameraMode::Bound,
+            CameraEntry::Bound => camera::CameraMode::Bound,
             CameraEntry::Explore => camera::CameraMode::Free,
         }
     }
@@ -3067,7 +3067,7 @@ fn view_entry(orbit: &camera::OrbitCamera, screenshot: &ScreenshotMode) -> ViewE
 /// mode hides the chrome and leaves the camera to whoever had it.
 fn camera_entry(orbit: &camera::OrbitCamera) -> CameraEntry {
     match orbit.mode {
-        camera::CameraMode::Bound => CameraEntry::Edit,
+        camera::CameraMode::Bound => CameraEntry::Bound,
         camera::CameraMode::Free => CameraEntry::Explore,
     }
 }
@@ -3626,7 +3626,7 @@ fn spawn_view_bar(mut commands: Commands, ui_font: Res<UiFont>) {
             bar.spawn((trigger(), CameraMenuButton))
                 .with_children(|button| {
                     button.spawn((
-                        Text::new("Camera: Edit \u{25BE}"),
+                        Text::new("Camera: Bound \u{25BE}"),
                         text_font(&font, 14.0),
                         TextColor(INK_DIM),
                         CameraMenuLabel,
