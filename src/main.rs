@@ -97,7 +97,7 @@ impl GraphState {
     /// **The volume grows only here**, and only because one of those asked. A
     /// node is as big as its type and its name make it, and the room it stands
     /// in, along with the room whatever it displaced stands in, is part of
-    /// granting the request rather than a side effect of it. What §1 rules out
+    /// granting the request rather than a side effect of it. What is ruled out
     /// is growth nobody asked for — which is the other wrapper's business.
     ///
     /// And it keeps the flow (`layout::Flow::Kept`): what the edit displaced

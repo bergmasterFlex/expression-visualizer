@@ -3,7 +3,7 @@
 //!
 //! Not persistence: nothing here is read from anywhere or written anywhere. It
 //! is a catalogue of examples, so that the screenshots of a figure can be taken
-//! again without building its program again by hand (todo §20, §23).
+//! again without building its program again by hand.
 //!
 //! **Every example is built through the editor's own entry points** — the
 //! caret is put on a cell and `insert_node_kind`, `set_node_type`,

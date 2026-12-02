@@ -2560,7 +2560,7 @@ mod tests {
         crate::infer::EType::Bool(Some(v.to_string()))
     }
 
-    /// §16 of `todo.md`: the stack of `figures/notation-typeorder.tex`,
+    /// The stack of `figures/notation-typeorder.tex`,
     /// `"b" "a" 7 3 'b' 'a' true false none`, whatever order the arms are in.
     #[test]
     fn leaves_stack_by_kind_then_value() {
@@ -2589,7 +2589,7 @@ mod tests {
         assert_eq!(stacked(shuffled), expected);
     }
 
-    /// §5 of `todo.md`: a literal running into a row of its base type leaves as
+    /// A literal running into a row of its base type leaves as
     /// a line and arrives as a band, and every other strand keeps one shape.
     #[test]
     fn strand_opens_where_a_literal_meets_its_base_type() {

@@ -1289,7 +1289,7 @@ pub fn types_match(a: &EType, b: &EType) -> bool {
 
 #[cfg(test)]
 mod tests {
-    /// §8 of `todo.md`: a sum is the same type whatever order its members are
+    /// A sum is the same type whatever order its members are
     /// written in, and the same kind twice still has to be paired twice.
     #[test]
     fn sum_types_match_in_any_order() {

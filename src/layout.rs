@@ -374,7 +374,7 @@ struct Intruder {
 /// displaces widen the scope: the displacement is part of granting the request,
 /// and bounding it would refuse the request rather than the side effect.
 ///
-/// A move may not, and that is the whole of `todo.md` §1. The rule
+/// A move may not. The rule
 /// `clamp_to_volume` states for the caret — *widening it is an explicit action,
 /// never a side effect of moving* — holds for what moves just as it does for
 /// what addresses. Under `Refused` the cascade stops at the boundary instead of
@@ -550,7 +550,7 @@ pub struct LayoutGraph {
     /// X and Y are still a lower bound rather than a bound: `grid_bounds`
     /// unions them with the node footprints, so a node reaching past them
     /// widens the scope without anyone having asked. That is the open half of
-    /// the same question, and it is written down in `todo.md` §1.
+    /// the same question.
     pub extent: IVec3,
 }
 
@@ -2212,7 +2212,7 @@ impl LayoutGraph {
         // follow — but whether it may is the edit's answer and not this pass's:
         // `claiming_extent` records it for an edit that asked for room, and
         // `within_extent` refuses the whole edit for one that did not. A
-        // normalisation that widened on its own is exactly what §1 is about.
+        // normalisation must not widen the volume on its own.
         layout
     }
 
@@ -3874,7 +3874,7 @@ mod tests {
         outer.with_shapes(&flat, &declarations)
     }
 
-    /// §6 of `todo.md`: the same program, built the same way, settles into the
+    /// The same program, built the same way, settles into the
     /// same layout.
     ///
     /// Each build makes its maps anew, and each new `HashMap` draws its own
@@ -3900,7 +3900,7 @@ mod tests {
         }
     }
 
-    /// §22 of `todo.md`: on a cell several footprints share, `node_at` picks
+    /// On a cell several footprints share, `node_at` picks
     /// by the rule `occupancy_map` holds cells by, never by hash order.
     ///
     /// A `+` at the front reaches into the cell one column over and one layer
@@ -3984,7 +3984,7 @@ mod tests {
         }
     }
 
-    /// §17 of `todo.md`: the Output sits at X=0 and Y=0. A shove sideways or
+    /// The Output sits at X=0 and Y=0. A shove sideways or
     /// down does not take it there, and one that stands off that row anyway is
     /// put back by the settle.
     #[test]
@@ -4013,7 +4013,7 @@ mod tests {
         );
     }
 
-    /// §3 of `todo.md`, the last box: a shove the volume puts back says so,
+    /// A shove the volume puts back says so,
     /// and a shove a node's own pin puts back does not.
     ///
     /// A constant one layer in from the entry row of a fresh root scope, which
@@ -4021,7 +4021,7 @@ mod tests {
     /// a face, and so is the entry row in front of it. One layer back it fits,
     /// and nothing is reported; one more and it would reach the Output's row,
     /// which bounds it in Z. The Output shoved sideways keeps its own column
-    /// (§17), and that is its rule rather than the volume's.
+    /// at X = 0, and that is its rule rather than the volume's.
     #[test]
     fn move_reports_the_volume() {
         let (outer, root_id, node_ids, anchor_ids) = super::LayoutGraph::empty_with_root();
@@ -4101,7 +4101,7 @@ mod tests {
         assert_eq!(settled.blocked(), None);
     }
 
-    /// §3 of `todo.md`: a node the settle pushes back takes its consumers back
+    /// A node the settle pushes back takes its consumers back
     /// with it, so no edge runs against the flow afterwards.
     ///
     /// A `+` at the front, and a constant standing on its body, one column over
@@ -4187,7 +4187,7 @@ mod tests {
         );
     }
 
-    /// §14 of `todo.md`: declaring a type is an edit like any other — it
+    /// Declaring a type is an edit like any other — it
     /// reaches a node one scope down from where it is asked, and it leaves the
     /// tree it was asked of as it was.
     ///

@@ -1238,7 +1238,7 @@ pub static BINDINGS: &[Binding] = &[
         acts: act_none,
         once: false,
     },
-    // Two rows for one gesture, because the gesture itself differs: in Edit
+    // Two rows for one gesture, because the gesture itself differs: in Bound
     // every mouse button is spoken for and Ctrl is what lends one to the
     // camera, while in Explore the camera has them outright.
     Binding {
