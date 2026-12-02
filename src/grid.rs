@@ -104,7 +104,7 @@ impl GridMaterial {
     /// orient the grid on the plane.
     ///
     /// `fade` is what survives of this volume at the distance it stands from the
-    /// caret's, as `lod::Lod::content` grades it. It takes the alpha of both
+    /// caret's, as `lod::Lod::surface` grades it. It takes the alpha of both
     /// colours and leaves the hues alone: a volume further off is the same
     /// surface seen through more walls, not a differently coloured one.
     ///

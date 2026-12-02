@@ -46,6 +46,23 @@ impl Default for Clipping {
 /// included.
 pub const CONTENT_RAMP: [f32; 5] = [1.0, 1.0, 0.75, 0.5, 0.25];
 
+/// What survives of a volume's own surfaces — floor, back wall, the two Z
+/// faces — indexed like `CONTENT_RAMP`.
+///
+/// Its own table because the same number does not read the same on both. A
+/// node is one body; a volume is four blended planes, and from any side the
+/// eye looks through two or three of them at once, plus every surface of the
+/// volumes around it. Stacked, a step of `0.25` per plane still covers some
+/// `1 - (1 - 0.55·0.25)³ ≈ 0.36` of what lies behind — so with the content's
+/// ramp, a volume stood out clearly right up to the step it vanished at, while
+/// what stood in it was already faint. Steeper here, so the two fade alike.
+///
+/// The same length as `CONTENT_RAMP`, and that is load-bearing: the step where
+/// this reaches nothing is the step where the contents do, and
+/// `spawn_volume_surfaces` decides from it whether the volume can still be
+/// pointed into.
+pub const SURFACE_RAMP: [f32; 5] = [1.0, 1.0, 0.5, 0.25, 0.1];
+
 /// How solid a volume's shell stands, by how many walls deep inside the caret's
 /// own it sits.
 ///
@@ -171,6 +188,15 @@ impl Lod {
     pub fn content(&self, context: &[crate::model::node::Id]) -> f32 {
         match self.split(context) {
             Some((out, into)) => CONTENT_RAMP.get(out + into).copied().unwrap_or(0.0),
+            None => 1.0,
+        }
+    }
+
+    /// The factor this scope's own floor and walls are painted with — the
+    /// volume's counterpart of `content`, from `SURFACE_RAMP`.
+    pub fn surface(&self, context: &[crate::model::node::Id]) -> f32 {
+        match self.split(context) {
+            Some((out, into)) => SURFACE_RAMP.get(out + into).copied().unwrap_or(0.0),
             None => 1.0,
         }
     }
