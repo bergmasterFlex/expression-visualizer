@@ -380,14 +380,51 @@ pub struct EdgeMaterial {
     /// Share of a period that is dash. Read only where `dash_period` stands.
     #[uniform(0)]
     pub dash_duty: f32,
-    /// How much of the strand survives the level-of-detail grading its scope
-    /// sits at — `lod::Lod::content`, and `1.0` for everything at full
-    /// strength.
+    /// How much of the strand survives the level-of-detail grading where it
+    /// leaves — `lod::Lod::content` of the anchor it leaves from, and `1.0`
+    /// for everything at full strength.
     ///
     /// The only thing in this block that is not about the strand's shape, and
-    /// the one that decides which pass it goes down: see `alpha_mode`.
+    /// with its twin the one that decides which pass it goes down: see
+    /// `alpha_mode`.
     #[uniform(0)]
-    pub opacity: f32,
+    pub opacity_start: f32,
+    /// How much survives where it arrives, interpolated toward from
+    /// `opacity_start` along the ribbon the way the colour is.
+    ///
+    /// Two values and not one, because a strand that crosses a wall has an end
+    /// on either side of it, and the two sides are graded a step apart. One
+    /// value for the whole strand had to pick a side, and whichever it picked,
+    /// the strand stood a step off the anchor at the other end — brighter or
+    /// dimmer than the thing it visibly runs into. Carrying each end's own
+    /// grading, it meets both anchors exactly and fades between them; where
+    /// one end is not drawn at all, it fades out toward it instead of
+    /// vanishing whole while its other end still stands at full strength.
+    #[uniform(0)]
+    pub opacity_end: f32,
+}
+
+/// What survives of a strand at each of its two ends, for `EdgeMaterial`'s
+/// `opacity_start` and `opacity_end`. See there for why it is two values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrandOpacity {
+    pub start: f32,
+    pub end: f32,
+}
+
+impl StrandOpacity {
+    /// The same at both ends: a strand that stays inside one scope.
+    pub const fn uniform(opacity: f32) -> Self {
+        Self {
+            start: opacity,
+            end: opacity,
+        }
+    }
+
+    /// True when nothing of the strand would show anywhere along it.
+    pub fn invisible(&self) -> bool {
+        self.start <= 0.0 && self.end <= 0.0
+    }
 }
 
 impl Material for EdgeMaterial {
@@ -415,9 +452,9 @@ impl Material for EdgeMaterial {
     /// taken something off goes down the blended path instead, and gives up its
     /// depth write and its share of the cue with it. That is the trade the
     /// grading makes everywhere: what is far off stops helping to read what is
-    /// near. A strand at full strength never enters it.
+    /// near. A strand at full strength — at *both* ends — never enters it.
     fn alpha_mode(&self) -> AlphaMode {
-        if self.opacity >= 1.0 {
+        if self.opacity_start >= 1.0 && self.opacity_end >= 1.0 {
             AlphaMode::Mask(COVERAGE_CUTOFF)
         } else {
             AlphaMode::Blend

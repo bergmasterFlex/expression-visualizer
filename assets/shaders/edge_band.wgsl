@@ -5,11 +5,11 @@
 // through. That is what puts a strand in the depth buffer, which is what lets
 // the depth cue lay a shadow under it and draw its silhouette.
 //
-// `params.opacity` is the one thing that changes that, and only where the level
-// of detail has taken something off the strand's scope. `EdgeMaterial` keys
-// such a strand `BLEND_ALPHA` instead, which is the only pass Bevy defines
-// `OIT_ENABLED` for — so the branch below is live exactly when the opacity is
-// not 1, and dead the rest of the time. The coverage cut is untouched either
+// `params.opacity_start`/`opacity_end` are the one thing that changes that,
+// and only where the level of detail has taken something off the scope at
+// either end. `EdgeMaterial` keys such a strand `BLEND_ALPHA` instead, which is
+// the only pass Bevy defines `OIT_ENABLED` for — so the branch below is live
+// exactly when either opacity is not 1, and dead the rest of the time. The coverage cut is untouched either
 // way: it is geometry, and geometry does not fade.
 
 #import bevy_pbr::forward_io::VertexOutput
@@ -38,10 +38,12 @@ struct EdgeParams {
     arc_total: f32,
     dash_period: f32,
     dash_duty: f32,
-    // What survives of the strand at the distance its scope stands from the
-    // caret's. 1.0 for everything at full strength, which is also the only
-    // value that keeps the masked path.
-    opacity: f32,
+    // What survives of the strand at the distance each end's scope stands
+    // from the caret's, interpolated along the ribbon like the colour. 1.0 at
+    // both ends is everything at full strength, and the only pair that keeps
+    // the masked path.
+    opacity_start: f32,
+    opacity_end: f32,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: EdgeParams;
@@ -125,7 +127,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // anchor segment at either end without a seam.
     let rgb = mix(params.band_color_start.rgb, params.band_color_end.rgb, along);
 
-    let out_color = vec4<f32>(rgb, params.opacity);
+    // The same ramp for what survives of it: each end stands exactly at the
+    // grading of the anchor it meets, so a strand crossing a wall fades from
+    // one side's step to the other's instead of taking either for its whole
+    // length.
+    let opacity = mix(params.opacity_start, params.opacity_end, along);
+
+    let out_color = vec4<f32>(rgb, opacity);
 
 #ifdef OIT_ENABLED
     // Submit fragment to OIT layer buffer, then discard so the regular

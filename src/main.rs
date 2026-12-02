@@ -2394,15 +2394,15 @@ fn spawn_graph_nodes(
         let Some(&to_world) = anchor_world_positions.get(tgt_id) else {
             continue;
         };
-        // The dimmer of the two ends. An edge reaching out of a scope goes into
-        // a Tunnel one wall away, so the two gradings differ by at most a step,
-        // and taking the lesser keeps a strand from being the brightest thing
-        // in the volume it is leaving.
-        let opacity = anchor_opacity
-            .get(src_id)
-            .copied()
-            .unwrap_or(1.0)
-            .min(anchor_opacity.get(tgt_id).copied().unwrap_or(1.0));
+        // Each end at its own anchor's grading, faded between them along the
+        // ribbon. An edge reaching out of a scope goes into a Tunnel one wall
+        // away, so the two may stand a step apart — and a single value for the
+        // whole strand would have left it a step off the anchor at one end or
+        // the other, whichever it picked.
+        let opacity = edge::StrandOpacity {
+            start: anchor_opacity.get(src_id).copied().unwrap_or(1.0),
+            end: anchor_opacity.get(tgt_id).copied().unwrap_or(1.0),
+        };
 
         // Spawned before the strands and whatever the inferer has to say: an
         // edge the user wired exists either way, and the entity that stands for
@@ -2457,11 +2457,10 @@ fn spawn_graph_nodes(
             anchor_world_positions.get(&from),
             anchor_world_positions.get(&to),
         ) {
-            let opacity = anchor_opacity
-                .get(&from)
-                .copied()
-                .unwrap_or(1.0)
-                .min(anchor_opacity.get(&to).copied().unwrap_or(1.0));
+            let opacity = edge::StrandOpacity {
+                start: anchor_opacity.get(&from).copied().unwrap_or(1.0),
+                end: anchor_opacity.get(&to).copied().unwrap_or(1.0),
+            };
             let draft_root = commands
                 .spawn((
                     DraftEdge,
@@ -2499,6 +2498,7 @@ fn spawn_graph_nodes(
         &flat_graph,
         &known,
         &anchor_world_positions,
+        &anchor_opacity,
         &declared_band_positions,
         &grading,
     );
@@ -7982,7 +7982,7 @@ fn spawn_link_ribbon(
     to: Vec3,
     start: edge::RibbonEnd,
     end: edge::RibbonEnd,
-    opacity: f32,
+    opacity: edge::StrandOpacity,
 ) {
     // A leaf that claims no row of its own — a sum type, or `Pending` — has no
     // strand to draw, and a strand has to know what it is at *both* ends
@@ -8006,7 +8006,8 @@ fn spawn_link_ribbon(
             arc_total,
             dash_period: 0.0,
             dash_duty: 0.0,
-            opacity,
+            opacity_start: opacity.start,
+            opacity_end: opacity.end,
         })),
         SceneEntity,
     ));
@@ -8038,7 +8039,7 @@ fn spawn_edge_strands(
     from_world: Vec3,
     to_world: Vec3,
     parent: Entity,
-    opacity: f32,
+    opacity: edge::StrandOpacity,
 ) {
     let src_type = infer::anchor_type(flat_graph, src_id, function_declarations)
         .unwrap_or(infer::EType::Pending);
@@ -8185,7 +8186,8 @@ fn spawn_edge_strands(
                 arc_total,
                 dash_period: 0.0,
                 dash_duty: 0.0,
-                opacity,
+                opacity_start: opacity.start,
+                opacity_end: opacity.end,
             })),
             EdgeStrand {
                 source_row: *k,
@@ -8219,7 +8221,7 @@ fn spawn_pending_ribbon(
     start: edge::RibbonEnd,
     end: edge::RibbonEnd,
     parent: Option<Entity>,
-    opacity: f32,
+    opacity: edge::StrandOpacity,
 ) {
     let curve = edge::EdgeCurve::from_endpoints(from, to);
     let (mesh, arc_total) = edge::build_tapered_ribbon_mesh(&curve, &start, &end);
@@ -8243,7 +8245,8 @@ fn spawn_pending_ribbon(
             arc_total,
             dash_period: edge::RIBBON_DASH_PERIOD,
             dash_duty: edge::RIBBON_DASH_DUTY,
-            opacity,
+            opacity_start: opacity.start,
+            opacity_end: opacity.end,
         })),
         SceneEntity,
     ));
@@ -8298,7 +8301,7 @@ fn spawn_declared_cell_links(
     in_value: Option<&str>,
     band_pos: Vec3,
     declared: Option<&model::r#type::EType>,
-    opacity: f32,
+    opacity: edge::StrandOpacity,
 ) {
     let declared_leaf = declared.map(infer::from_model_type);
     let declared_value = declared.and_then(layout::value_of_etype);
@@ -8402,6 +8405,7 @@ fn spawn_match_links(
     flat_graph: &model::expr_graph::ExprGraph,
     known: &infer::Known,
     anchor_world_positions: &std::collections::HashMap<model::anchor::Id, Vec3>,
+    anchor_opacity: &std::collections::HashMap<model::anchor::Id, f32>,
     declared_band_positions: &std::collections::HashMap<model::node::Id, Vec3>,
     grading: &lod::Lod,
 ) {
@@ -8411,15 +8415,16 @@ fn spawn_match_links(
     // (`plus_match`), so a nested Match needs nothing path-aware here — it is
     // reached like any other and resolves its arms by lookup.
     for walked in state.layout_graph.walk_all() {
-        // Every link a Match owns is graded with the Match, arms included: they
-        // are the one node's own making. A leg reaching into an arm whose scope
-        // is not drawn ends at an anchor that was never placed, and falls away
-        // on the lookup below.
+        // Graded with the Match where a link stays in the Match's own scope —
+        // its input reaching the Patterns, which stand beside it. A leg out of
+        // an arm starts two walls further in, at the branch's Output, and takes
+        // that anchor's grading at its start (see below), the way an edge
+        // takes each end's.
         let scope = scope_of_walk(state, &walked.context);
         if grading.hidden(scope) {
             continue;
         }
-        let opacity = grading.content(scope);
+        let opacity = edge::StrandOpacity::uniform(grading.content(scope));
         let Some(model::node::ENode::Match {
             patterns,
             input_anchor,
@@ -8506,6 +8511,12 @@ fn spawn_match_links(
             };
             let Some(&output_pos) = anchor_world_positions.get(output_input) else {
                 continue;
+            };
+            // Leaves at the branch Output's own grading and arrives at the
+            // Match's, so neither anchor has the strand standing a step off it.
+            let opacity = edge::StrandOpacity {
+                start: anchor_opacity.get(output_input).copied().unwrap_or(1.0),
+                end: opacity.end,
             };
             let output_value = infer::incoming_anchor_literal(flat_graph, output_input, known);
             let output_rows = infer::incoming_anchor_type(flat_graph, output_input, decls)
@@ -8660,12 +8671,13 @@ fn spawn_cast_links(
 ) {
     let decls = &state.function_declarations;
     for walked in state.layout_graph.walk_all() {
-        // Graded with the cast, the same way a Match grades its own legs.
+        // Graded with the cast, the same way a Match grades the legs that stay
+        // in its scope — and every leg of a cast does: its cells are its own.
         let scope = scope_of_walk(state, &walked.context);
         if grading.hidden(scope) {
             continue;
         }
-        let opacity = grading.content(scope);
+        let opacity = edge::StrandOpacity::uniform(grading.content(scope));
         let node_id = &walked.layout_node.node_id;
         let Some(model::node::ENode::TypeCast {
             r#type,
